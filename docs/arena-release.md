@@ -47,7 +47,7 @@ Complete the billing comparison and unit economics in `docs/cost-review.md` firs
 3. Apply and validate the migration in staging, then to the approved production project before releasing this webhook implementation. Run Supabase advisors and the ownership/idempotency scenarios with disposable staging accounts.
 4. Obtain explicit production approval and release the tested branch. Verify the production domains, auth, profile reads, a controlled successful scan, failure refund and billing lifecycle.
 
-Rollback: restore the previous deployment/commit `29cf7c4c8119b7e0c700cb7568892c754af8b987`. Keep the restrictive credit/trigger permissions and additive columns/functions: the original authenticated credit caller remains compatible. Do not drop payment history or remove the deduplication index. A rollback to the previous webhook restores its known limitations and should be temporary.
+Rollback: preserve payment and credit records and the additive migration. If the previous `29cf7c4` deployment is needed while Supabase is active, first block its unverified trial activation route at the platform or return to a protected maintenance deployment. Verify authentication and webhook handling again before reopening traffic.
 
 ## December recovery and preview
 
