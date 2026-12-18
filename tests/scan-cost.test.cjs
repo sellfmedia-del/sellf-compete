@@ -63,6 +63,22 @@ test('actor spending cap is sent to Apify; search and actor cannot be repeated',
   assert.throws(() => policy.createScanBudget('arena', false).actorUrl('actor'), policy.ScanCostError);
 });
 
+test('Arena and Audit reserve their own Apify allowance under the shared upper bound', t => {
+  const { policy, logs } = setup(t);
+  process.env.COMPETE_ARENA_BUDGET_USD = '0.14';
+  process.env.COMPETE_AUDIT_BUDGET_USD = '0.275';
+  process.env.COMPETE_APIFY_MAX_RUN_USD = '0.14';
+  const actor = 'junglee~free-amazon-product-scraper';
+  assert.equal(new URL(policy.createScanBudget('arena', true).actorUrl(actor)).searchParams.get('maxTotalChargeUsd'), '0.0676');
+  assert.equal(new URL(policy.createScanBudget('audit', true).actorUrl(actor)).searchParams.get('maxTotalChargeUsd'), '0.14');
+  const reservations = logs.filter(line => line.includes('\"event\":\"budget\"')).map(line => JSON.parse(line.slice('[ScanCost] '.length)));
+  assert.equal(reservations.length, 2);
+  assert.ok(reservations.every(event => event.ceilingUsd <= event.scanCapUsd + 1e-9));
+  process.env.COMPETE_ARENA_BUDGET_USD = '0.0724';
+  assert.throws(() => policy.createScanBudget('arena', true), policy.ScanCostError);
+  assert.doesNotThrow(() => policy.createScanBudget('arena', false));
+});
+
 test('actual token count is checked before generation and failed stage cannot be retried', async t => {
   const { policy, calls } = setup(t, { tokens: 12001 });
   const budget = policy.createScanBudget('arena', false);

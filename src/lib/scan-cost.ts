@@ -33,11 +33,15 @@ export function modelCeilingUsd(stage: Stage): number {
 
 export function createScanBudget(kind: ScanKind, usesActor: boolean) {
   const scanCap = positiveSetting(kind === 'arena' ? 'COMPETE_ARENA_BUDGET_USD' : 'COMPETE_AUDIT_BUDGET_USD');
-  const actorCap = usesActor ? positiveSetting('COMPETE_APIFY_MAX_RUN_USD') : 0;
   const searchCap = 2 * positiveSetting('COMPETE_TAVILY_CREDIT_USD');
   const modelCap = modelCeilingUsd(kind) + (kind === 'audit' ? modelCeilingUsd('discovery') : 0);
+  // The marketplace receives only the amount left after reserving search and model costs.
+  const actorBudgetRemaining = Math.floor((scanCap - searchCap - modelCap) * 1_000_000 + 1e-8) / 1_000_000;
+  const actorCap = usesActor ? Math.min(positiveSetting('COMPETE_APIFY_MAX_RUN_USD'), actorBudgetRemaining) : 0;
   const ceiling = actorCap + searchCap + modelCap;
-  if (ceiling > scanCap + 1e-9) throw new ScanCostError('This scan exceeds its spending limit. Please contact support.');
+  if (ceiling > scanCap + 1e-9 || (usesActor && actorCap <= 0)) {
+    throw new ScanCostError('This scan exceeds its spending limit. Please contact support.');
+  }
   const id = crypto.randomUUID();
   const usedStages = new Set<Stage>();
   let actorStarted = false;
