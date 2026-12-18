@@ -21,12 +21,21 @@ end;
 $$;
 revoke all on function public.decrement_credits(uuid) from public, anon;
 grant execute on function public.decrement_credits(uuid) to authenticated;
--- Preserve the existing trigger search path until its deployed definition can be reviewed.
-do $$ begin
-  if to_regprocedure('public.handle_new_user()') is not null then
-    revoke execute on function public.handle_new_user() from public, anon, authenticated;
-  end if;
-end $$;
+-- Existing balances stay intact. New accounts earn credits after trial activation or payment.
+alter table public.profiles alter column credits set default 0;
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  insert into public.profiles (id, email, credits)
+  values (new.id, new.email, 0);
+  return new;
+end;
+$$;
+revoke execute on function public.handle_new_user() from public, anon, authenticated;
 -- Profile entitlements are written through the authenticated server flows.
 revoke insert, update, delete on public.profiles from public, anon, authenticated;
 revoke insert, update, delete on public.credit_transactions from public, anon, authenticated;

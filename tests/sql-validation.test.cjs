@@ -1,41 +1,110 @@
-/* eslint-disable @typescript-eslint/no-require-imports -- Standalone SQL validation harness. */
-const {PGlite}=require(process.env.PGLITE_PATH || '@electric-sql/pglite');
-const fs=require('node:fs');const assert=require('node:assert/strict');
-(async()=>{
- const db=new PGlite();
- await db.exec(`create role anon;create role authenticated;create role service_role; create schema auth; grant usage on schema auth,public to anon,authenticated;create function auth.uid() returns uuid language sql stable as 'select nullif(current_setting(''request.jwt.claim.sub'', true), '''')::uuid'; create table public.profiles(id uuid primary key,full_name text,company_name text,credits integer,is_trial boolean default true,trial_ends_at timestamptz,paddle_status text,paddle_subscription_id text,paddle_customer_id text,updated_at timestamptz);create table public.credit_transactions(id uuid primary key default gen_random_uuid(),user_id uuid references profiles(id),amount integer,type text,price_paid numeric,created_at timestamptz default now());grant all on public.profiles,public.credit_transactions to service_role; grant insert, update, delete on profiles, credit_transactions to authenticated; create function public.handle_new_user() returns trigger language plpgsql security definer as 'begin return new; end;'; insert into profiles(id,credits) values('11111111-1111-1111-1111-111111111111',1),('22222222-2222-2222-2222-222222222222',2);`);
- await db.exec(fs.readFileSync(require('node:path').join(__dirname, '../supabase/migrations/20261026140124_secure_compete_credit_rpc.sql'),'utf8'));
- await db.exec('set role anon');await assert.rejects(db.query("select public.decrement_credits('11111111-1111-1111-1111-111111111111')"),e=>e.code==='42501');await db.exec('reset role');
- await db.exec("select set_config('request.jwt.claim.sub','11111111-1111-1111-1111-111111111111',false);set role authenticated;");
- await assert.rejects(db.query("select public.decrement_credits('22222222-2222-2222-2222-222222222222')"),e=>e.code==='42501');
- await db.query("select public.decrement_credits('11111111-1111-1111-1111-111111111111')");
- await assert.rejects(db.query("select public.decrement_credits('11111111-1111-1111-1111-111111111111')"),e=>e.code==='P0001');await db.exec('reset role');
- const r=await db.query('select credits from profiles order by id');assert.deepEqual(r.rows.map(r=>r.credits),[0,2]);
- const grants=await db.query("select has_function_privilege('anon','public.handle_new_user()','execute') as anon, has_function_privilege('authenticated','public.handle_new_user()','execute') as authenticated");assert.deepEqual(grants.rows[0],{anon:false,authenticated:false});
- await db.exec("insert into profiles(id, credits, is_trial) values ('33333333-3333-3333-3333-333333333333', 0, false), ('44444444-4444-4444-4444-444444444444', 9, false)");
- await db.exec('set role authenticated');
- await assert.rejects(db.query("update profiles set credits=90"), e=>e.code==='42501');
- const trial="select * from public.activate_compete_trial('33333333-3333-3333-3333-333333333333','Test Owner','Example Company')";
- await assert.rejects(db.query(trial), e=>e.code==='42501');
- await db.exec('reset role');
- await db.exec('set role service_role');
- const firstTrial=(await db.query(trial)).rows[0];
- assert.equal(firstTrial.credits,3);
- assert.deepEqual((await db.query(trial)).rows[0],firstTrial);
- await assert.rejects(db.query("select * from public.activate_compete_trial('44444444-4444-4444-4444-444444444444','Different User',' example Company ')"),e=>e.code==='23505');
- const trialPay="select public.apply_compete_payment('33333333-3333-3333-3333-333333333333','txn_trial_test',5,'subscription',22,'sub_trial_test','ctm_trial_test',now())";
- await db.query(trialPay);
- await assert.rejects(db.query(trial), e=>e.code==='P0001');
- await assert.rejects(db.query("select * from public.activate_compete_trial('44444444-4444-4444-4444-444444444444','Different User','Example Company')"),e=>e.code==='23505');
- const pay="select public.apply_compete_payment('11111111-1111-1111-1111-111111111111','txn_test_1',5,'subscription',22,'sub_test','ctm_test','2026-10-26T12:00:00Z') as applied";
- assert.equal((await db.query(pay)).rows[0].applied,true);assert.equal((await db.query(pay)).rows[0].applied,false);
- await db.query("select public.apply_compete_subscription_status('sub_test','canceled','2026-10-26T14:00:00Z')");
- await db.query("select public.apply_compete_subscription_status('sub_test','active','2026-10-26T13:00:00Z')");
- await db.query("select public.apply_compete_payment('11111111-1111-1111-1111-111111111111','txn_test_2',1,'credit',1.9,null,'ctm_test','2026-10-26T15:00:00Z')");
- await db.exec('reset role');
- const profile=(await db.query("select credits,is_trial,paddle_status,paddle_subscription_id from profiles where id='11111111-1111-1111-1111-111111111111'")).rows[0];
- assert.deepEqual(profile,{credits:6,is_trial:false,paddle_status:'canceled',paddle_subscription_id:'sub_test'});
- assert.equal((await db.query('select count(*)::int as n from credit_transactions')).rows[0].n,3);
- await db.exec('set role authenticated');await assert.rejects(db.query(pay),e=>e.code==='42501');await db.exec('reset role');
- console.log('SQL validation: migration applied locally; anonymous and cross-account access denied; owner decrement succeeds; exhausted balance rejected; trigger API execution revoked; unrelated balance preserved; repeated payments credited once; purchase clears trial; stale subscription events ignored; credit purchase cannot reactivate canceled subscription; payment functions restricted to service role.');await db.close();
-})().catch(e=>{console.error(e);process.exit(1)});
+/* eslint-disable @typescript-eslint/no-require-imports -- Standalone PostgreSQL test harness. */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { PGlite } = require(process.env.PGLITE_PATH || '@electric-sql/pglite');
+
+const migration = fs.readFileSync(path.join(__dirname, '../supabase/migrations/20261026140124_secure_compete_credit_rpc.sql'), 'utf8');
+const owner = '11111111-1111-1111-1111-111111111111';
+const other = '22222222-2222-2222-2222-222222222222';
+const trialUser = '33333333-3333-3333-3333-333333333333';
+const secondSignup = '44444444-4444-4444-4444-444444444444';
+
+async function migratedFixture(t) {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.exec(`
+    create role anon;
+    create role authenticated;
+    create role service_role bypassrls;
+    create schema auth;
+    grant usage on schema auth, public to anon, authenticated, service_role;
+    create function auth.uid() returns uuid language sql stable
+      as 'select nullif(current_setting(''request.jwt.claim.sub'', true), '''')::uuid';
+    create table auth.users(id uuid primary key, email text not null);
+    create table public.profiles(
+      id uuid primary key references auth.users(id) on delete cascade, email text not null unique,
+      credits integer default 1, full_name text, company_name text, is_trial boolean not null default false,
+      trial_ends_at timestamptz, paddle_status text, paddle_subscription_id text, paddle_customer_id text,
+      subscription_status text, updated_at timestamptz not null default timezone('utc',now())
+    );
+    create table public.credit_transactions(
+      id uuid primary key default gen_random_uuid(), user_id uuid not null references public.profiles(id) on delete cascade,
+      amount integer not null, type text check (type in ('subscription','credit','usage','refund')),
+      price_paid numeric(10,2) default 0.00, created_at timestamptz not null default timezone('utc',now())
+    );
+    alter table public.profiles enable row level security;
+    alter table public.credit_transactions enable row level security;
+    create policy view_owned_profile on public.profiles for select using (auth.uid() = id);
+    create policy view_owned_credits on public.credit_transactions for select using (auth.uid() = user_id);
+    grant all on public.profiles, public.credit_transactions to service_role, authenticated, anon;
+    create function public.handle_new_user() returns trigger language plpgsql security definer as $$
+    begin
+      insert into public.profiles(id,email,credits) values (new.id,new.email,3);
+      return new;
+    end; $$;
+    create trigger on_auth_user_created after insert on auth.users for each row execute function public.handle_new_user();
+    insert into auth.users values ('${owner}','owner@example.test'), ('${other}','other@example.test');
+    update public.profiles set credits=1 where id='${owner}';
+    update public.profiles set credits=2 where id='${other}';
+  `);
+  await db.exec(migration);
+  return db;
+}
+
+test('schema migration preserves balances, closes direct writes and gives new registrations zero credits', async t => {
+  const db = await migratedFixture(t);
+  await db.exec(`insert into auth.users values ('${trialUser}','trial@example.test')`);
+  const balance = await db.query('select credits from profiles order by id');
+  assert.deepEqual(balance.rows.map(row => row.credits), [1, 2, 0]);
+  const config = await db.query("select proconfig from pg_proc where oid='public.handle_new_user()'::regprocedure");
+  assert.ok(config.rows[0].proconfig.includes('search_path=""'));
+
+  await db.exec('set role anon');
+  await assert.rejects(db.query('select public.decrement_credits($1)', [owner]), error => error.code === '42501');
+  await db.exec('reset role');
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)", [owner]);
+  await db.exec('set role authenticated');
+  await assert.rejects(db.query('update public.profiles set credits=90'), error => error.code === '42501');
+  await assert.rejects(db.query('select public.decrement_credits($1)', [other]), error => error.code === '42501');
+  await db.query('select public.decrement_credits($1)', [owner]);
+  await assert.rejects(db.query('select public.decrement_credits($1)', [owner]), error => error.code === 'P0001');
+  await assert.rejects(db.query('select * from public.activate_compete_trial($1,$2,$3)', [trialUser, 'Example User', 'Example Company']), error => error.code === '42501');
+  await db.exec('reset role');
+
+  const final = await db.query('select credits from profiles order by id');
+  assert.deepEqual(final.rows.map(row => row.credits), [0, 2, 0]);
+  const grants = await db.query("select has_function_privilege('anon','public.handle_new_user()','execute') as anon, has_function_privilege('authenticated','public.handle_new_user()','execute') as authenticated");
+  assert.deepEqual(grants.rows[0], { anon: false, authenticated: false });
+});
+
+test('verified trial and Paddle transitions preserve entitlement and book each payment once', async t => {
+  const db = await migratedFixture(t);
+  await db.exec(`insert into auth.users values ('${trialUser}','trial@example.test'), ('${secondSignup}','second@example.test')`);
+  await db.exec('set role service_role');
+  const startTrial = (id, company) => db.query('select * from public.activate_compete_trial($1,$2,$3)', [id, 'Example User', company]);
+  const trial = (await startTrial(trialUser, 'Example Company')).rows[0];
+  assert.equal(trial.credits, 3);
+  assert.deepEqual((await startTrial(trialUser, 'Example Company')).rows[0], trial);
+  await assert.rejects(startTrial(secondSignup, ' example Company '), error => error.code === '23505');
+
+  const pay = (id, transaction, credits, plan, price, subscription, occurredAt) => db.query(
+    'select public.apply_compete_payment($1,$2,$3,$4,$5,$6,$7,$8) as applied',
+    [id, transaction, credits, plan, price, subscription, 'ctm_fixture', occurredAt],
+  );
+  const subscriptionArgs = [trialUser, 'txn_fixture_subscription', 5, 'subscription', 22, 'sub_fixture', '2026-12-18T12:00:00Z'];
+  assert.equal((await pay(...subscriptionArgs)).rows[0].applied, true);
+  assert.equal((await pay(...subscriptionArgs)).rows[0].applied, false);
+  await assert.rejects(startTrial(trialUser, 'Example Company'), error => error.code === 'P0001');
+  await assert.rejects(startTrial(secondSignup, 'Example Company'), error => error.code === '23505');
+  await db.query('select public.apply_compete_subscription_status($1,$2,$3)', ['sub_fixture', 'canceled', '2026-12-18T14:00:00Z']);
+  await db.query('select public.apply_compete_subscription_status($1,$2,$3)', ['sub_fixture', 'active', '2026-12-18T13:00:00Z']);
+  await pay(trialUser, 'txn_fixture_credit', 1, 'credit', 1.9, null, '2026-12-18T15:00:00Z');
+  await db.exec('reset role');
+  const profile = (await db.query('select credits,is_trial,paddle_status,paddle_subscription_id from public.profiles where id=$1', [trialUser])).rows[0];
+  assert.deepEqual(profile, { credits: 9, is_trial: false, paddle_status: 'canceled', paddle_subscription_id: 'sub_fixture' });
+  assert.equal((await db.query('select count(*)::int as n from public.credit_transactions')).rows[0].n, 2);
+  await db.exec('set role authenticated');
+  await assert.rejects(pay(...subscriptionArgs), error => error.code === '42501');
+});
