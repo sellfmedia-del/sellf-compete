@@ -1,10 +1,11 @@
 'use client'; 
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation'; 
 // YENİ İKON: Lock eklendi
 import { User, Settings, History, LogOut, ChevronDown, LayoutGrid, Radar, Zap, Lock } from 'lucide-react';
+import { isUnpaidTrial } from '@/src/lib/payment-policy';
 import { createClient } from '@/src/utils/supabase/client'; 
 
 export default function Header() {
@@ -26,14 +27,14 @@ export default function Header() {
 
       const { data } = await supabase
         .from('profiles')
-        .select('is_trial')
+        .select('is_trial,paddle_subscription_id')
         .eq('id', user.id)
         .single();
 
-      if (data) setIsTrial(data.is_trial);
+      if (data) setIsTrial(isUnpaidTrial(data));
     };
     fetchTrialStatus();
-  }, []);
+  }, [supabase]);
 
   const handleLogOut = async () => {
     await supabase.auth.signOut(); 

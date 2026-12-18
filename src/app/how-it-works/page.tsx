@@ -95,7 +95,7 @@ export default function HowItWorks() {
                     <h4 className="font-black text-sm uppercase flex items-center gap-2 underline decoration-orange-500 decoration-2 underline-offset-4 mb-2">
                       <Zap size={16}/> Pricing Intelligence
                     </h4>
-                    <p className="text-black/60 text-xs font-bold uppercase tracking-tight">Average price ranges and your product's strategic positioning.</p>
+                    <p className="text-black/60 text-xs font-bold uppercase tracking-tight">Average price ranges and your product&apos;s strategic positioning.</p>
                   </div>
                 </div>
 

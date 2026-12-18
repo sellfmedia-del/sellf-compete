@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { isUnpaidTrial } from './payment-policy';
 import { previewIsReadOnly } from './preview-safety';
 import { createClient as createCookieClient } from '../utils/supabase/server';
 
@@ -21,11 +22,12 @@ export async function authenticatedClient(request: Request) {
   return { client, user };
 }
 
-export type CreditProfile = { credits: number | null; is_trial: boolean; trial_ends_at: string | null; paddle_status: string | null };
+export type CreditProfile = { credits: number | null; is_trial: boolean; trial_ends_at: string | null; paddle_status: string | null; paddle_subscription_id?: string | null };
 export function checkEntitlement(profile: CreditProfile | null, arena: boolean, now = Date.now()) {
   if (!profile) throw new AccessError('Profile could not be loaded.', 403, 'PROFILE_MISSING');
-  if (profile.is_trial && (!profile.trial_ends_at || Date.parse(profile.trial_ends_at) <= now || !Number.isFinite(Date.parse(profile.trial_ends_at)))) throw new AccessError('Your free trial has ended. Choose a subscription to continue.', 403, 'TRIAL_EXPIRED');
-  if (arena && (profile.is_trial || profile.paddle_status !== 'active')) throw new AccessError('Arena requires an active subscription.', 403, 'SUBSCRIPTION_REQUIRED');
+  const trial = isUnpaidTrial(profile);
+  if (trial && (!profile.trial_ends_at || Date.parse(profile.trial_ends_at) <= now || !Number.isFinite(Date.parse(profile.trial_ends_at)))) throw new AccessError('Your free trial has ended. Choose a subscription to continue.', 403, 'TRIAL_EXPIRED');
+  if (arena && (trial || profile.paddle_status !== 'active')) throw new AccessError('Arena requires an active subscription.', 403, 'SUBSCRIPTION_REQUIRED');
   if (!Number.isInteger(profile.credits) || (profile.credits ?? 0) <= 0) throw new AccessError('You have no credits remaining. Add credits to continue.', 402, 'CREDITS_EXHAUSTED');
 }
 
@@ -33,7 +35,7 @@ export function checkEntitlement(profile: CreditProfile | null, arena: boolean, 
 // Reserve before external work; failed scans refund through the same conditional update.
 export async function changeCredit(client: SupabaseClient, userId: string, amount: 1 | -1, arena = false): Promise<number> {
   for (let attempt = 0; attempt < 8; attempt++) {
-    const { data, error } = await client.from('profiles').select('credits,is_trial,trial_ends_at,paddle_status').eq('id', userId).single();
+    const { data, error } = await client.from('profiles').select('credits,is_trial,trial_ends_at,paddle_status,paddle_subscription_id').eq('id', userId).single();
     if (error) throw new AccessError('Credit balance could not be loaded.', 503, 'BILLING_UNAVAILABLE');
     if (amount === -1) checkEntitlement(data, arena);
     if (!data || !Number.isInteger(data.credits)) throw new AccessError('Credit balance could not be loaded.', 503, 'BILLING_UNAVAILABLE');

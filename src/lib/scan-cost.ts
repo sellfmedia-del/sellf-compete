@@ -1,12 +1,11 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
-// Standard Gemini 2.5 Pro prices checked 2026-10-26. All prompts stay below
-// the 200k-token price tier. Recheck provider pricing before enabling scans.
-export const MODEL = 'gemini-2.5-pro';
+// Reserve at the higher published standard rates effective January 1, 2027.
+export const MODEL = 'gemini-3.8-flash';
 export const MODEL_LIMITS = {
-  discovery: { input: 2048, output: 1024, thinking: 128 },
-  arena: { input: 12000, output: 4096, thinking: 1024 },
-  audit: { input: 20000, output: 8192, thinking: 2048 },
+  discovery: { input: 2048, output: 1152 },
+  arena: { input: 12000, output: 5120 },
+  audit: { input: 20000, output: 10240 },
 } as const;
 type Stage = keyof typeof MODEL_LIMITS;
 type ScanKind = 'arena' | 'audit';
@@ -28,9 +27,8 @@ function positiveSetting(name: string): number {
 
 export function modelCeilingUsd(stage: Stage): number {
   const limit = MODEL_LIMITS[stage];
-  // Conservatively reserve thinking in addition to maxOutputTokens, even on
-  // endpoints that count it within the output limit. Never rely on free tiers.
-  return (limit.input * 1.25 + (limit.output + limit.thinking) * 10) / 1_000_000;
+  // The Gemini output limit includes billed thinking tokens.
+  return (limit.input * 1.50 + limit.output * 7.50) / 1_000_000;
 }
 
 export function createScanBudget(kind: ScanKind, usesActor: boolean) {
@@ -69,11 +67,11 @@ export function createScanBudget(kind: ScanKind, usesActor: boolean) {
       const limit = MODEL_LIMITS[stage];
       // The installed SDK forwards generationConfig unchanged; its older TS
       // declarations do not yet expose the API's thinkingConfig field.
-      const generationConfig = { responseMimeType: 'application/json', candidateCount: 1, maxOutputTokens: limit.output, thinkingConfig: { thinkingBudget: limit.thinking } };
+      const generationConfig = { responseMimeType: 'application/json', candidateCount: 1, maxOutputTokens: limit.output, thinkingConfig: { thinkingLevel: 'LOW' } };
       const model = new GoogleGenerativeAI(process.env.GOOGLE_GENERATIVE_AI_API_KEY).getGenerativeModel({ model: MODEL, generationConfig });
       const count = await model.countTokens(prompt, { timeout: 15000 });
       if (!Number.isInteger(count.totalTokens) || count.totalTokens < 0 || count.totalTokens > limit.input) throw new ScanCostError('The scan input exceeds its token limit. Please shorten the input.');
-      log('model_attempt', { stage, inputTokens: count.totalTokens, maxOutputTokens: limit.output, thinkingBudget: limit.thinking });
+      log('model_attempt', { stage, inputTokens: count.totalTokens, maxOutputTokens: limit.output, thinkingLevel: 'LOW' });
       const result = await model.generateContent(prompt, { timeout: 120000 });
       const usage = result.response.usageMetadata as (typeof result.response.usageMetadata & { thoughtsTokenCount?: number });
       log('model_usage', { stage, inputTokens: usage?.promptTokenCount ?? null, outputTokens: usage?.candidatesTokenCount ?? null, thinkingTokens: usage?.thoughtsTokenCount ?? null, totalTokens: usage?.totalTokenCount ?? null });

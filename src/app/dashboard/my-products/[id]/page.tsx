@@ -3,7 +3,7 @@
 
 import React, { useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { ArrowLeft, RefreshCw, Loader2, Package, ShoppingCart, Store, LineChart, AlertCircle, TrendingUp, TrendingDown, MessageSquare, Tag, Award, Users, Search } from 'lucide-react';
+import { ArrowLeft, RefreshCw, Loader2, Package, ShoppingCart, Store, LineChart, AlertCircle, TrendingUp, MessageSquare, Tag, Award, Users, Search } from 'lucide-react';
 import CreditDialog, { needsPurchase } from '@/src/components/dashboard/CreditDialog';
 import { ReviewCoverage, ObservationChanges } from '@/src/components/dashboard/ObservationDetails';
 import { platformLabel } from '@/src/lib/platforms';
@@ -41,7 +41,7 @@ export default function ProductDetailArenaPage() {
       // Veri başarıyla güncellendi ve kredi düşüldü. Sayfayı yenileyerek yeni Delta'yı ekrana basıyoruz.
       setProduct(result.data);
       
-    } catch (error: any) {
+    } catch (error) {
       console.error("Error updating arena data:", error);
       setUpdateError(error instanceof Error ? error.message : 'Failed to update data. Please try again.');
     } finally {
@@ -122,18 +122,18 @@ export default function ProductDetailArenaPage() {
 
       {/* NAVIGATION TABS */}
       <div className="flex overflow-x-auto hide-scrollbar gap-2 bg-zinc-900/40 p-2 rounded-full border border-zinc-800/50">
-        {[
+        {([
           { id: 'my_product', label: 'My Asset', icon: Package },
           { id: 'competitors', label: 'Rival Products', icon: ShoppingCart },
           { id: 'brands', label: 'Rival Brands', icon: Store },
           { id: 'market', label: 'Market Intel', icon: LineChart }
-        ].map((tab) => {
+        ] as const).map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
           return (
             <button
               key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
+              onClick={() => setActiveTab(tab.id)}
               className={`flex-1 flex items-center justify-center gap-2 px-6 py-3 rounded-full text-[10px] font-black uppercase tracking-widest transition-all whitespace-nowrap ${
                 isActive 
                   ? 'bg-zinc-800 text-white shadow-lg border border-zinc-700' 
@@ -191,7 +191,7 @@ export default function ProductDetailArenaPage() {
               <ReviewCoverage observation={latest_data?.my_product} />
               <ul className="space-y-3">
                 {latest_data?.my_product?.recent_10_reviews?.map((review: string, i: number) => (
-                  <li key={i} className="text-sm text-zinc-300 bg-zinc-900/50 p-4 rounded-2xl border border-zinc-800/50">"{review}"</li>
+                  <li key={i} className="text-sm text-zinc-300 bg-zinc-900/50 p-4 rounded-2xl border border-zinc-800/50">&quot;{review}&quot;</li>
                 ))}
               </ul>
             </div>
@@ -201,7 +201,7 @@ export default function ProductDetailArenaPage() {
         {/* TAB 2: COMPETITOR PRODUCTS */}
         {activeTab === 'competitors' && (
           <div className="grid grid-cols-1 gap-4">
-            {latest_data?.competitor_products?.map((comp: any, i: number) => (
+            {latest_data?.competitor_products?.map((comp, i) => (
                <div key={i} className="bg-zinc-900/40 border border-zinc-800 rounded-3xl p-6 hover:border-orange-500/30 transition-colors">
                   <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-4 pb-4 border-b border-zinc-800/50">
                     <div>
@@ -240,7 +240,7 @@ export default function ProductDetailArenaPage() {
         {/* TAB 3: COMPETITOR BRANDS */}
         {activeTab === 'brands' && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {latest_data?.competitor_brands?.map((brand: any, i: number) => (
+            {latest_data?.competitor_brands?.map((brand, i) => (
               <div key={i} className="bg-zinc-900/40 border border-zinc-800 rounded-3xl p-6">
                 <div className="flex justify-between items-center mb-4">
                   <h3 className="text-xl font-black italic text-white flex items-center gap-2"><Store size={18} className="text-orange-500"/> {brand.name}</h3>

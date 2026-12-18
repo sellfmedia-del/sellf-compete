@@ -57,7 +57,7 @@ export default function AuditPreviewMockup() {
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-orange-400 opacity-75" />
               <span className="relative inline-flex rounded-full h-2 w-2 bg-orange-500" />
             </span>
-            <span className="text-[10px] font-black uppercase tracking-widest text-orange-400">Live Sample Report</span>
+            <span className="text-[10px] font-black uppercase tracking-widest text-orange-400">Example Report</span>
           </div>
           <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-600">Trendyol · Audio</span>
         </div>

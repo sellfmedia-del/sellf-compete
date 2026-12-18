@@ -4,8 +4,10 @@
 import { useEffect, useState } from 'react';
 import { createClient } from '@/src/utils/supabase/client';
 
+import type { UserProduct } from './useMyProducts';
+
 export function useMyProductDetail(id: string | undefined) {
-  const [product, setProduct] = useState<any>(null);
+  const [product, setProduct] = useState<UserProduct | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   
   const supabase = createClient();
@@ -30,7 +32,7 @@ export function useMyProductDetail(id: string | undefined) {
     };
 
     fetchProductDetail();
-  }, [id]);
+  }, [id, supabase]);
 
   return { product, isLoading, setProduct };
 }

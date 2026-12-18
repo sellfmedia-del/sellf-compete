@@ -1,6 +1,6 @@
 import React from 'react';
 import Navbar from '@/src/components/Navbar';
-import { Check, Zap, ArrowRight, BarChart3, ShieldCheck, TrendingUp } from 'lucide-react';
+import { Check, Zap, ArrowRight, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
 import type { Metadata } from 'next';
 

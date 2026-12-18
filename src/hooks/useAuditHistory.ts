@@ -2,18 +2,19 @@
 import { useEffect, useState } from 'react';
 import { createClient } from '@/src/utils/supabase/client';
 
+import { readAuditReport, type AuditReportData } from '@/src/types/audit';
+
 export type Audit = {
   id: string;
   created_at: string;
   platform: string;
   input_type: string;
   status: string;
-  raw_data: any; 
+  raw_data: AuditReportData | null;
 };
 
 export function useAuditHistory() {
   const [audits, setAudits] = useState<Audit[]>([]);
-  const [filteredAudits, setFilteredAudits] = useState<Audit[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   
@@ -32,25 +33,21 @@ export function useAuditHistory() {
           .order('created_at', { ascending: false });
 
         if (data && !error) {
-          setAudits(data);
-          setFilteredAudits(data);
+          setAudits(data.map(row => ({ ...row, raw_data: readAuditReport(row.raw_data) })));
         }
       }
       setIsLoading(false);
     };
 
     fetchAudits();
-  }, []);
+  }, [supabase]);
 
-  useEffect(() => {
-    const lowerQuery = searchQuery.toLowerCase();
-    const filtered = audits.filter(audit => 
-      audit.platform.toLowerCase().includes(lowerQuery) || 
-      audit.input_type.toLowerCase().includes(lowerQuery) ||
-      audit.id.toLowerCase().includes(lowerQuery)
-    );
-    setFilteredAudits(filtered);
-  }, [searchQuery, audits]);
+  const lowerQuery = searchQuery.toLowerCase();
+  const filteredAudits = audits.filter(audit =>
+    audit.platform?.toLowerCase().includes(lowerQuery) ||
+    audit.input_type?.toLowerCase().includes(lowerQuery) ||
+    audit.id.toLowerCase().includes(lowerQuery)
+  );
 
   // Dosya Yolu: src/hooks/useAuditHistory.ts
 
@@ -89,14 +86,7 @@ export function useAuditHistory() {
     return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
   };
 
-  const getScore = (rawData: any) => {
-    try {
-      const parsed = typeof rawData === 'string' ? JSON.parse(rawData) : rawData;
-      return parsed?.deepSentiment?.overall_score || 'N/A';
-    } catch {
-      return 'N/A';
-    }
-  };
+  const getScore = (rawData: AuditReportData | null) => rawData?.deepSentiment?.overall_score || 'N/A';
 
   // UI'ın ihtiyaç duyduğu her şeyi dışarı aktarıyoruz
   return {

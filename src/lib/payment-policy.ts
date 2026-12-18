@@ -13,3 +13,7 @@ export function paymentEntitlement(items: { price?: { id?: string } | null; quan
   }
   return { credits, plan };
 }
+
+export function isUnpaidTrial(profile: { is_trial: boolean; paddle_subscription_id?: string | null }) {
+  return profile.is_trial && !profile.paddle_subscription_id?.startsWith('sub_');
+}

@@ -48,3 +48,11 @@ Complete the billing comparison and unit economics in `docs/cost-review.md` firs
 4. Obtain explicit production approval and release the tested branch. Verify the production domains, auth, profile reads, a controlled successful scan, failure refund and billing lifecycle.
 
 Rollback: restore the previous deployment/commit `29cf7c4c8119b7e0c700cb7568892c754af8b987`. Keep the restrictive credit/trigger permissions and additive columns/functions: the original authenticated credit caller remains compatible. Do not drop payment history or remove the deduplication index. A rollback to the previous webhook restores its known limitations and should be temporary.
+
+## December recovery and preview
+
+- The preview review page uses synthetic observations and reads a local PDF/DOCX in the browser. Vercel Preview routes block authentication, database writes, provider calls and checkout even when inherited keys exist. Isolated route and SQL tests use fixtures.
+- The prepared migration is additive and runs as one SQL transaction. It restricts direct entitlement writes, records prior company trials after paid conversion, and applies signed payments at most once. Review the actual triggers, defaults, column types, RLS, grants and production backup once the project is restored. The project remains paused during preview.
+- The signup verification callback supports a PKCE code and the standard Supabase token-hash form. Review the production Auth redirect allowlist for `/api/auth/callback` and the recovery redirect before running email acceptance tests. Registration moves to billing after verification.
+- Paddle derives credits from the catalog price, binds first checkout to the authenticated account, and uses the stored provider subscription to identify legacy renewals. Reconcile any unbound old transactions against historical billing before enabling the new webhook handling. The preview does not accept purchases.
+- Preview tests verify the cost gates with fixtures. Actual provider rates, model quality and same-input scan costs require a controlled staging run before enabling production budgets.

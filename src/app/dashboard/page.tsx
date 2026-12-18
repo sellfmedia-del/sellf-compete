@@ -10,6 +10,9 @@ import Link from 'next/link';
 import CreditDialog, { needsPurchase } from '@/src/components/dashboard/CreditDialog';
 import { createClient } from '@/src/utils/supabase/client';
 
+import { isUnpaidTrial } from '@/src/lib/payment-policy';
+import type { AuditReportData } from '@/src/types/audit';
+
 interface Profile {
   credits: number;
   is_trial: boolean;
@@ -20,7 +23,7 @@ export default function DashboardPage() {
   const [step, setStep] = useState(1); 
   const [auditType, setAuditType] = useState<'product' | 'idea' | null>(null);
   
-  const [reportData, setReportData] = useState<any>(null);
+  const [reportData, setReportData] = useState<AuditReportData | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [language, setLanguage] = useState<'Turkish' | 'English'>('English'); 
   
@@ -32,6 +35,7 @@ export default function DashboardPage() {
   const [purchaseMessage, setPurchaseMessage] = useState<string | null>(null);
 
   const supabase = createClient();
+  const [referenceTime] = useState(Date.now);
 
   // YENİ: Sayfa açılışında profili çek (credits, is_trial, trial_ends_at)
   useEffect(() => {
@@ -41,29 +45,22 @@ export default function DashboardPage() {
 
       const { data, error } = await supabase
         .from('profiles')
-        .select('credits, is_trial, trial_ends_at, paddle_status, company_name')
+        .select('credits, is_trial, trial_ends_at, paddle_subscription_id')
         .eq('id', user.id)
         .single();
-      if (data && user.user_metadata?.trial_requested && !data.is_trial && !data.paddle_status && !data.company_name) {
-        const activation = await fetch('/api/trial/activate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fullName: user.user_metadata.full_name, companyName: user.user_metadata.company_name }) });
-        const result = await activation.json();
-        if (!activation.ok) { setAuditError(result.error || 'Your trial could not be activated.'); return; }
-        setProfile({ credits: result.credits, is_trial: true, trial_ends_at: result.trialEndsAt });
-        return;
-      }
       if (!error && data) {
-        setProfile(data as Profile);
+        setProfile({ ...data, is_trial: isUnpaidTrial(data) });
       }
     };
     fetchProfile();
-  }, []);
+  }, [supabase]);
 
   const handleTypeSelect = (type: 'product' | 'idea') => {
     setAuditType(type);
     setStep(2);
   };
 
-  const startAudit = async (formData: any) => {
+  const startAudit = async (formData: { url: string; platform: string; documentContent?: string }) => {
     setIsLoading(true);
     setAuditError(null); // YENİ: önceki hatayı temizle
     setSelectedPlatform(formData?.platform || 'General');
@@ -106,7 +103,7 @@ export default function DashboardPage() {
 
   // YENİ: Trial gün hesaplama
   const daysLeft = profile?.trial_ends_at
-    ? Math.max(0, Math.ceil((new Date(profile.trial_ends_at).getTime() - Date.now()) / (1000 * 60 * 60 * 24)))
+    ? Math.max(0, Math.ceil((new Date(profile.trial_ends_at).getTime() - referenceTime) / (1000 * 60 * 60 * 24)))
     : null;
 
   return (

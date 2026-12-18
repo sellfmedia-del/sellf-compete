@@ -54,7 +54,7 @@ export default function AccountPage() {
     }
 
     fetchUserData();
-  }, []);
+  }, [supabase]);
 
   // 3. SECURE PASSWORD UPDATE ENGINE
   const handleUpdateProfile = async () => {
@@ -117,7 +117,7 @@ export default function AccountPage() {
           setUpdateMessage({ type: 'error', text: data.error || 'Failed to terminate account.' });
           setDeleteStep(0);
         }
-      } catch (error) {
+      } catch {
         setUpdateMessage({ type: 'error', text: 'Network error. Please try again.' });
         setDeleteStep(0);
       }

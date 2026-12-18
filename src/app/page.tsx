@@ -110,9 +110,9 @@ export default function LandingPage() {
         <section className="relative py-14 px-6 border-b border-zinc-900/50">
           <div className="max-w-5xl mx-auto grid grid-cols-2 md:grid-cols-4 gap-8">
             {[
-              { value: '3', label: 'Marketplaces Covered' },
+              { value: '2', label: 'Direct Marketplace Integrations' },
               { value: '10', label: 'Competitor Products Per Audit' },
-              { value: '<60s', label: 'Link to Full Report' },
+              { value: '8', label: 'Research Platform Options' },
               { value: 'SellfScale MAI', label: 'AI Engine' },
             ].map((s) => (
               <div key={s.label} className="text-center">
@@ -140,11 +140,11 @@ export default function LandingPage() {
                 <div className="flex gap-4 mb-6 flex-wrap">
                    <div className="flex items-center gap-2 bg-white/5 px-3 py-1 rounded-full border border-white/10 text-[10px] font-bold tracking-widest uppercase text-zinc-400">Trendyol</div>
                    <div className="flex items-center gap-2 bg-white/5 px-3 py-1 rounded-full border border-white/10 text-[10px] font-bold tracking-widest uppercase text-zinc-400">Amazon</div>
-                   <div className="flex items-center gap-2 bg-white/5 px-3 py-1 rounded-full border border-white/10 text-[10px] font-bold tracking-widest uppercase text-zinc-400">Hepsiburada</div>
-                   <div className="flex items-center gap-2 bg-white/5 px-3 py-1 rounded-full border border-white/10 text-[10px] font-bold tracking-widest uppercase text-zinc-400">Shopify</div>
+                   <div className="flex items-center gap-2 bg-white/5 px-3 py-1 rounded-full border border-white/10 text-[10px] font-bold tracking-widest uppercase text-zinc-400">Hepsiburada · Web research</div>
+                   <div className="flex items-center gap-2 bg-white/5 px-3 py-1 rounded-full border border-white/10 text-[10px] font-bold tracking-widest uppercase text-zinc-400">Shopify · Web research</div>
                 </div>
                 <h3 className="text-3xl font-semibold mb-2 tracking-tight">Deep Market Analysis</h3>
-                <p className="text-zinc-500 max-w-sm text-sm leading-relaxed">Real-time data scraping from global marketplaces and your own ecosystem — top sellers, live pricing, and category trends, not a static snapshot.</p>
+                <p className="text-zinc-500 max-w-sm text-sm leading-relaxed">Collect listings directly from Trendyol and Amazon. Other platforms use public web research for competitor and category insights.</p>
               </div>
               <div className="absolute -right-10 -bottom-10 w-64 h-64 bg-orange-500/5 rounded-full blur-3xl group-hover:bg-orange-500/15 transition-all duration-700"></div>
               <LayoutGrid className="absolute right-10 top-10 text-white/5" size={120} />
@@ -245,9 +245,9 @@ export default function LandingPage() {
               <p className="text-[10px] font-black uppercase tracking-widest text-orange-400 mb-6">SellfCompete</p>
               <ul className="space-y-4">
                 {[
-                  'One link or idea in, full report in under 60 seconds',
+                  'Start a report from a single link or product idea',
                   'Sentiment and feature requests extracted automatically',
-                  'Live scrape on every run — never a cached snapshot',
+                  'Current marketplace or web evidence, depending on the platform',
                   'Strategic gaps surfaced directly, not left for you to find',
                 ].map((t) => (
                   <li key={t} className="flex items-start gap-3 text-sm text-zinc-200 font-medium">

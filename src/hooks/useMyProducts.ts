@@ -1,8 +1,10 @@
 // Dosya Yolu: src/hooks/useMyProducts.ts
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { createClient } from '@/src/utils/supabase/client';
+
+import type { ArenaSnapshot } from '@/src/lib/arena-data';
 
 export type UserProduct = {
   id: string;
@@ -13,8 +15,8 @@ export type UserProduct = {
   competitor_products: string[]; // YENİ: Rakiplerin link dizisi eklendi
   created_at: string;
   updated_at: string;
-  latest_data: any;
-  historical_data: any;          // YENİ: Geçmiş veri tanımı eklendi
+  latest_data: ArenaSnapshot | null;
+  historical_data: ArenaSnapshot[] | null;          // YENİ: Geçmiş veri tanımı eklendi
 };
 
 export function useMyProducts() {
@@ -23,25 +25,15 @@ export function useMyProducts() {
   
   const supabase = createClient();
 
-  const fetchProducts = async () => {
-    setIsLoading(true);
-    const { data: { user } } = await supabase.auth.getUser();
-    
-    if (user) {
-      const { data, error } = await supabase
-        .from('user_products')
-        .select('*')
-        .eq('user_id', user.id)
-        .order('created_at', { ascending: false });
-
-      if (data && !error) {
-        setProducts(data);
-      } else if (error) {
-        console.error("Error fetching products:", error);
+  const fetchProducts = useCallback(() => {
+    return supabase.auth.getUser().then(async ({ data: { user } }) => {
+      if (user) {
+        const { data, error } = await supabase.from('user_products').select('*').eq('user_id', user.id).order('created_at', { ascending: false });
+        if (error) console.error('Error fetching products:', error);
+        else if (data) setProducts(data);
       }
-    }
-    setIsLoading(false);
-  };
+    }).finally(() => setIsLoading(false));
+  }, [supabase]);
 
   // YENİ: ARENA ÜRÜN SİLME FONKSİYONU
   const deleteProduct = async (id: string) => {
@@ -62,9 +54,9 @@ export function useMyProducts() {
 
   useEffect(() => {
     fetchProducts();
-  }, []);
+  }, [fetchProducts]);
 
   // API'den yeni ürün eklendiğinde listeyi tazelemek için fetchProducts'ı da dışarı aktarıyoruz
   // YENİ: deleteProduct dışarı aktarılanlar arasına eklendi
-  return { products, isLoading, refreshProducts: fetchProducts, deleteProduct };
+  return { products, isLoading, refreshProducts: () => { setIsLoading(true); return fetchProducts(); }, deleteProduct };
 }

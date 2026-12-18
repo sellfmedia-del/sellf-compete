@@ -5,7 +5,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 // YENİ: Trash2 ikonu eklendi
-import { Plus, Search, Link as LinkIcon, Building2, ShoppingCart, Target, ChevronRight, Activity, Loader2, Trash2 } from 'lucide-react';
+import { Plus, Link as LinkIcon, Building2, ShoppingCart, Target, ChevronRight, Activity, Loader2, Trash2 } from 'lucide-react';
 import PlatformSelector from '@/src/components/dashboard/PlatformSelector';
 import CreditDialog, { needsPurchase } from '@/src/components/dashboard/CreditDialog';
 import { getPlatform, platformLabel } from '@/src/lib/platforms';

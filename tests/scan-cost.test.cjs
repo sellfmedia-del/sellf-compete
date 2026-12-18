@@ -71,15 +71,15 @@ test('actual token count is checked before generation and failed stage cannot be
   assert.equal(calls.counts, 1);assert.equal(calls.generations, 0);
 });
 
-test('generation preserves Pro model, bounds output/thinking and records usage without prompt text', async t => {
+test('generation uses the supported model, bounds output and records usage without prompt text', async t => {
   const { policy, calls, logs } = setup(t);
   const budget = policy.createScanBudget('arena', false);
   await budget.generate('arena', 'CONFIDENTIAL_SOURCE_TEXT');
   assert.equal(calls.generations, 1);
   const config = calls.configs[0];
-  assert.equal(config.model, 'gemini-2.5-pro');
-  assert.equal(config.generationConfig.maxOutputTokens, 4096);
-  assert.equal(config.generationConfig.thinkingConfig.thinkingBudget, 1024);
+  assert.equal(config.model, 'gemini-3.8-flash');
+  assert.equal(config.generationConfig.maxOutputTokens, 5120);
+  assert.equal(config.generationConfig.thinkingConfig.thinkingLevel, 'LOW');
   assert.equal(config.generationConfig.candidateCount, 1);
   assert.ok(logs.some(line => line.includes('thinkingTokens') && line.includes('128')));
   assert.ok(logs.every(line => !line.includes('CONFIDENTIAL_SOURCE_TEXT') && !line.includes('api_key')));
@@ -154,10 +154,10 @@ test('installed Google SDK forwards thinking/output limits to the actual HTTP re
   global.fetch = async (url, options) => {
     const body = JSON.parse(options.body);
     if (String(url).includes(':countTokens')) { countCalls++;return Response.json({ totalTokens: 100 }); }
-    assert.ok(String(url).includes('gemini-2.5-pro:generateContent'));
+    assert.ok(String(url).includes('gemini-3.8-flash:generateContent'));
     generateCalls++;
-    assert.equal(body.generationConfig.thinkingConfig.thinkingBudget, 1024);
-    assert.equal(body.generationConfig.maxOutputTokens, 4096);
+    assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, 'LOW');
+    assert.equal(body.generationConfig.maxOutputTokens, 5120);
     assert.equal(body.generationConfig.responseMimeType, 'application/json');
     return Response.json({ candidates: [{ content: { parts: [{ text: '{"verified":true}' }], role: 'model' }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 5, thoughtsTokenCount: 128, totalTokenCount: 233 } });
   };

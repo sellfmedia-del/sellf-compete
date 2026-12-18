@@ -144,17 +144,24 @@ test('payment credits come from signed price items, not client plan labels', () 
   assert.throws(()=>paymentEntitlement([{price:{id:CREDIT_PRICE_ID},quantity:0}]));
 });
 
-test('preview mode blocks writes against the production project without blocking production', () => {
+test('deployed preview stays read-only for any configured database', () => {
   const {previewIsReadOnly}=require('../src/lib/preview-safety.ts');
   const oldEnv=process.env.VERCEL_ENV, oldUrl=process.env.NEXT_PUBLIC_SUPABASE_URL;
   try {
     process.env.VERCEL_ENV='preview';process.env.NEXT_PUBLIC_SUPABASE_URL='https://yfighbxyrofdymnlizjf.supabase.co';assert.equal(previewIsReadOnly(),true);
     process.env.VERCEL_ENV='production';assert.equal(previewIsReadOnly(),false);
-    process.env.VERCEL_ENV='preview';process.env.NEXT_PUBLIC_SUPABASE_URL='https://isolated-test-project.supabase.co';assert.equal(previewIsReadOnly(),false);
+    process.env.VERCEL_ENV='preview';process.env.NEXT_PUBLIC_SUPABASE_URL='https://isolated-test-project.supabase.co';assert.equal(previewIsReadOnly(),true);
   } finally { if(oldEnv===undefined)delete process.env.VERCEL_ENV;else process.env.VERCEL_ENV=oldEnv;if(oldUrl===undefined)delete process.env.NEXT_PUBLIC_SUPABASE_URL;else process.env.NEXT_PUBLIC_SUPABASE_URL=oldUrl; }
 });
 
 test('old source snapshots cannot be labeled as new observations', () => {
  const p=data.normalizeMarketplaceItem({url:'https://trendyol.com/p-p-123',pricing:{current_price:899},source_context:{scraped_time:'2026-10-01T12:00:00Z'}},date);
  assert.equal(p.data_status,'stale');assert.equal(p.observed_at,'2026-10-01T12:00:00Z');
+});
+
+
+test('existing subscribers with a legacy trial flag retain paid audit and Arena access', () => {
+  const { checkEntitlement } = require('../src/lib/server-access.ts');
+  const legacy = { credits: 5, is_trial: true, trial_ends_at: '2026-10-01', paddle_status: 'active', paddle_subscription_id: 'sub_legacy' };
+  assert.doesNotThrow(() => checkEntitlement(legacy, true, Date.parse('2026-12-18')));
 });

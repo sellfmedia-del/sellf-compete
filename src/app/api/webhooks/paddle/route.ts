@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { Environment, LogLevel, Paddle } from '@paddle/paddle-node-sdk';
 import { adminClient } from '@/src/lib/server-access';
 import { previewIsReadOnly } from '@/src/lib/preview-safety';
-import { paymentEntitlement } from '@/src/lib/payment-policy';
+import { verifiesCheckout } from '@/src/lib/checkout-authorization';
+import { CREDIT_PRICE_ID, SUBSCRIPTION_PRICE_ID, paymentEntitlement } from '@/src/lib/payment-policy';
 
 export async function POST(request: Request) {
   if (previewIsReadOnly()) return NextResponse.json({ error: 'Preview is read-only.' }, { status: 503 });
@@ -17,12 +18,22 @@ export async function POST(request: Request) {
     if (event.eventType === 'transaction.completed') {
       const transaction = event.data;
       const custom = transaction.customData;
-      if (!custom || custom.app !== 'sellfcompete' || typeof custom.userId !== 'string') return NextResponse.json({ status: 'ignored' });
-      // Entitlements are derived from signed catalog items, not client-supplied planType.
+      const recognizedProduct = transaction.items.some(item => item.price?.id === CREDIT_PRICE_ID || item.price?.id === SUBSCRIPTION_PRICE_ID);
+      if (custom?.app !== 'sellfcompete' && !recognizedProduct) return NextResponse.json({ status: 'ignored' });
       const entitlement = paymentEntitlement(transaction.items);
       if (entitlement.plan === 'subscription' && !transaction.subscriptionId) throw new Error('Missing subscription ID.');
+      let userId: string | undefined;
+      if (custom?.app === 'sellfcompete' && typeof custom.userId === 'string' && verifiesCheckout(custom, entitlement.plan, event.occurredAt, process.env.PADDLE_WEBHOOK_SECRET)) {
+        userId = custom.userId;
+      } else if (transaction.subscriptionId) {
+        // Paddle can carry old checkout metadata into renewal transactions.
+        const { data: profile, error } = await admin.from('profiles').select('id,paddle_customer_id').eq('paddle_subscription_id', transaction.subscriptionId).maybeSingle();
+        if (error) throw error;
+        if (profile && (!profile.paddle_customer_id || profile.paddle_customer_id === transaction.customerId)) userId = profile.id;
+      }
+      if (!userId) throw new Error('Payment ownership requires reconciliation.');
       const { error } = await admin.rpc('apply_compete_payment', {
-        p_user_id: custom.userId, p_transaction_id: transaction.id, p_credits: entitlement.credits,
+        p_user_id: userId, p_transaction_id: transaction.id, p_credits: entitlement.credits,
         p_plan: entitlement.plan, p_price_paid: Number(transaction.details?.totals?.grandTotal || '0') / 100,
         p_subscription_id: transaction.subscriptionId, p_customer_id: transaction.customerId, p_occurred_at: event.occurredAt,
       });

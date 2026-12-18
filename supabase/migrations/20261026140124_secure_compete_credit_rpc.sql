@@ -21,23 +21,66 @@ end;
 $$;
 revoke all on function public.decrement_credits(uuid) from public, anon;
 grant execute on function public.decrement_credits(uuid) to authenticated;
--- Trigger execution is not affected by revoking direct API invocation rights.
-alter function public.handle_new_user() set search_path = '';
-revoke all on function public.handle_new_user() from public, anon, authenticated;
-commit;
+-- Preserve the existing trigger search path until its deployed definition can be reviewed.
+do $$ begin
+  if to_regprocedure('public.handle_new_user()') is not null then
+    revoke execute on function public.handle_new_user() from public, anon, authenticated;
+  end if;
+end $$;
+-- Profile entitlements are written through the authenticated server flows.
+revoke insert, update, delete on public.profiles from public, anon, authenticated;
+revoke insert, update, delete on public.credit_transactions from public, anon, authenticated;
 
--- Apply payment credits and their audit record in one transaction, once per payment.
-begin;
+-- Apply credits and the audit record in the same transaction, once per payment.
 alter table public.credit_transactions add column if not exists external_reference text;
 create unique index if not exists credit_transactions_external_reference_idx
 on public.credit_transactions(external_reference) where external_reference is not null;
 alter table public.profiles add column if not exists paddle_event_at timestamptz;
+alter table public.profiles add column if not exists paddle_customer_id text;
+alter table public.profiles add column if not exists trial_activated_at timestamptz;
+
+create or replace function public.activate_compete_trial(
+  p_user_id uuid, p_full_name text, p_company_name text
+) returns table(credits integer, trial_ends_at timestamptz)
+language plpgsql security invoker set search_path = '' as $$
+declare profile public.profiles%rowtype;
+declare company text := lower(btrim(p_company_name));
+begin
+  if p_full_name is null or p_company_name is null
+    or char_length(btrim(p_full_name)) not between 1 and 200
+    or char_length(company) not between 1 and 200 then
+    raise exception 'Invalid trial request';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended(company, 0));
+  select * into profile from public.profiles as p where p.id = p_user_id for update;
+  if not found then raise exception 'Profile not found' using errcode = 'P0002'; end if;
+  if profile.is_trial and profile.trial_ends_at is not null then
+    return query select profile.credits, profile.trial_ends_at;
+    return;
+  end if;
+  if profile.trial_activated_at is not null or profile.paddle_subscription_id is not null
+    or coalesce(profile.paddle_status, 'inactive') <> 'inactive' then
+    raise exception 'Trial unavailable' using errcode = 'P0001';
+  end if;
+  if exists (select 1 from public.profiles as p where p.id <> p_user_id
+    and (p.trial_activated_at is not null or p.trial_ends_at is not null)
+    and lower(btrim(p.company_name)) = company) then
+    raise exception 'Company already used a trial' using errcode = '23505';
+  end if;
+  return query update public.profiles as p set
+    full_name = btrim(p_full_name), company_name = btrim(p_company_name),
+    is_trial = true, trial_activated_at = now(), trial_ends_at = now() + interval '7 days',
+    credits = greatest(coalesce(p.credits, 0), 3), updated_at = now()
+  where p.id = p_user_id returning p.credits, p.trial_ends_at;
+end; $$;
+revoke all on function public.activate_compete_trial(uuid,text,text) from public, anon, authenticated;
+grant execute on function public.activate_compete_trial(uuid,text,text) to service_role;
 
 create or replace function public.apply_compete_payment(
   p_user_id uuid, p_transaction_id text, p_credits integer, p_plan text,
   p_price_paid numeric, p_subscription_id text, p_customer_id text, p_occurred_at timestamptz
 ) returns boolean language plpgsql security invoker set search_path = '' as $$
-declare inserted_id uuid;
+declare inserted integer;
 begin
   if p_transaction_id is null or p_transaction_id not like 'txn_%'
     or p_plan not in ('credit','subscription') or p_credits < 1 or p_credits > 500
@@ -50,13 +93,14 @@ begin
   insert into public.credit_transactions(user_id,amount,type,price_paid,external_reference)
   values(p_user_id,p_credits,p_plan,p_price_paid,p_transaction_id)
   on conflict(external_reference) where external_reference is not null do nothing
-  returning id into inserted_id;
-  if inserted_id is null then return false; end if;
+  returning 1 into inserted;
+  if inserted is null then return false; end if;
   update public.profiles set
     credits = coalesce(credits,0) + p_credits,
     paddle_status = case when p_plan='subscription' and (paddle_event_at is null or p_occurred_at >= paddle_event_at) then 'active' else paddle_status end,
     paddle_subscription_id = case when p_plan='subscription' and (paddle_event_at is null or p_occurred_at >= paddle_event_at) then p_subscription_id else paddle_subscription_id end,
     paddle_customer_id = coalesce(paddle_customer_id,p_customer_id),
+    trial_activated_at = case when p_plan='subscription' then coalesce(trial_activated_at, trial_ends_at - interval '7 days') else trial_activated_at end,
     is_trial = case when p_plan='subscription' then false else is_trial end,
     trial_ends_at = case when p_plan='subscription' then null else trial_ends_at end,
     paddle_event_at = case when p_plan='subscription' then greatest(paddle_event_at,p_occurred_at) else paddle_event_at end,

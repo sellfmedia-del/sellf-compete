@@ -1,0 +1,72 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- Native Node test harness for isolated route fixtures. */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const ts = require('typescript');
+const Module = require('node:module');
+const path = require('node:path');
+
+function load(relative, overrides = {}) {
+  const filename = path.resolve(__dirname, relative);
+  const mod = new Module(filename, module);
+  mod.filename = filename;
+  mod.paths = module.paths;
+  const original = mod.require.bind(mod);
+  mod.require = id => id in overrides ? overrides[id] : original(id);
+  const options = { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 };
+  mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: options }).outputText, filename);
+  return mod.exports;
+}
+
+class AccessError extends Error {
+  constructor(message, status, code) { super(message); this.status = status; this.code = code; }
+}
+
+const user = { id: 'verified-fixture', created_at: '2026-12-18T10:00:00Z', email_confirmed_at: '2026-12-18T11:00:00Z', user_metadata: { full_name: 'Demo Person', company_name: 'Demo Company', trial_requested: true } };
+
+test('trial activation uses verified ownership and a single restricted RPC', async () => {
+  let writes = 0;
+  const { activateTrial } = load('../src/lib/trial-activation.ts', { './server-access': { AccessError, adminClient: () => ({ rpc(name, parameters) {
+    writes++;
+    assert.equal(name, 'activate_compete_trial');
+    assert.equal(parameters.p_user_id, user.id);
+    return { single: async () => ({ data: { credits: 3, trial_ends_at: '2026-12-25T11:00:00Z' } }) };
+  } }) } });
+  await assert.rejects(activateTrial({ ...user, email_confirmed_at: null }), e => e.status === 403);
+  assert.equal(writes, 0);
+  assert.deepEqual(await activateTrial(user), { success: true, credits: 3, trialEndsAt: '2026-12-25T11:00:00Z' });
+  assert.equal(writes, 1);
+});
+
+test('confirmation callback handles invalid links, signup, recovery and safe destinations', async () => {
+  let activated = 0;
+  let otpChecked = false;
+  const { GET } = load('../src/app/api/auth/callback/route.ts', {
+    '@/src/utils/supabase/server': { createClient: async () => ({ auth: {
+      exchangeCodeForSession: async code => ({ data: { user: code === 'fixture' ? user : null }, error: code !== 'fixture' }),
+      verifyOtp: async ({ type }) => { otpChecked = type === 'recovery'; return { data: { user }, error: null }; },
+    } }) },
+    '@/src/lib/preview-safety': { previewIsReadOnly: () => false },
+    '@/src/lib/trial-activation': { activateTrial: async () => { activated++; } },
+  });
+  const route = 'https://example.test/api/auth/callback';
+  const location = async suffix => (await GET(new Request(`${route}${suffix}`))).headers.get('location');
+  assert.equal(await location(''), 'https://example.test/verify?status=expired');
+  assert.equal(await location('?code=invalid'), 'https://example.test/verify?status=expired');
+  assert.equal(await location('?code=fixture&next=https://untrusted.test/'), 'https://example.test/dashboard');
+  assert.equal(await location('?token_hash=fixture&type=recovery'), 'https://example.test/update-password');
+  assert.ok(otpChecked);
+  assert.equal(activated, 1);
+});
+
+test('checkout proof is bound to the verified account, catalog plan and event time', () => {
+  const { checkoutAuthorization, verifiesCheckout } = load('../src/lib/checkout-authorization.ts');
+  const secret = 'fixture-only';
+  const now = Date.parse('2026-12-18T12:00:00Z');
+  const checkout = checkoutAuthorization('fixture-user', 'subscription', secret, now);
+  const event = '2026-12-18T12:30:00Z';
+  assert.equal(verifiesCheckout(checkout, 'subscription', event, secret), true);
+  assert.equal(verifiesCheckout(checkout, 'credit', event, secret), false);
+  assert.equal(verifiesCheckout({ ...checkout, userId: 'different-fixture' }, 'subscription', event, secret), false);
+  assert.equal(verifiesCheckout(checkout, 'subscription', '2026-12-18T15:00:00Z', secret), false);
+});
