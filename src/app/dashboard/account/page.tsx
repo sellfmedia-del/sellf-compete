@@ -5,6 +5,7 @@ import React, { useState, useEffect } from 'react';
 import { Mail, Lock, CreditCard, ShieldAlert, Edit3, Check, Zap, Loader2, AlertCircle } from 'lucide-react';
 import { createClient } from '@/src/utils/supabase/client';
 import { initializePaddle, Paddle } from '@paddle/paddle-js';
+import { CREDIT_PRICE_ID, SUBSCRIPTION_PRICE_ID, isUnpaidTrial } from '@/src/lib/payment-policy';
 import { useRouter } from 'next/navigation'; // YENİ: Yönlendirme için eklendi
 
 export default function AccountPage() {
@@ -21,13 +22,14 @@ export default function AccountPage() {
 
   // User States
   const [userEmail, setUserEmail] = useState<string>('');
-  const [userId, setUserId] = useState<string | null>(null);
   const [newPassword, setNewPassword] = useState<string>('');
   
   // Billing States
   const [credits, setCredits] = useState<number>(0);
   const [status, setStatus] = useState<string>('Loading...');
+  const [trial, setTrial] = useState(false);
   const [paddle, setPaddle] = useState<Paddle>();
+  const [billingBusy, setBillingBusy] = useState(false);
 
   const supabase = createClient();
 
@@ -47,16 +49,16 @@ export default function AccountPage() {
       
       if (user) {
         setUserEmail(user.email || '');
-        setUserId(user.id);
 
         const { data: profile } = await supabase
           .from('profiles')
-          .select('credits, paddle_status')
+          .select('credits, paddle_status, is_trial, paddle_subscription_id')
           .eq('id', user.id)
           .single();
 
         if (profile) {
           setCredits(profile.credits || 0);
+          setTrial(isUnpaidTrial(profile));
           setStatus(profile.paddle_status || 'inactive');
         }
       }
@@ -64,7 +66,7 @@ export default function AccountPage() {
     }
 
     fetchUserData();
-  }, []);
+  }, [supabase]);
 
   // 3. SECURE PASSWORD UPDATE ENGINE
   const handleUpdateProfile = async () => {
@@ -93,18 +95,32 @@ export default function AccountPage() {
     }
   };
 
-  // 4. PADDLE CREDIT UPSALL TRIGGER
-  const handleBuyCredits = () => {
-    if (paddle && userId) {
-      paddle.Checkout.open({
-        items: [{ priceId: "pri_01kr1kcpmnjsqadxa8mpd3jhnp", quantity: 1 }], 
-        customer: { email: userEmail },
-        customData: {
-          userId: userId,
-          app: "sellfcompete",
-          planType: "credit" 
-        }
+  const handleBilling = async (plan: 'credit' | 'subscription' | 'manage') => {
+    setUpdateMessage({ type: '', text: '' });
+    setBillingBusy(true);
+    try {
+      if (plan !== 'manage' && !paddle) throw new Error('Checkout is still loading. Please try again.');
+      const response = await fetch('/api/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan }),
       });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Billing is temporarily unavailable.');
+      if (plan === 'manage') {
+        window.location.assign(result.url);
+        return;
+      }
+      paddle?.Checkout.open({
+        items: [{ priceId: plan === 'subscription' ? SUBSCRIPTION_PRICE_ID : CREDIT_PRICE_ID, quantity: 1 }],
+        customer: { email: result.email },
+        customData: result.customData,
+        settings: { successUrl: new URL('/dashboard/account', window.location.origin).href },
+      });
+    } catch (error) {
+      setUpdateMessage({ type: 'error', text: error instanceof Error ? error.message : 'Billing is temporarily unavailable.' });
+    } finally {
+      setBillingBusy(false);
     }
   };
 
@@ -142,12 +158,14 @@ export default function AccountPage() {
           setUpdateMessage({ type: 'error', text: data.error || 'Failed to terminate account.' });
           setDeleteStep(0);
         }
-      } catch (error) {
+      } catch {
         setUpdateMessage({ type: 'error', text: 'Network error. Please try again.' });
         setDeleteStep(0);
       }
     }
   };
+
+  const hasSubscription = ['active', 'paused', 'past_due', 'trialing'].includes(status);
 
   return (
     <div className="p-8 max-w-5xl mx-auto space-y-8 pb-24 animate-in fade-in slide-in-from-bottom-4 duration-700">
@@ -201,7 +219,7 @@ export default function AccountPage() {
               <div className="relative group">
                 <Lock className={`absolute left-5 top-1/2 -translate-y-1/2 transition-colors ${isEditing ? 'text-orange-500' : 'text-zinc-700'}`} size={18} />
                 <input 
-                  type={isEditing ? "text" : "password"} 
+                  type="password"
                   disabled={!isEditing}
                   value={isEditing ? newPassword : "••••••••••••"}
                   onChange={(e) => setNewPassword(e.target.value)}
@@ -234,25 +252,29 @@ export default function AccountPage() {
                 )}
               </div>
 
-              {/* BUY CREDITS BUTTON */}
-              <button 
-                onClick={handleBuyCredits}
-                disabled={isLoading}
-                className="w-full bg-orange-500 text-black py-4 rounded-2xl font-black uppercase italic text-xs hover:bg-orange-400 transition-all tracking-tight flex items-center justify-center gap-2 mb-8 shadow-lg shadow-orange-500/10 group/btn disabled:opacity-50"
-              >
-                <Zap size={14} fill="currentColor" /> Buy 1 More Credit <span className="opacity-60 text-[9px]">($1.90)</span>
-              </button>
+              {!hasSubscription && (
+                <button onClick={() => handleBilling('subscription')} disabled={isLoading || billingBusy || !paddle}
+                  className="w-full bg-orange-500 text-black py-4 rounded-2xl font-black uppercase italic text-xs mb-4 disabled:opacity-50">
+                  Subscribe ($22/month)
+                </button>
+              )}
+              {!trial && (
+                <button onClick={() => handleBilling('credit')} disabled={isLoading || billingBusy || !paddle}
+                  className="w-full bg-orange-500 text-black py-4 rounded-2xl font-black uppercase italic text-xs hover:bg-orange-400 transition-all tracking-tight flex items-center justify-center gap-2 mb-8 shadow-lg shadow-orange-500/10 disabled:opacity-50">
+                  <Zap size={14} fill="currentColor" /> Buy 1 More Credit ($1.90)
+                </button>
+              )}
 
               <div className="flex items-center gap-4 p-4 border border-zinc-800 rounded-2xl bg-black/20">
                 <CreditCard className="text-zinc-600" size={20} />
                 <div>
                   <p className="text-[10px] font-black text-zinc-300 uppercase tracking-widest italic">Subscription System</p>
-                  <p className="text-[9px] text-zinc-600 font-bold uppercase tracking-tighter">Paddle Sandbox</p>
+                  <p className="text-[9px] text-zinc-600 font-bold uppercase tracking-tighter">Paddle</p>
                 </div>
               </div>
             </div>
 
-            <button className="mt-8 text-[10px] font-black uppercase text-zinc-500 hover:text-white transition-all underline underline-offset-4 decoration-zinc-800 relative z-10 text-left">
+            <button disabled={billingBusy} onClick={() => handleBilling('manage')} className="mt-8 text-[10px] font-black uppercase text-zinc-500 hover:text-white transition-all underline underline-offset-4 decoration-zinc-800 relative z-10 text-left">
               Manage Billing via Paddle
             </button>
             <Zap size={150} className="absolute -right-10 -bottom-10 opacity-[0.02] text-orange-500 pointer-events-none" />

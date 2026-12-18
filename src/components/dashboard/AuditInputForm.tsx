@@ -1,6 +1,6 @@
 'use client';
 import { useState, useRef } from 'react';
-import { FileUp, Layout, ArrowLeft, Zap, Loader2, CheckCircle2 } from 'lucide-react';
+import { FileUp, Layout, ArrowLeft, Zap, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
 
 interface Props {
   type: 'product' | 'idea';
@@ -17,6 +17,7 @@ export default function AuditInputForm({ type, onBack, onStart, isLoading }: Pro
   // YENİ STATES: Dosya yönetimi ve metin çıkarma durumları
   const [documentContent, setDocumentContent] = useState<string>('');
   const [fileName, setFileName] = useState<string>('');
+  const [fileError, setFileError] = useState('');
   const [isExtracting, setIsExtracting] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -25,42 +26,46 @@ export default function AuditInputForm({ type, onBack, onStart, isLoading }: Pro
     const file = e.target.files?.[0];
     if (!file) return;
 
-    setFileName(file.name);
+    e.target.value = '';
+    setFileName('');
+    setDocumentContent('');
+    setFileError('');
+    if (file.size > 10 * 1024 * 1024) { setFileError('Choose a file under 10 MB.'); return; }
     setIsExtracting(true);
 
     try {
       let extractedText = '';
-
-      if (file.type === 'application/pdf') {
-        // HATA ÇÖZÜMÜ: SSR (Sunucu) tarafında çökmemesi için kütüphaneyi sadece işlem anında dinamik olarak çağırıyoruz
-        const pdfjsLib = await import('pdfjs-dist');
-        pdfjsLib.GlobalWorkerOptions.workerSrc = `//cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.js`;
-
-        const arrayBuffer = await file.arrayBuffer();
-        const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-        for (let i = 1; i <= pdf.numPages; i++) {
-          const page = await pdf.getPage(i);
-          const textContent = await page.getTextContent();
-          const pageText = textContent.items.map((item: any) => item.str).join(' ');
-          extractedText += pageText + ' ';
+      const name = file.name.toLowerCase();
+      if (name.endsWith('.pdf')) {
+        const pdfjs = await import('pdfjs-dist');
+        pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
+        const task = pdfjs.getDocument({ data: await file.arrayBuffer() });
+        try {
+          const pdf = await task.promise;
+          for (let number = 1; number <= pdf.numPages; number++) {
+            const page = await pdf.getPage(number);
+            const text = await page.getTextContent();
+            extractedText += text.items.map(item => 'str' in item ? item.str : '').join(' ') + ' ';
+            page.cleanup();
+          }
+        } finally {
+          await task.destroy();
         }
-      } else if (
-        file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || 
-        file.type === 'application/msword'
-      ) {
-        // HATA ÇÖZÜMÜ: Mammoth kütüphanesi de dinamik olarak çağırılıyor
-        const mammothModule = await import('mammoth');
-        const mammoth = mammothModule.default || mammothModule;
-        
-        const arrayBuffer = await file.arrayBuffer();
-        const result = await mammoth.extractRawText({ arrayBuffer });
-        extractedText = result.value;
+      } else if (name.endsWith('.docx')) {
+        const { extractRawText } = await import('mammoth');
+        extractedText = (await extractRawText({ arrayBuffer: await file.arrayBuffer() })).value;
+      } else {
+        setFileError('Choose a PDF or Word (.docx) document.');
+        return;
       }
-
-      setDocumentContent(extractedText);
-    } catch (error) {
-      console.error("Document extraction error:", error);
-      setFileName("Error reading file");
+      if (!extractedText.trim()) {
+        setFileError('This document contains no readable text. Try a text-based PDF or a .docx file.');
+        return;
+      }
+      setDocumentContent(extractedText.slice(0, 100000));
+      setFileName(file.name);
+    } catch {
+      setFileError('This document could not be read. Try another PDF or .docx file.');
     } finally {
       setIsExtracting(false);
     }
@@ -111,7 +116,7 @@ export default function AuditInputForm({ type, onBack, onStart, isLoading }: Pro
             type="file" 
             ref={fileInputRef} 
             onChange={handleFileUpload} 
-            accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" 
+            accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             className="hidden" 
           />
           
@@ -134,12 +139,14 @@ export default function AuditInputForm({ type, onBack, onStart, isLoading }: Pro
           
           <button 
             onClick={() => onStart({ url, platform, documentContent })}
-            disabled={isLoading || !url}
+            disabled={isLoading || isExtracting || !url.trim()}
             className="flex-[0.5] w-full bg-white text-black py-5 rounded-full font-black uppercase italic tracking-tight hover:bg-orange-500 transition-all flex items-center justify-center gap-3 shadow-xl shadow-white/5 disabled:bg-zinc-800 disabled:text-zinc-500 disabled:opacity-50"
           >
             {isLoading ? <Loader2 className="animate-spin" size={20} /> : <>Start Deep Audit <Zap size={18} fill="currentColor" /></>}
           </button>
         </div>
+
+        {fileError && <p role="alert" className="flex items-center gap-2 text-sm text-red-400"><AlertCircle size={16} />{fileError}</p>}
 
         <div className="pt-10 border-t border-zinc-800/50">
           <p className="text-[10px] font-black uppercase tracking-[0.3em] text-zinc-600 mb-6 text-center italic">Required: Select Target Ecosystem</p>

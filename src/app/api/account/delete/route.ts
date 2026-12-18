@@ -1,79 +1,32 @@
-// Dosya Yolu: src/app/api/account/delete/route.ts
-import { NextResponse } from "next/server";
-import { createClient as createSupabaseClient } from "@supabase/supabase-js";
-import { createClient as createServerClient } from "@/src/utils/supabase/server";
+import { NextResponse } from 'next/server';
+import { Environment, Paddle } from '@paddle/paddle-node-sdk';
+import { AccessError, adminClient, authenticatedClient } from '@/src/lib/server-access';
 
-const supabaseAdmin = createSupabaseClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
-
-export async function DELETE(req: Request) {
+export async function DELETE(request: Request) {
   try {
-    const supabase = await createServerClient();
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
+    const { user } = await authenticatedClient(request);
+    const admin = adminClient();
+    const { data: profile, error: lookupError } = await admin.from('profiles').select('paddle_subscription_id,paddle_status').eq('id', user.id).single();
+    if (lookupError || !profile) throw new Error('Account profile unavailable.');
 
-    if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized request" }, { status: 401 });
-    }
-
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('paddle_subscription_id') 
-      .eq('id', user.id)
-      .single();
-
-    if (profile?.paddle_subscription_id) {
-      const isSandbox = process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT === 'sandbox';
-      const paddleApiUrl = isSandbox ? 'https://sandbox-api.paddle.com' : 'https://api.paddle.com';
-
-      const paddleResponse = await fetch(`${paddleApiUrl}/subscriptions/${profile.paddle_subscription_id}/cancel`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${process.env.PADDLE_API_KEY}`, 
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ effective_from: "immediately" })
-      });
-
-      if (!paddleResponse.ok) {
-         console.error("[Paddle Error] Abonelik iptal edilemedi");
+    const subscriptionId = profile.paddle_subscription_id;
+    const mayBeBilled = ['active', 'paused', 'past_due', 'trialing'].includes(profile.paddle_status);
+    if (typeof subscriptionId === 'string' && subscriptionId.startsWith('sub_')) {
+      const paddle = new Paddle(process.env.PADDLE_API_KEY!, { environment: process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT === 'production' ? Environment.production : Environment.sandbox });
+      try {
+        const subscription = await paddle.subscriptions.get(subscriptionId);
+        if (subscription.status !== 'canceled') await paddle.subscriptions.cancel(subscriptionId, { effectiveFrom: 'immediately' });
+      } catch {
+        return NextResponse.json({ error: 'Subscription cancellation could not be confirmed. Your account is still available.' }, { status: 502 });
       }
+    } else if (mayBeBilled) {
+      return NextResponse.json({ error: 'We could not confirm the subscription linked to this account. Please contact support before deleting it.' }, { status: 409 });
     }
 
-    // YENİ ÇÖZÜM: Sürüm uyuşmazlığını aşan Geriye Dönük Uyumluluk (Backward Compatibility)
-    // Eğer yeni 'admin.deleteUser' çalışmıyorsa, Supabase'in kök API'sine direkt istek atarak silme işlemini zorla yapıyoruz.
-    let deleteSuccess = false;
-    
-    // 1. Önce eski/yeni standart fonksiyonu dene
-    if (typeof supabaseAdmin.auth.admin?.deleteUser === 'function') {
-      const { error } = await supabaseAdmin.auth.admin.deleteUser(user.id);
-      if (!error) deleteSuccess = true;
-    }
-
-    // 2. Eğer kütüphane eskiyse ve hata verdiyse, doğrudan Supabase Management API'sine "Hard Delete" isteği gönder
-    if (!deleteSuccess) {
-        console.log("[Fallback] Supabase sürümü eski, API üzerinden zorunlu silme tetikleniyor...");
-        const response = await fetch(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/auth/v1/admin/users/${user.id}`, {
-            method: 'DELETE',
-            headers: {
-                'apikey': process.env.SUPABASE_SERVICE_ROLE_KEY!,
-                'Authorization': `Bearer ${process.env.SUPABASE_SERVICE_ROLE_KEY}`,
-                'Content-Type': 'application/json'
-            }
-        });
-
-        if (!response.ok) {
-            console.error("[Supabase API Error] Hard Delete başarısız:", await response.text());
-            return NextResponse.json({ error: "Kullanıcı silinemedi." }, { status: 500 });
-        }
-    }
-
-    console.log(`[Account] Kullanıcı başarıyla yok edildi. User ID: ${user.id}`);
-    return NextResponse.json({ success: true, message: "Account and subscription securely terminated." }, { status: 200 });
-
+    const { error } = await admin.auth.admin.deleteUser(user.id);
+    if (error) throw error;
+    return NextResponse.json({ success: true });
   } catch (error) {
-    console.error("[Delete Account Route Error]:", error);
-    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
+    return NextResponse.json({ error: error instanceof AccessError ? error.message : 'Account deletion could not be completed.' }, { status: error instanceof AccessError ? error.status : 503 });
   }
 }

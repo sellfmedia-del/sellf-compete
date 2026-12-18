@@ -9,8 +9,10 @@ import Link from 'next/link';
 
 // HATA ÇÖZÜMÜ: auditType ve platform eklendi
 // YENİ: onReset fonksiyonu prop olarak eklendi
+import type { AuditReportData } from '@/src/types/audit';
+
 interface Props {
-  data: any; 
+  data: AuditReportData;
   auditType: string | null;
   platform: string | null;
   onReset: () => void; 
@@ -40,7 +42,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
             }),
 
             new Paragraph({ text: "1. Category Top Sellers", heading: HeadingLevel.HEADING_1, spacing: { before: 200, after: 100 } }),
-            ...(data.topSellers || []).map((seller: any, i: number) => new Paragraph({
+            ...(data.topSellers || []).map((seller, i) => new Paragraph({
               children: [
                 new TextRun({ text: `#${seller.rank || i + 1} ${seller.brand_product}`, bold: true }),
                 new TextRun({ text: `\nShare: ${seller.est_market_share} | Price: ${seller.price}` }),
@@ -66,9 +68,9 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
             new Paragraph({ text: `Barrier to Entry: ${data.marketEconomics?.barrier_to_entry}` }),
 
             new Paragraph({ text: "4. Strategic Gaps (Actionable Intelligence)", heading: HeadingLevel.HEADING_1, spacing: { before: 400, after: 100 } }),
-            new Paragraph({ children: [new TextRun({ text: "Pricing Opportunity: ", bold: true }), new TextRun({ text: data.strategicGaps?.pricing_opportunity })], spacing: { after: 100 } }),
-            new Paragraph({ children: [new TextRun({ text: "Product Improvement: ", bold: true }), new TextRun({ text: data.strategicGaps?.product_improvement })], spacing: { after: 100 } }),
-            new Paragraph({ children: [new TextRun({ text: "Marketing Angle: ", bold: true }), new TextRun({ text: data.strategicGaps?.marketing_angle })], spacing: { after: 100 } }),
+            new Paragraph({ children: [new TextRun({ text: "Pricing Opportunity: ", bold: true }), new TextRun({ text: data.strategicGaps?.pricing_opportunity || "Not available" })], spacing: { after: 100 } }),
+            new Paragraph({ children: [new TextRun({ text: "Product Improvement: ", bold: true }), new TextRun({ text: data.strategicGaps?.product_improvement || "Not available" })], spacing: { after: 100 } }),
+            new Paragraph({ children: [new TextRun({ text: "Marketing Angle: ", bold: true }), new TextRun({ text: data.strategicGaps?.marketing_angle || "Not available" })], spacing: { after: 100 } }),
           ],
         }],
       });
@@ -136,7 +138,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
           <h2 className="text-4xl font-black tracking-tighter uppercase italic">Market <span className="text-white/20">Intelligence</span> Report</h2>
         </div>
         <div className="text-right text-[10px] font-bold uppercase tracking-widest text-zinc-600">
-          ID: #SC-{Math.floor(Math.random() * 9000) + 1000} / March 19, 2026
+          ID: {data.report_id?.slice(0, 8) || 'Archived report'} / {data.created_at ? new Date(data.created_at).toLocaleDateString() : 'Date not recorded'}
         </div>
       </div>
 
@@ -147,7 +149,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
             <TrendingUp size={20} className="text-orange-500" /> Category Top Sellers
           </h3>
           <div className="space-y-4 overflow-y-auto pr-2 flex-1">
-            {data.topSellers?.map((seller: any, i: number) => (
+            {data.topSellers?.map((seller, i) => (
               <div key={i} className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-4 bg-white/5 rounded-2xl border border-white/5 hover:border-orange-500/20 transition-all gap-4">
                 <div className="flex items-center gap-4">
                   <div className="w-10 h-10 shrink-0 bg-zinc-800 rounded-xl flex items-center justify-center font-black text-orange-500 italic">#{seller.rank || i + 1}</div>
@@ -268,7 +270,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
         {isTrial ? (
           // TRIAL KULLANICISI: indirme/kaydetme yerine tek bir upgrade CTA'sı
           <Link
-            href="/register"
+            href="/dashboard/account?purchase=subscription"
             className="flex-1 bg-orange-500 text-black py-6 rounded-full font-black uppercase italic tracking-tight hover:bg-orange-400 transition-all flex items-center justify-center gap-3 shadow-xl shadow-orange-500/10"
           >
             <Lock size={20} />

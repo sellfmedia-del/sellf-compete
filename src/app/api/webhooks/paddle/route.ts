@@ -1,101 +1,50 @@
-// Dosya Yolu: src/app/api/webhooks/paddle/route.ts
 import { NextResponse } from 'next/server';
 import { Environment, LogLevel, Paddle } from '@paddle/paddle-node-sdk';
-import { createClient } from '@supabase/supabase-js';
+import { adminClient } from '@/src/lib/server-access';
+import { previewIsReadOnly } from '@/src/lib/preview-safety';
+import { verifiesCheckout } from '@/src/lib/checkout-authorization';
+import { CREDIT_PRICE_ID, SUBSCRIPTION_PRICE_ID, paymentEntitlement } from '@/src/lib/payment-policy';
 
-// 1. SUPABASE ADMIN CLIENT (Tanrı Modu - RLS'i bypass eder)
-const supabaseAdmin = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY! 
-);
-
-// 2. PADDLE BACKEND INSTANCE
-const paddle = new Paddle(process.env.PADDLE_API_KEY!, {
-  environment: process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT === 'production' ? Environment.production : Environment.sandbox,
-  logLevel: LogLevel.error,
-});
-
-export async function POST(req: Request) {
-  // Paddle, doğrulama için isteğin "ham" (raw) halini ve imza başlığını ister
-  const signature = req.headers.get('paddle-signature') || '';
-  const rawRequestBody = await req.text(); 
-  const secretKey = process.env.PADDLE_WEBHOOK_SECRET!;
-
+export async function POST(request: Request) {
+  if (previewIsReadOnly()) return NextResponse.json({ error: 'Preview is read-only.' }, { status: 503 });
+  const signature = request.headers.get('paddle-signature');
+  if (!signature || !process.env.PADDLE_WEBHOOK_SECRET) return NextResponse.json({ error: 'Invalid webhook signature.' }, { status: 400 });
+  const paddle = new Paddle(process.env.PADDLE_API_KEY!, { environment: process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT === 'production' ? Environment.production : Environment.sandbox, logLevel: LogLevel.error });
+  let event;
+  try { event = await paddle.webhooks.unmarshal(await request.text(), process.env.PADDLE_WEBHOOK_SECRET, signature); }
+  catch { return NextResponse.json({ error: 'Invalid webhook signature.' }, { status: 400 }); }
   try {
-    if (!signature || !secretKey) {
-      throw new Error('Missing Paddle signature or secret key');
-    }
-
-    // 3. KRİPTOGRAFİK DOĞRULAMA (Hacker koruması)
-    const eventData = await paddle.webhooks.unmarshal(rawRequestBody, secretKey, signature);
-    // 4. SADECE BAŞARILI ÖDEMELERİ FİLTRELE
-    if (eventData.eventType === 'transaction.completed') {
-      const transaction = eventData.data;
-      
-      // Kayıt sayfasında pakete koyduğumuz gizli veriyi (customData) açıyoruz
-      const customData = transaction.customData as any;
-      
-      // Güvenlik: Bu ödeme SellfCompete için değilse veya UserID yoksa yoksay
-      if (!customData || customData.app !== 'sellfcompete' || !customData.userId) {
-         console.log("[Webhook] Ignored: Not a SellfCompete transaction.");
-         return NextResponse.json({ status: 'ignored' });
+    const admin = adminClient();
+    if (event.eventType === 'transaction.completed') {
+      const transaction = event.data;
+      const custom = transaction.customData;
+      const recognizedProduct = transaction.items.some(item => item.price?.id === CREDIT_PRICE_ID || item.price?.id === SUBSCRIPTION_PRICE_ID);
+      if (custom?.app !== 'sellfcompete' && !recognizedProduct) return NextResponse.json({ status: 'ignored' });
+      const entitlement = paymentEntitlement(transaction.items);
+      if (entitlement.plan === 'subscription' && !transaction.subscriptionId) throw new Error('Missing subscription ID.');
+      let userId: string | undefined;
+      if (custom?.app === 'sellfcompete' && typeof custom.userId === 'string' && verifiesCheckout(custom, entitlement.plan, event.occurredAt, process.env.PADDLE_WEBHOOK_SECRET)) {
+        userId = custom.userId;
+      } else if (transaction.subscriptionId) {
+        // Paddle can carry old checkout metadata into renewal transactions.
+        const { data: profile, error } = await admin.from('profiles').select('id,paddle_customer_id').eq('paddle_subscription_id', transaction.subscriptionId).maybeSingle();
+        if (error) throw error;
+        if (profile && (!profile.paddle_customer_id || profile.paddle_customer_id === transaction.customerId)) userId = profile.id;
       }
-
-      const userId = customData.userId;
-      const planType = customData.planType; // 'credit' veya 'subscription'
-      const transactionId = transaction.id;
-      
-      // İş modeline göre verilecek kredi miktarı (Bunları kendi iş modeline göre değiştirebilirsin)
-      const creditsToAdd = planType === 'subscription' ? 5 : 1; 
-
-      // 5. SUPABASE İŞLEMİ A: Mevcut krediyi bul ve üzerine ekle
-      const { data: profile, error: fetchError } = await supabaseAdmin
-        .from('profiles')
-        .select('credits')
-        .eq('id', userId)
-        .single();
-
-      if (fetchError) throw fetchError;
-
-      const currentCredits = profile?.credits || 0;
-      const newCredits = currentCredits + creditsToAdd;
-
-      const { error: updateError } = await supabaseAdmin
-        .from('profiles')
-        .update({ 
-          credits: newCredits,
-          paddle_status: 'active', // Katı kilidi (Middleware) açan sihirli kelime
-          paddle_subscription_id: transaction.subscriptionId || transactionId,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', userId);
-
-      if (updateError) throw updateError;
-
-      // 6. SUPABASE İŞLEMİ B: Denetim ve Fatura Kaydı (Audit Log)
-      // Paddle tutarları kuruş (cents) cinsinden de gönderebilir, 100'e bölerek ana birime (Örn: $) çeviriyoruz
-      const grandTotal = parseInt(transaction.details?.totals?.grandTotal || "0", 10) / 100;
-
-      const { error: auditError } = await supabaseAdmin
-        .from('credit_transactions')
-        .insert({
-          user_id: userId,
-          amount: creditsToAdd,
-          type: planType,
-          price_paid: grandTotal,
-          created_at: new Date().toISOString()
-        });
-
-      if (auditError) console.error("Failed to log transaction audit:", auditError);
-
-      console.log(`[Success] Processed ${planType} for User: ${userId}. Added ${creditsToAdd} credits.`);
+      if (!userId) throw new Error('Payment ownership requires reconciliation.');
+      const { error } = await admin.rpc('apply_compete_payment', {
+        p_user_id: userId, p_transaction_id: transaction.id, p_credits: entitlement.credits,
+        p_plan: entitlement.plan, p_price_paid: Number(transaction.details?.totals?.grandTotal || '0') / 100,
+        p_subscription_id: transaction.subscriptionId, p_customer_id: transaction.customerId, p_occurred_at: event.occurredAt,
+      });
+      if (error) throw new Error('Payment could not be recorded.');
+    } else if (event.eventType === 'subscription.updated' || event.eventType === 'subscription.canceled' || event.eventType === 'subscription.paused' || event.eventType === 'subscription.past_due' || event.eventType === 'subscription.resumed' || event.eventType === 'subscription.activated') {
+      const { error } = await admin.rpc('apply_compete_subscription_status', { p_subscription_id: event.data.id, p_status: event.data.status, p_occurred_at: event.occurredAt });
+      if (error) throw new Error('Subscription status could not be recorded.');
     }
-
-    return NextResponse.json({ status: 'success' }, { status: 200 });
-    
-  } catch (error: any) {
-    console.error('[Paddle Webhook Error]:', error.message);
-    // Güvenlik: Hata detayını dışarı sızdırmıyoruz, sadece 400 dönüyoruz
-    return NextResponse.json({ error: 'Webhook processing failed' }, { status: 400 });
+    return NextResponse.json({ status: 'success' });
+  } catch {
+    console.error('[Paddle] Verified event could not be applied', { eventId: event.eventId });
+    return NextResponse.json({ error: 'Webhook processing is temporarily unavailable.' }, { status: 500 });
   }
 }

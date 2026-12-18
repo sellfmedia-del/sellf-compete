@@ -1,6 +1,6 @@
 import React from 'react';
 import Navbar from '@/src/components/Navbar';
-import { Check, Zap, ArrowRight, BarChart3, ShieldCheck, TrendingUp } from 'lucide-react';
+import { Check, Zap, ArrowRight, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
 import type { Metadata } from 'next';
 
@@ -114,7 +114,7 @@ export default function PricingPage() {
                     <p className="text-[10px] text-zinc-600 font-black uppercase">Powered by ScaleSuite</p>
                   </div>
                </div>
-               <Link href="/faq" className="w-10 h-10 border border-zinc-800 rounded-full flex items-center justify-center hover:bg-white hover:text-black transition-all">
+               <Link href="/how-it-works" aria-label="How SellfCompete works" className="w-10 h-10 border border-zinc-800 rounded-full flex items-center justify-center hover:bg-white hover:text-black transition-all">
                   <ArrowRight size={16} />
                </Link>
             </div>

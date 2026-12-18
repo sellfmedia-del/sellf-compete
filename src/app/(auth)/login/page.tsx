@@ -21,7 +21,7 @@ export default function LoginPage() {
     setError(null);
 
     try {
-      const { error } = await supabase.auth.signInWithPassword({
+      const { data, error } = await supabase.auth.signInWithPassword({
         email,
         password,
       });
@@ -32,10 +32,19 @@ export default function LoginPage() {
       }
 
       // Giriş başarılı, dashboard'a yönlendir ve Next.js router'ı yenile
+      const user = data.user;
+      if (user?.user_metadata.trial_requested === true) {
+        const { data: profile } = await supabase.from('profiles').select('is_trial,trial_ends_at,paddle_status,paddle_subscription_id').eq('id', user.id).maybeSingle();
+        if (profile && !profile.trial_ends_at && !profile.paddle_subscription_id && (!profile.paddle_status || profile.paddle_status === 'inactive')) {
+          router.push('/trial-signup?finish=1');
+          router.refresh();
+          return;
+        }
+      }
       router.push('/dashboard');
       router.refresh(); 
       
-    } catch (err) {
+    } catch {
       setError("An unexpected error occurred during sign in.");
     } finally {
       setIsLoading(false);
@@ -120,7 +129,7 @@ export default function LoginPage() {
 
           <div className="mt-8 pt-8 border-t border-zinc-800 text-center text-xs">
             <p className="text-zinc-500 font-medium uppercase tracking-widest">
-              Don't have an account?{' '}
+              Don&apos;t have an account?{' '}
               <Link href="/register" className="text-white hover:text-orange-500 transition-colors font-bold underline underline-offset-4 decoration-orange-500">Create one</Link>
             </p>
           </div>

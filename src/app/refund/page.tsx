@@ -34,7 +34,7 @@ export default function RefundPolicyPage() {
 
           <section>
             <h2 className="text-xl font-black italic uppercase text-white mb-4 tracking-tight">2. 14-Day Cooling-Off Period</h2>
-            <p>We offer a full refund on your initial subscription payment within 14 days of the purchase date, <strong className="text-orange-500">provided that no credits have been consumed</strong>. If you have generated an AI report, initialized a tracker, or consumed any credits, the service is considered "used," and the payment becomes non-refundable.</p>
+            <p>We offer a full refund on your initial subscription payment within 14 days of the purchase date, <strong className="text-orange-500">provided that no credits have been consumed</strong>. If you have generated an AI report, initialized a tracker, or consumed any credits, the service is considered &quot;used,&quot; and the payment becomes non-refundable.</p>
           </section>
 
           <section>

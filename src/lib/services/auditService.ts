@@ -88,16 +88,16 @@ export async function runAuditEngine(url: string, type: string, platform: string
 
   if (actorId) {
     try {
-      const apifyResponse = await fetch(`https://api.apify.com/v2/acts/${actorId}/run-sync-get-dataset-items?token=${process.env.APIFY_API_TOKEN}`, {
+      const apifyResponse = await fetch(`https://api.apify.com/v2/acts/${actorId}/run-sync-get-dataset-items`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.APIFY_API_TOKEN}` },
+        signal: AbortSignal.timeout(100000),
         body: JSON.stringify(inputPayload)
       });
 
       // HATA ÇÖZÜMÜ: Sessiz hata (Silent Failure) yakalayıcı eklendi
       if (!apifyResponse.ok) {
-        const errorText = await apifyResponse.text();
-        console.error(`APIFY FETCH ERROR - Status: ${apifyResponse.status}, Details: ${errorText}`);
+        console.error('Audit source returned an error', { status: apifyResponse.status });
       } else {
         const apifyData = await apifyResponse.json();
         // HATA ÇÖZÜMÜ: Apify binlerce veri getirse bile, Vercel çökmesin diye sadece ilk 20'sini alıyoruz
@@ -216,8 +216,8 @@ export async function runAuditEngine(url: string, type: string, platform: string
       const response = await result.response;
       text = response.text();
       break; 
-    } catch (error: any) {
-      if (error?.status === 503 && i < maxRetries - 1) {
+    } catch (error) {
+      if (error && typeof error === 'object' && 'status' in error && error.status === 503 && i < maxRetries - 1) {
         const waitTime = (i + 1) * 2000; 
         console.warn(`[API Traffic] 503 High Demand on ${currentModelName}. Retrying in ${waitTime}ms... (Attempt ${i + 1} of ${maxRetries})`);
         await new Promise(res => setTimeout(res, waitTime));

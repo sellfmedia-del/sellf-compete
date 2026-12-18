@@ -1,4 +1,6 @@
 // Dosya Yolu: app/api/save-audit/route.ts
+import { isUnpaidTrial } from '@/src/lib/payment-policy';
+import { previewIsReadOnly } from '@/src/lib/preview-safety';
 import { NextResponse } from "next/server";
 // ESKİ SİLİNDİ: import { supabase } from "@/src/lib/supabase"; 
 // YENİ EKLENDİ: Çerezleri okuyabilen sunucu tarafı güvenli istemcimiz
@@ -8,6 +10,7 @@ import { createClient } from "@/src/utils/supabase/server";
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
+  if (previewIsReadOnly()) return NextResponse.json({ error: 'Preview is read-only.' }, { status: 403 });
   try {
     // YENİ: İstemciyi başlat ve oturum açmış kullanıcıyı (çerezlerden) yakala
     const supabase = await createClient();
@@ -19,13 +22,14 @@ export async function POST(req: Request) {
     }
 
     // YENİ: TRIAL KİLİDİ — trial kullanıcısı geçmişe kayıt yapamaz
-    const { data: profile } = await supabase
+    const { data: profile, error: profileError } = await supabase
       .from('profiles')
-      .select('is_trial')
+      .select('is_trial,paddle_subscription_id')
       .eq('id', user.id)
       .single();
 
-    if (profile?.is_trial) {
+    if (profileError || !profile) return NextResponse.json({ error: 'Your profile could not be loaded.' }, { status: 503 });
+    if (isUnpaidTrial(profile)) {
       return NextResponse.json({ 
         error: "Saving to history is a subscriber feature. Please upgrade to unlock this.",
         trialRestricted: true,
@@ -33,7 +37,8 @@ export async function POST(req: Request) {
     }
 
     const body = await req.json();
-    let { raw_data, status, input_type, platform } = body;
+    const { raw_data, status } = body;
+    let { input_type, platform } = body;
 
     // KESİN ÇÖZÜM 2 (Sterilizasyon): 
     // Vercel cache'inden dolayı eski kod çalışır ve inatla "unknown" gelirse, 

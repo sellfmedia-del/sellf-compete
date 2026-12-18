@@ -1,23 +1,41 @@
 // Dosya Yolu: src/app/(auth)/trial-signup/page.tsx
 'use client';
 
-import React, { useState } from 'react';
+import React, { Suspense, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowRight, Mail, Lock, User, Building2, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { createClient } from '@/src/utils/supabase/client';
 
 export default function TrialSignupPage() {
+  return <Suspense><TrialSignupForm /></Suspense>;
+}
+
+function TrialSignupForm() {
+  const completing = useSearchParams().get('finish') === '1';
   const [fullName, setFullName] = useState('');
   const [companyName, setCompanyName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const [awaitingVerification, setAwaitingVerification] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
   const router = useRouter();
   const supabase = createClient();
+
+  async function finishTrial() {
+    const response = await fetch('/api/trial/activate', { method: 'POST' });
+    if (!response.ok) {
+      const data = await response.json();
+      setError(data.error || 'Could not start your trial.');
+      return;
+    }
+    setSuccess(true);
+    router.replace('/dashboard');
+    router.refresh();
+  }
 
   const handleTrialSignup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -25,13 +43,14 @@ export default function TrialSignupPage() {
     setError(null);
 
     try {
+      if (completing) { await finishTrial(); return; }
       // 1. Standart Supabase auth kaydı — kredi kartı YOK, Paddle checkout tetiklenmiyor
       const { data, error: signUpError } = await supabase.auth.signUp({
         email,
         password,
         options: {
           emailRedirectTo: `${location.origin}/api/auth/callback`,
-          data: { full_name: fullName, company_name: companyName }, // user_metadata'ya da yazıyoruz
+          data: { full_name: fullName, company_name: companyName, trial_requested: true }, // user_metadata'ya da yazıyoruz
         },
       });
 
@@ -45,41 +64,30 @@ export default function TrialSignupPage() {
         return;
       }
 
-      // 2. Trial profilini aktive et (credits=3, is_trial=true, trial_ends_at=+7gün)
-      const activateRes = await fetch('/api/trial/activate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userId: data.user.id,
-          fullName,
-          companyName,
-          email,
-        }),
-      });
-
-      const activateData = await activateRes.json();
-
-      if (!activateRes.ok) {
-        // Aynı şirketten daha önce trial açılmışsa (basit kötüye kullanım koruması)
-        setError(activateData.error || 'Could not start your trial. Please contact support.');
-        return;
+      if (!data.session) {
+        setAwaitingVerification(true);
+        setSuccess(true);
+        return; // Email verification is required before authenticated activation.
       }
 
-      setSuccess(true);
-
-      // 3. GA4 dönüşüm event'i — TODO: gtag kurulumu tamamlandığında burası devreye girecek
-      // (window as any).gtag?.('event', 'trial_signup', { method: 'email' });
-
-      setTimeout(() => {
-        router.push('/dashboard');
-        router.refresh();
-      }, 1500);
-    } catch (err) {
+      await finishTrial();
+    } catch {
       setError('An unexpected error occurred during signup.');
     } finally {
       setIsLoading(false);
     }
   };
+
+  if (completing) return (
+    <main className="min-h-screen grid place-items-center bg-zinc-950 text-white p-6">
+      <form onSubmit={handleTrialSignup} className="space-y-4 max-w-md">
+        <h1 className="text-2xl font-bold">Complete your SellfCompete trial</h1>
+        {error && <p role="alert" className="text-red-400">{error}</p>}
+        <button type="submit" disabled={isLoading} className="bg-orange-500 text-black rounded-full p-4 font-bold">{isLoading ? 'Starting trial…' : 'Start my trial'}</button>
+        <p><Link href="/dashboard" className="text-zinc-400 underline">Go to your dashboard</Link></p>
+      </form>
+    </main>
+  );
 
   return (
     <div className="min-h-screen bg-[#0a0a0a] text-zinc-100 flex items-center justify-center p-6 font-sans">
@@ -103,9 +111,9 @@ export default function TrialSignupPage() {
               <div className="w-20 h-20 bg-green-500/10 rounded-full flex items-center justify-center mx-auto mb-6">
                 <CheckCircle2 size={40} className="text-green-500" />
               </div>
-              <h2 className="text-xl font-black uppercase tracking-tight text-white">Trial Activated</h2>
-              <p className="text-sm text-zinc-400 font-medium">3 free audits are ready for you. Redirecting to your dashboard...</p>
-              <Loader2 className="animate-spin mx-auto text-orange-500 mt-4" size={24} />
+              <h2 className="text-xl font-black uppercase tracking-tight text-white">{awaitingVerification ? 'Verify your email' : 'Trial Activated'}</h2>
+              <p className="text-sm text-zinc-400 font-medium">{awaitingVerification ? 'Open the link in your inbox to verify your email and start your 7-day trial.' : '3 free audits are ready for you. Redirecting to your dashboard...'}</p>
+              {awaitingVerification ? <Link href="/login" className="inline-block mt-4 text-orange-400">Go to sign in</Link> : <Loader2 className="animate-spin mx-auto text-orange-500 mt-4" size={24} />}
             </div>
           ) : (
             <form onSubmit={handleTrialSignup} className="space-y-5">

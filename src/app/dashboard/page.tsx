@@ -5,6 +5,8 @@ import { useState, useEffect } from 'react';
 import AuditTypeSelector from '@/src/components/dashboard/AuditTypeSelector';
 import AuditInputForm from '@/src/components/dashboard/AuditInputForm';
 import AuditReport from '@/src/components/dashboard/AuditReport';
+import type { AuditReportData } from '@/src/types/audit';
+import { isUnpaidTrial } from '@/src/lib/payment-policy';
 import { Globe, Lock, Clock } from 'lucide-react';
 import Link from 'next/link';
 import { createClient } from '@/src/utils/supabase/client';
@@ -13,13 +15,15 @@ interface Profile {
   credits: number;
   is_trial: boolean;
   trial_ends_at: string | null;
+  trialDaysLeft: number | null;
+  paddle_subscription_id?: string | null;
 }
 
 export default function DashboardPage() {
   const [step, setStep] = useState(1); 
   const [auditType, setAuditType] = useState<'product' | 'idea' | null>(null);
   
-  const [reportData, setReportData] = useState<any>(null);
+  const [reportData, setReportData] = useState<AuditReportData | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [language, setLanguage] = useState<'Turkish' | 'English'>('English'); 
   
@@ -39,23 +43,26 @@ export default function DashboardPage() {
 
       const { data, error } = await supabase
         .from('profiles')
-        .select('credits, is_trial, trial_ends_at')
+        .select('credits, is_trial, trial_ends_at, paddle_subscription_id')
         .eq('id', user.id)
         .single();
 
       if (!error && data) {
-        setProfile(data as Profile);
+        const trialDaysLeft = data.trial_ends_at
+          ? Math.max(0, Math.ceil((Date.parse(data.trial_ends_at) - Date.now()) / 86400000))
+          : null;
+        setProfile({ ...data, is_trial: isUnpaidTrial(data), trialDaysLeft });
       }
     };
     fetchProfile();
-  }, []);
+  }, [supabase]);
 
   const handleTypeSelect = (type: 'product' | 'idea') => {
     setAuditType(type);
     setStep(2);
   };
 
-  const startAudit = async (formData: any) => {
+  const startAudit = async (formData: { url: string; platform: string; documentContent?: string }) => {
     setIsLoading(true);
     setAuditError(null); // YENİ: önceki hatayı temizle
     setSelectedPlatform(formData?.platform || 'General');
@@ -96,9 +103,7 @@ export default function DashboardPage() {
   };
 
   // YENİ: Trial gün hesaplama
-  const daysLeft = profile?.trial_ends_at
-    ? Math.max(0, Math.ceil((new Date(profile.trial_ends_at).getTime() - Date.now()) / (1000 * 60 * 60 * 24)))
-    : null;
+  const daysLeft = profile?.trialDaysLeft ?? null;
 
   return (
     <div className="min-h-screen bg-[#0a0a0a] text-zinc-100 font-sans selection:bg-orange-500 selection:text-white">
@@ -135,7 +140,7 @@ export default function DashboardPage() {
               </span>
             </div>
             <Link
-              href="/register"
+              href="/dashboard/account?purchase=subscription"
               className="text-[10px] font-black uppercase tracking-widest bg-orange-500 text-black px-4 py-2 rounded-full hover:bg-orange-400 transition-all"
             >
               Upgrade Now
@@ -151,7 +156,7 @@ export default function DashboardPage() {
               <span>{auditError}</span>
             </div>
             <Link
-              href="/register"
+              href="/dashboard/account?purchase=subscription"
               className="text-[10px] font-black uppercase tracking-widest bg-white text-black px-4 py-2 rounded-full hover:bg-zinc-200 transition-all shrink-0"
             >
               Subscribe

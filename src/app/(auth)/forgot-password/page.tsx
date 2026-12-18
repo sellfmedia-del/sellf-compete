@@ -21,7 +21,7 @@ export default function ForgotPasswordPage() {
     try {
       const { error } = await supabase.auth.resetPasswordForEmail(email, {
         // Kullanıcı maildeki linke tıkladığında bu sayfaya yönlendirilecek
-        redirectTo: `${location.origin}/update-password`,
+        redirectTo: `${location.origin}/api/auth/callback?next=/update-password`,
       });
 
       if (error) {
@@ -30,7 +30,7 @@ export default function ForgotPasswordPage() {
       }
 
       setSuccess(true);
-    } catch (err) {
+    } catch {
       setError("An unexpected error occurred. Please try again.");
     } finally {
       setIsLoading(false);
@@ -61,7 +61,7 @@ export default function ForgotPasswordPage() {
               </div>
               <h3 className="text-lg font-black uppercase tracking-tight text-white">Check Your Inbox</h3>
               <p className="text-xs text-zinc-400 font-medium leading-relaxed">
-                We've sent a secure recovery link to <br/><span className="text-white font-bold">{email}</span>. <br/><br/>Please check your spam folder if you don't see it.
+                We&apos;ve sent a secure recovery link to <br/><span className="text-white font-bold">{email}</span>. <br/><br/>Please check your spam folder if you don&apos;t see it.
               </p>
             </div>
           ) : (

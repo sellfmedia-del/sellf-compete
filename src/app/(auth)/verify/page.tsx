@@ -1,45 +1,44 @@
-import React from 'react';
+'use client';
+
+import { Suspense, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowRight, ShieldCheck } from 'lucide-react';
+import { createClient } from '@/src/utils/supabase/client';
 
 export default function VerifyPage() {
+  return <Suspense><VerificationHelp /></Suspense>;
+}
+
+function VerificationHelp() {
+  const expired = useSearchParams().get('status') === 'expired';
+  const [email, setEmail] = useState('');
+  const [message, setMessage] = useState('');
+  const [sending, setSending] = useState(false);
+  async function resend(event: FormEvent) {
+    event.preventDefault();
+    setSending(true);
+    try {
+      const { error } = await createClient().auth.resend({ type: 'signup', email, options: { emailRedirectTo: `${location.origin}/api/auth/callback` } });
+      setMessage(error?.status === 429 ? 'Please wait a minute before trying again.' : 'If your account is eligible, you’ll receive a new verification link.');
+    } catch {
+      setMessage('Verification email is temporarily unavailable. Please try again.');
+    } finally {
+      setSending(false);
+    }
+  }
   return (
-    <div className="min-h-screen bg-[#0a0a0a] text-zinc-100 flex items-center justify-center p-6 font-sans">
-      <div className="w-full max-w-md relative z-10">
-        <div className="text-center mb-10">
-          <div className="w-16 h-16 bg-orange-500/10 rounded-3xl flex items-center justify-center mx-auto mb-6 border border-orange-500/20">
-            <ShieldCheck className="text-orange-500" size={32} />
-          </div>
-          <h2 className="text-2xl font-black tracking-tighter text-white uppercase italic">
-            Verify <span className="text-orange-500">Identity</span>
-          </h2>
-          <p className="text-zinc-500 text-[10px] mt-3 font-black uppercase tracking-[0.2em]">We sent a 6-digit code to your email</p>
-        </div>
-
-        <div className="bg-zinc-900/40 backdrop-blur-2xl border border-zinc-800 rounded-[2.5rem] p-10 shadow-2xl text-center">
-          <form className="space-y-8">
-            <div className="flex justify-center gap-2">
-              {[...Array(6)].map((_, i) => (
-                <input 
-                  key={i}
-                  type="text" 
-                  maxLength={1}
-                  className="w-12 h-14 bg-black/50 border border-zinc-800 rounded-xl text-center text-xl font-bold focus:outline-none focus:border-orange-500 transition-all"
-                />
-              ))}
-            </div>
-
-            <button className="w-full bg-orange-500 text-black py-4 rounded-full font-black hover:bg-orange-400 transition-all flex items-center justify-center gap-2 group text-sm uppercase italic tracking-tight">
-              Verify Code <ArrowRight size={18} className="group-hover:translate-x-1 transition-transform" />
-            </button>
-          </form>
-
-          <div className="mt-8 text-xs font-medium uppercase tracking-widest text-zinc-500">
-            Didn't receive code?{' '}
-            <button className="text-white hover:text-orange-500 transition-colors underline underline-offset-4 decoration-orange-500">Resend</button>
-          </div>
-        </div>
-      </div>
-    </div>
+    <main className="min-h-screen grid place-items-center bg-zinc-950 text-white p-6">
+      <section className="max-w-md w-full rounded-3xl border border-zinc-800 p-6 sm:p-10 space-y-5">
+        <h1 className="text-2xl font-bold">Verify your email</h1>
+        <p className="text-sm text-zinc-400">{expired ? 'This link has expired or was opened in a different browser. Request a fresh link and open it in the browser you signed up with.' : 'Open the verification link we sent to your email.'}</p>
+        <form onSubmit={resend} className="space-y-3">
+          <label htmlFor="verify-email" className="text-sm font-semibold">Email address</label>
+          <input id="verify-email" type="email" autoComplete="email" required value={email} onChange={event => setEmail(event.target.value)} className="block w-full rounded-xl border border-zinc-700 bg-black p-3" />
+          <button type="submit" disabled={sending} className="rounded-full bg-orange-500 px-5 py-3 font-bold text-black disabled:opacity-50">{sending ? 'Sending…' : 'Resend verification link'}</button>
+        </form>
+        {message && <p role="status" className="text-sm text-zinc-300">{message}</p>}
+        <Link href="/login" className="text-sm text-orange-400 underline">Back to sign in</Link>
+      </section>
+    </main>
   );
 }

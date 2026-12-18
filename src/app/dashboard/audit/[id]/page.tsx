@@ -154,7 +154,7 @@ export default function SingleAuditPage() {
               </tr>
             </thead>
             <tbody>
-              {parsedData.topSellers?.map((seller: any, idx: number) => (
+              {parsedData.topSellers?.map((seller, idx) => (
                 <tr key={idx} className="border-b border-zinc-800/50 hover:bg-white/5 transition-colors group">
                   <td className="py-5 pl-4 text-sm font-bold text-zinc-400 group-hover:text-orange-500 transition-colors">#{seller.rank}</td>
                   <td className="py-5 text-sm font-bold text-white pr-4">{seller.brand_product}</td>

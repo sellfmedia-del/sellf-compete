@@ -1,12 +1,11 @@
 // Dosya Yolu: src/app/auth/register/page.tsx (veya ilgili yol)
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowRight, Mail, Lock, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { createClient } from '@/src/utils/supabase/client';
-import { initializePaddle, Paddle } from '@paddle/paddle-js';
 
 export default function RegisterPage() {
   const [email, setEmail] = useState('');
@@ -14,20 +13,8 @@ export default function RegisterPage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [paddle, setPaddle] = useState<Paddle>();
-  
   const router = useRouter();
   const supabase = createClient();
-
-  // Paddle'ı sayfa yüklendiğinde arka planda sessizce başlatıyoruz
-  useEffect(() => {
-    initializePaddle({ 
-      environment: process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT as 'sandbox' | 'production', 
-      token: process.env.NEXT_PUBLIC_PADDLE_CLIENT_TOKEN! 
-    }).then((paddleInstance: Paddle | undefined) => {
-      if (paddleInstance) setPaddle(paddleInstance);
-    });
-  }, []);
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -48,30 +35,13 @@ export default function RegisterPage() {
         return;
       }
 
-      if (data.user) {
+      if (data.session) {
+        router.replace('/dashboard/account');
+        router.refresh();
+      } else {
         setSuccess(true);
-        
-        // KAYIT BAŞARILI: Yönlendirme iptal, anında Paddle Abonelik ekranı açılıyor
-        if (paddle) {
-          paddle.Checkout.open({
-            items: [{ priceId: "pri_01kr1kb3qkfnhx7cyzz6h675h3", quantity: 1 }], // Abonelik Price ID
-            customer: {
-              email: email,
-            },
-            customData: {
-              userId: data.user.id,
-              app: "sellfcompete",
-              planType: "subscription"
-            }
-          });
-        } else {
-          // Fallback: Eğer Paddle yüklenemezse güvenli limana (Account) gönder
-          setTimeout(() => {
-            router.push('/dashboard/account');
-          }, 2000);
-        }
       }
-    } catch (err) {
+    } catch {
       setError("An unexpected error occurred during registration.");
     } finally {
       setIsLoading(false);
@@ -98,9 +68,9 @@ export default function RegisterPage() {
               <div className="w-20 h-20 bg-green-500/10 rounded-full flex items-center justify-center mx-auto mb-6">
                 <CheckCircle2 size={40} className="text-green-500" />
               </div>
-              <h2 className="text-xl font-black uppercase tracking-tight text-white">Welcome to the Ecosystem</h2>
-              <p className="text-sm text-zinc-400 font-medium">Please complete your subscription to unlock your workspace.</p>
-              <Loader2 className="animate-spin mx-auto text-orange-500 mt-4" size={24} />
+              <h2 className="text-xl font-black uppercase tracking-tight text-white">Check your email</h2>
+              <p className="text-sm text-zinc-400 font-medium">Open the verification link to activate your account and choose a subscription.</p>
+              <Link href="/verify" className="text-sm text-orange-400 underline">Verification help</Link>
             </div>
           ) : (
             <form onSubmit={handleRegister} className="space-y-6">
