@@ -14,6 +14,15 @@ export function paymentEntitlement(items: { price?: { id?: string } | null; quan
   return { credits, plan };
 }
 
-export function isUnpaidTrial(profile: { is_trial: boolean; paddle_subscription_id?: string | null }) {
-  return profile.is_trial && !profile.paddle_subscription_id?.startsWith('sub_');
+export function isUnpaidTrial(profile: { is_trial: boolean; paddle_subscription_id?: string | null; paddle_status?: string | null }) {
+  return profile.is_trial && (!profile.paddle_subscription_id?.startsWith('sub_') || profile.paddle_status === 'trialing');
+}
+
+export function startsFreePaddleTrial(transaction: {
+  origin: string;
+  details?: { totals?: { grandTotal?: string } | null } | null;
+  items: { price?: { id?: string; trialPeriod?: unknown } | null }[];
+}) {
+  return ['web', 'api'].includes(transaction.origin) && transaction.details?.totals?.grandTotal === '0' &&
+    transaction.items.some(item => item.price?.id === SUBSCRIPTION_PRICE_ID && !!item.price.trialPeriod);
 }

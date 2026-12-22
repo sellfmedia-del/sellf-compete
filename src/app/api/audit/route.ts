@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
-import { runAuditEngine } from '@/src/lib/services/auditService';
-import { publicUrl } from '@/src/lib/input-validation';
+import { AuditSourceError, runAuditEngine } from '@/src/lib/services/auditService';
+import { amazonMarketplace, publicUrl } from '@/src/lib/input-validation';
 import { AccessError, adminClient, authenticatedClient, withCredit } from '@/src/lib/server-access';
 
 export const maxDuration = 300;
@@ -21,12 +21,20 @@ export async function POST(request: Request) {
     if (type === 'product' && platform !== 'Physical Store' && !publicUrl(url)) {
       return NextResponse.json({ error: 'Please enter a valid public product URL.' }, { status: 400 });
     }
+    if (type === 'product' && platform === 'Amazon' && !amazonMarketplace(url)) {
+      return NextResponse.json({ error: 'Enter the full product URL from your Amazon marketplace.' }, { status: 400 });
+    }
 
     const report = await withCredit(adminClient(), user.id, false, async () => {
       const reportData = await runAuditEngine(url, type, platform, documentContent, language);
       if (!reportData || !Array.isArray(reportData.topSellers) || !reportData.deepSentiment || !reportData.marketEconomics || !reportData.strategicGaps) {
         throw new Error('The report response was incomplete.');
       }
+      const topSellers = reportData.topSellers.filter((seller: { brand_product?: unknown } | null) =>
+        typeof seller?.brand_product === 'string' && /[\p{L}\p{N}]/u.test(seller.brand_product) &&
+        !/^(?:n\/?a|unknown|unavailable|not available|bilinmiyor|veri yok)$/i.test(seller.brand_product.trim())
+      );
+      if (!topSellers.length) throw new AuditSourceError('The audit found no comparable products. Try a more specific product or category.');
       let productName = "";
       
       if (type === 'product' && url) {
@@ -48,12 +56,12 @@ export async function POST(request: Request) {
         const words = url.trim().split(/\s+/);
         productName = words.slice(0, 5).join(' ').toUpperCase() + (words.length > 5 ? '...' : '');
       }
-      return { ...reportData, product_name: productName || 'UNNAMED INTEL ASSET', report_id: crypto.randomUUID(), created_at: new Date().toISOString() };
+      return { ...reportData, topSellers, product_name: productName || 'UNNAMED INTEL ASSET', report_id: crypto.randomUUID(), created_at: new Date().toISOString() };
     });
     return NextResponse.json(report);
   } catch (error) {
     return NextResponse.json({
-      error: error instanceof AccessError ? error.message : 'The audit could not be completed. Please try again.',
+      error: error instanceof AccessError || error instanceof AuditSourceError ? error.message : 'The audit could not be completed. Please try again.',
       code: error instanceof AccessError ? error.code : 'AUDIT_FAILED',
     }, { status: error instanceof AccessError ? error.status : 502 });
   }

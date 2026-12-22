@@ -87,6 +87,9 @@ export default function SingleAuditPage() {
           <Target className="text-green-500 mb-4" size={24} />
           <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500 mb-2">Category Trend</p>
           <h3 className="text-xl font-bold text-white">{parsedData.marketEconomics?.category_trend || 'Unknown'}</h3>
+          {parsedData.marketEconomics?.average_commission && (
+            <p className="mt-3 text-sm text-zinc-400">Average Commission: {parsedData.marketEconomics.average_commission}</p>
+          )}
         </div>
       </div>
 
@@ -107,6 +110,12 @@ export default function SingleAuditPage() {
               <p className="text-[10px] font-black uppercase tracking-[0.2em] text-orange-500 mb-2">Product Improvement</p>
               <p className="text-sm text-zinc-300 leading-relaxed font-medium">{parsedData.strategicGaps?.product_improvement}</p>
             </div>
+            {parsedData.strategicGaps?.marketing_angle && (
+              <div>
+                <p className="text-[10px] font-black uppercase tracking-[0.2em] text-orange-500 mb-2">Marketing Angle</p>
+                <p className="text-sm text-zinc-300 leading-relaxed font-medium">{parsedData.strategicGaps.marketing_angle}</p>
+              </div>
+            )}
           </div>
         </div>
 
@@ -135,6 +144,14 @@ export default function SingleAuditPage() {
                 ))}
               </ul>
             </div>
+            {!!parsedData.deepSentiment?.feature_requests?.length && (
+              <div>
+                <p className="text-[10px] font-black uppercase tracking-[0.2em] text-orange-400 mb-3">Feature Requests</p>
+                <ul className="list-disc space-y-2 pl-4 text-sm text-zinc-400">
+                  {parsedData.deepSentiment.feature_requests.map((request, index) => <li key={index}>{request}</li>)}
+                </ul>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -150,6 +167,7 @@ export default function SingleAuditPage() {
                 <th className="pb-4 pl-4 text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500">Rank</th>
                 <th className="pb-4 text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500">Brand & Product</th>
                 <th className="pb-4 text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500">Price</th>
+                <th className="pb-4 text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500">Estimated Share</th>
                 <th className="pb-4 text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500">Key Advantage</th>
               </tr>
             </thead>
@@ -159,6 +177,7 @@ export default function SingleAuditPage() {
                   <td className="py-5 pl-4 text-sm font-bold text-zinc-400 group-hover:text-orange-500 transition-colors">#{seller.rank}</td>
                   <td className="py-5 text-sm font-bold text-white pr-4">{seller.brand_product}</td>
                   <td className="py-5 text-sm text-zinc-400 font-medium">{seller.price}</td>
+                  <td className="py-5 text-sm text-zinc-400 font-medium">{seller.est_market_share || 'Unavailable'}</td>
                   <td className="py-5 text-xs text-zinc-500 font-medium max-w-xs">{seller.key_advantage}</td>
                 </tr>
               ))}

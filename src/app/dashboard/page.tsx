@@ -43,7 +43,7 @@ export default function DashboardPage() {
 
       const { data, error } = await supabase
         .from('profiles')
-        .select('credits, is_trial, trial_ends_at, paddle_subscription_id')
+        .select('credits, is_trial, trial_ends_at, paddle_subscription_id, paddle_status')
         .eq('id', user.id)
         .single();
 

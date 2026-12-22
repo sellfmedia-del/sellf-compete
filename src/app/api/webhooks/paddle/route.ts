@@ -3,7 +3,8 @@ import { Environment, LogLevel, Paddle } from '@paddle/paddle-node-sdk';
 import { adminClient } from '@/src/lib/server-access';
 import { previewIsReadOnly } from '@/src/lib/preview-safety';
 import { verifiesCheckout } from '@/src/lib/checkout-authorization';
-import { CREDIT_PRICE_ID, SUBSCRIPTION_PRICE_ID, paymentEntitlement } from '@/src/lib/payment-policy';
+import { CREDIT_PRICE_ID, SUBSCRIPTION_PRICE_ID, paymentEntitlement, startsFreePaddleTrial } from '@/src/lib/payment-policy';
+import { recordPaddleTrial } from '@/src/lib/paddle-subscription';
 
 export async function POST(request: Request) {
   if (previewIsReadOnly()) return NextResponse.json({ error: 'Preview is read-only.' }, { status: 503 });
@@ -17,6 +18,7 @@ export async function POST(request: Request) {
     const admin = adminClient();
     if (event.eventType === 'transaction.completed') {
       const transaction = event.data;
+      if (transaction.origin === 'subscription_payment_method_change') return NextResponse.json({ status: 'ignored' });
       const custom = transaction.customData;
       const recognizedProduct = transaction.items.some(item => item.price?.id === CREDIT_PRICE_ID || item.price?.id === SUBSCRIPTION_PRICE_ID);
       if (custom?.app !== 'sellfcompete' && !recognizedProduct) return NextResponse.json({ status: 'ignored' });
@@ -32,13 +34,18 @@ export async function POST(request: Request) {
         if (profile && (!profile.paddle_customer_id || profile.paddle_customer_id === transaction.customerId)) userId = profile.id;
       }
       if (!userId) throw new Error('Payment ownership requires reconciliation.');
+      if (transaction.subscriptionId && startsFreePaddleTrial(transaction)) {
+        if (!transaction.customerId) throw new Error('Trial customer ID is missing.');
+        await recordPaddleTrial(admin, { userId, subscriptionId: transaction.subscriptionId, customerId: transaction.customerId, occurredAt: event.occurredAt });
+        return NextResponse.json({ status: 'trialing' });
+      }
       const { error } = await admin.rpc('apply_compete_payment', {
         p_user_id: userId, p_transaction_id: transaction.id, p_credits: entitlement.credits,
         p_plan: entitlement.plan, p_price_paid: Number(transaction.details?.totals?.grandTotal || '0') / 100,
         p_subscription_id: transaction.subscriptionId, p_customer_id: transaction.customerId, p_occurred_at: event.occurredAt,
       });
       if (error) throw new Error('Payment could not be recorded.');
-    } else if (event.eventType === 'subscription.updated' || event.eventType === 'subscription.canceled' || event.eventType === 'subscription.paused' || event.eventType === 'subscription.past_due' || event.eventType === 'subscription.resumed' || event.eventType === 'subscription.activated') {
+    } else if (event.eventType === 'subscription.updated' || event.eventType === 'subscription.trialing' || event.eventType === 'subscription.canceled' || event.eventType === 'subscription.paused' || event.eventType === 'subscription.past_due' || event.eventType === 'subscription.resumed' || event.eventType === 'subscription.activated') {
       const { error } = await admin.rpc('apply_compete_subscription_status', { p_subscription_id: event.data.id, p_status: event.data.status, p_occurred_at: event.occurredAt });
       if (error) throw new Error('Subscription status could not be recorded.');
     }

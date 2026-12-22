@@ -25,9 +25,11 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
   // YENİ STATES: Supabase kaydetme durumları
   const [isSaving, setIsSaving] = useState(false);
   const [isSaved, setIsSaved] = useState(false);
+  const [actionError, setActionError] = useState('');
 
   const handleDownloadWord = async () => {
     if (!data) return;
+    setActionError('');
     setIsDownloading(true);
 
     try {
@@ -79,6 +81,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
       saveAs(blob, `SellfCompete_Audit_${Math.floor(Math.random() * 9000) + 1000}.docx`);
     } catch (error) {
       console.error("Word Document Generation Error:", error);
+      setActionError('The Word file could not be downloaded. Please try again.');
     } finally {
       setIsDownloading(false);
     }
@@ -87,6 +90,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
   // YENİ FONKSİYON: Supabase API'sine veriyi gönderen fonksiyon
   const handleSaveToHistory = async () => {
     if (!data || isSaved) return;
+    setActionError('');
     setIsSaving(true);
     
     try {
@@ -104,13 +108,11 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
         body: JSON.stringify(payload)
       });
       
-      if (response.ok) {
-        setIsSaved(true);
-      } else {
-        console.error("Failed to save audit to database");
-      }
+      if (!response.ok) throw new Error('The report could not be saved.');
+      setIsSaved(true);
     } catch (error) {
       console.error("Save to History Error:", error);
+      setActionError('The report was not saved. Please try again before leaving this page.');
     } finally {
       setIsSaving(false);
     }
@@ -266,6 +268,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
       </div>
 
       {/* AKSİYON BUTONLARI */}
+      {actionError && <p role="alert" className="text-sm text-red-400">{actionError}</p>}
       <div className="flex flex-col md:flex-row gap-4 pt-12 pb-20">
         {isTrial ? (
           // TRIAL KULLANICISI: indirme/kaydetme yerine tek bir upgrade CTA'sı

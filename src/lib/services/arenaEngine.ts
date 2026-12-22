@@ -156,7 +156,7 @@ export async function runArenaEngine(
 
     CRITICAL INSTRUCTIONS:
     1. Look deeply into "Scraped Product Data". You MUST map the data associated with the "MY ASSET" link strictly to the "my_product" JSON object.
-    2. Map the data associated with the "COMPETITOR LINKS" strictly to the "competitor_products" array. Do not mix them up.
+    2. Include the exact competitor link as source_url for each supplied competitor so its commentary can be matched to the product. Do not mix competitors up.
     3. If exact prices, ratings, or review counts are missing, say they are unavailable. Do not infer numerical values or repeat old observations as current.
     4. Output MUST be a STRICT JSON object with no markdown.
     
@@ -174,6 +174,7 @@ export async function runArenaEngine(
       },
       "competitor_products": [
         {
+          "source_url": "Exact competitor link if supplied",
           "name": "Brand - Exact Product Name",
           "current_price": "string",
           "original_price": "string",
@@ -237,7 +238,7 @@ export async function runArenaEngine(
     throw new Error('Arena returned an incomplete report.');
   }
   const previous = previousData && typeof previousData === 'object' ? previousData as Partial<ArenaSnapshot> : {};
-  const textSignals = (row: ArenaSnapshot['my_product']) => ({
+  const textSignals = (row?: ArenaSnapshot['my_product']) => ({
     sentiment_ratio: row?.sentiment_ratio,
     sentiment_shift: row?.sentiment_shift,
     sales_growth_estimate: row?.sales_growth_estimate,
@@ -251,10 +252,11 @@ export async function runArenaEngine(
     myProduct.discount_rate = `${myProduct.delta.price.percent > 0 ? '+' : ''}${myProduct.delta.price.percent}%`;
   }
   const competitors = directMarketplace && competitorProducts.length
-    ? competitorProducts.map((url, index) => {
+    ? competitorProducts.map(url => {
       const current = match(url);
       const old = previous.competitor_products?.find(item => canonicalUrl(item.source_url) === canonicalUrl(url));
-      if (current) return { ...textSignals(generated.competitor_products?.[index] ?? {} as ArenaSnapshot['my_product']), ...compareObservation(current, old) };
+      const commentary = generated.competitor_products?.find(item => canonicalUrl(item?.source_url) === canonicalUrl(url));
+      if (current) return { ...textSignals(commentary), ...compareObservation(current, old) };
       return old ? { ...old, data_status: 'stale' as const, delta: undefined, new_reviews_count: null } : emptyObservation(url, url);
     })
     : generated.competitor_products.map(item => directMarketplace

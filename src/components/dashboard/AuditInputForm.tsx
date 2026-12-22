@@ -18,6 +18,7 @@ export default function AuditInputForm({ type, onBack, onStart, isLoading }: Pro
   const [documentContent, setDocumentContent] = useState<string>('');
   const [fileName, setFileName] = useState<string>('');
   const [fileError, setFileError] = useState('');
+  const [fileNotice, setFileNotice] = useState('');
   const [isExtracting, setIsExtracting] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -30,6 +31,7 @@ export default function AuditInputForm({ type, onBack, onStart, isLoading }: Pro
     setFileName('');
     setDocumentContent('');
     setFileError('');
+    setFileNotice('');
     if (file.size > 10 * 1024 * 1024) { setFileError('Choose a file under 10 MB.'); return; }
     setIsExtracting(true);
 
@@ -64,6 +66,9 @@ export default function AuditInputForm({ type, onBack, onStart, isLoading }: Pro
       }
       setDocumentContent(extractedText.slice(0, 100000));
       setFileName(file.name);
+      if (extractedText.length > 100000) {
+        setFileNotice('Only the first 100,000 characters will be analyzed. Upload a shorter file to include a different section.');
+      }
     } catch {
       setFileError('This document could not be read. Try another PDF or .docx file.');
     } finally {
@@ -147,6 +152,7 @@ export default function AuditInputForm({ type, onBack, onStart, isLoading }: Pro
         </div>
 
         {fileError && <p role="alert" className="flex items-center gap-2 text-sm text-red-400"><AlertCircle size={16} />{fileError}</p>}
+        {fileNotice && <p role="status" className="text-sm text-amber-300">{fileNotice}</p>}
 
         <div className="pt-10 border-t border-zinc-800/50">
           <p className="text-[10px] font-black uppercase tracking-[0.3em] text-zinc-600 mb-6 text-center italic">Required: Select Target Ecosystem</p>

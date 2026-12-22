@@ -1,7 +1,11 @@
 // Dosya Yolu: src/lib/services/auditService.ts (Projene göre yolu teyit et)
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import { amazonMarketplace, publicUrl } from '../input-validation';
+import { normalizeMarketplaceDataset } from '../arena-data';
 
 const genAI = new GoogleGenerativeAI(process.env.GOOGLE_GENERATIVE_AI_API_KEY!);
+
+export class AuditSourceError extends Error {}
 
 // YENİ ÖZELLİK: documentContent ve language (TR/EN) parametreleri eklendi
 export async function runAuditEngine(url: string, type: string, platform: string, documentContent: string = "", language: string = "English") {
@@ -18,18 +22,25 @@ export async function runAuditEngine(url: string, type: string, platform: string
   // Gemini'ye linki veya fikri verip, pazardaki "anahtar kelimesini" bulduruyoruz.
   const targetInput = url || type || ""; // HATA ÇÖZÜMÜ: Sadece url değil, type (prompt) da gelebilir
   let searchQuery = "bestseller"; // Fallback kelime
-  const isUrl = targetInput.startsWith('http'); // HATA ÇÖZÜMÜ: url değişkeni boşsa hata vermesini önledik
+  const isUrl = type === 'product' && publicUrl(targetInput) !== null;
+  const safePlatform = platform.toLowerCase();
+  const amazonHost = safePlatform === 'amazon'
+    ? (isUrl ? amazonMarketplace(targetInput) : 'amazon.com.tr')
+    : null;
+  if (safePlatform === 'amazon' && !amazonHost) throw new AuditSourceError('Enter the full product URL from your Amazon marketplace.');
+  const targetMarket = amazonHost ? `the local market served by ${amazonHost}` : 'Turkey';
   
   try {
     const prePrompt = `
       Analyze this user input: "${targetInput}". It is either a specific product URL or a product idea/prompt.
-      Determine the best, most generic search keyword to find this product and its main competitors on ${platform} in Turkey.
+      Determine the best search keyword to find this product and its main competitors on ${platform} in ${targetMarket}.
       Return ONLY a raw JSON object with no markdown.
       Structure: {"searchQuery": "string"}
     `;
     const preResult = await model.generateContent(prePrompt);
     const preText = preResult.response.text().replace(/```json|```/g, "").trim();
-    searchQuery = JSON.parse(preText).searchQuery;
+    const keyword = JSON.parse(preText).searchQuery;
+    if (typeof keyword === 'string' && keyword.trim()) searchQuery = keyword.trim();
   } catch (e) {
     console.error("Category Discovery Error:", e);
   }
@@ -37,7 +48,6 @@ export async function runAuditEngine(url: string, type: string, platform: string
   // 1. ADIM: SCRAPER ROUTER & APIFY (Hibrit Çalışma)
   let actorId = "";
   let inputPayload = {};
-  const safePlatform = platform ? platform.toLowerCase() : ""; // HATA ÇÖZÜMÜ: Frontend'den gelen büyük/küçük harf sorununu çözdük
 
   switch (safePlatform) { // safePlatform kullanıyoruz
     case 'trendyol':
@@ -62,7 +72,7 @@ export async function runAuditEngine(url: string, type: string, platform: string
     
     case 'amazon':
       actorId = "junglee~free-amazon-product-scraper"; 
-      const amazonSearchUrl = `https://www.amazon.com.tr/s?k=${encodeURIComponent(searchQuery)}`;
+      const amazonSearchUrl = `https://www.${amazonHost}/s?k=${encodeURIComponent(searchQuery)}`;
       
       // Amazon scraper nesne dizisi (array of objects) ister.
       const amazonUrls = isUrl 
@@ -101,8 +111,11 @@ export async function runAuditEngine(url: string, type: string, platform: string
       } else {
         const apifyData = await apifyResponse.json();
         // HATA ÇÖZÜMÜ: Apify binlerce veri getirse bile, Vercel çökmesin diye sadece ilk 20'sini alıyoruz
-        const slicedData = Array.isArray(apifyData) ? apifyData.slice(0, 20) : apifyData;
-        scrapedData = JSON.stringify(slicedData);
+        const rows: unknown[] = Array.isArray(apifyData) ? apifyData : [];
+        const products = normalizeMarketplaceDataset(rows, now.toISOString());
+        if (products.some(product => product.name !== product.source_url || product.price_amount !== null || product.total_reviews !== null || product.analyzed_reviews_count > 0)) {
+          scrapedData = JSON.stringify(rows.slice(0, 20));
+        }
       }
     } catch (error) {
       console.error("Apify Fetch Error:", error);
@@ -117,7 +130,7 @@ export async function runAuditEngine(url: string, type: string, platform: string
     if (safePlatform === 'trendyol' || safePlatform === 'amazon') {
       // Pazar yerleri için makro ekonomi ve kullanıcı talepleri (feature requests) eklendi
       const searchContext = isUrl ? `${searchQuery} category market analysis` : `${searchQuery} product market trends`;
-      tavilyQuery = `${platform} ${searchContext} top selling specific competitor products, annual sales volume, category growth, customer feature requests and complaints ${currentYear}`;
+      tavilyQuery = `${amazonHost || platform} ${targetMarket} ${searchContext} top selling specific competitor products, annual sales volume, category growth, customer feature requests and complaints ${currentYear}`;
     } else if (safePlatform === 'physical store' || safePlatform === 'physical') {
       // Fiziksel Mağaza İçin: Kapsamlı yerel perakende analizi, maliyetler, karlı lokasyonlar ve rakiplerin mağaza sayısı
       tavilyQuery = `"${searchQuery}" Türkiye fiziksel mağaza rakipleri ve spesifik rakip ürün modelleri, yıllık perakende pazar hacmi, eksik özellikler (feature requests), karlı dükkan lokasyonları, ürünün mağaza satışına uygunluğu ve ortalama mağaza kira/işletme maliyetleri ${currentYear}`;
@@ -138,15 +151,22 @@ export async function runAuditEngine(url: string, type: string, platform: string
         include_answer: includeAnswer // Gemini'ye yardımcı olmak için Tavily'den bir AI özeti istiyoruz
       })
     });
+    if (!tavilyResponse.ok) throw new Error('Web research is unavailable.');
     const tavilyData = await tavilyResponse.json();
-    searchResearch = JSON.stringify(tavilyData.results);
+    const results = (Array.isArray(tavilyData.results) ? tavilyData.results as Record<string, unknown>[] : [])
+      .filter(result => result && publicUrl(result.url) && typeof result.content === 'string' && result.content.trim());
+    if (results.length) searchResearch = JSON.stringify(results);
 
     // Eğer Tavily bir özet (answer) ürettiyse onu da araştırmanın sonuna ekliyoruz
-    if (includeAnswer && tavilyData.answer) {
+    if (searchResearch && includeAnswer && typeof tavilyData.answer === 'string') {
       searchResearch += `\n\nAI Web Summary: ${tavilyData.answer}`;
     }
   } catch (error) {
     console.error("Tavily Error:", error);
+  }
+
+  if (!scrapedData && !searchResearch) {
+    throw new AuditSourceError('No market data was available for this audit. Please try again later.');
   }
 
   // 3. ADIM: GEMINI - Verileri Rapor Formatına Dönüştürme (ENTERPRISE ŞEMASI)
@@ -157,12 +177,12 @@ export async function runAuditEngine(url: string, type: string, platform: string
     RAW DATA SOURCES:
     - Marketplace Scrape (${platform}): ${scrapedData || "No direct link provided"}
     - Web Research: ${searchResearch}
-    - Target: ${platform} (${targetInput})
+    - Target: ${platform} (${targetInput}), ${targetMarket}
     - User Uploaded Internal Documents: ${documentContent || "None provided by user"}
 
     CRITICAL RULES:
     1. EXCLUDE TARGET: Under no circumstances should the target brand/URL ("${targetInput}") appear in the 'topSellers' list.
-    2. 10 SPECIFIC PRODUCTS: 'topSellers' MUST feature EXACTLY 10 distinct competing PRODUCTS dominating the "${searchQuery}" category. Format the title strictly as "Brand Name - Exact Product Name" (e.g., "Maybelline - Instant Anti Age Eraser"). Do NOT list marketplaces.
+    2. List up to 10 distinct competing products supported by the supplied data in the "${searchQuery}" category and the specified market. Format each as "Brand Name - Exact Product Name". Do not invent entries to fill the list.
     3. DEEP SENTIMENT: Extract "feature_requests" (e.g., "Keşke pompalı şişede olsa", "Seyahat boyu lazım"). This is highly valuable data.
     4. STRATEGIC GAPS & INTERNAL DATA: If "User Uploaded Internal Documents" are provided, you MUST cross-reference them with the web research to find strategic gaps. Provide actionable business advice on pricing, product features, and marketing.
     5. SPECIFICS: If Web, focus on traffic leaders. If Physical, focus on store costs, feasibility, and locations.
@@ -175,7 +195,7 @@ export async function runAuditEngine(url: string, type: string, platform: string
     Structure:
     {
       "topSellers": [ 
-        // Array of EXACTLY 10 objects:
+        // Array of up to 10 objects:
         { "rank": 1, "brand_product": "string", "est_market_share": "string", "price": "string", "key_advantage": "string" }
       ],
       "deepSentiment": { 

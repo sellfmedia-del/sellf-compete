@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
-import { Environment, Paddle } from '@paddle/paddle-node-sdk';
 import { isUnpaidTrial } from '@/src/lib/payment-policy';
 import { checkoutAuthorization } from '@/src/lib/checkout-authorization';
 import { AccessError, adminClient, authenticatedClient } from '@/src/lib/server-access';
 import { previewIsReadOnly } from '@/src/lib/preview-safety';
+import { paddleClient, reconcileSubscription } from '@/src/lib/paddle-subscription';
 
 export async function GET(request: Request) {
   if (previewIsReadOnly()) return NextResponse.json({ readOnly: true, enabled: false });
@@ -25,19 +25,22 @@ export async function POST(request: Request) {
     const { user } = await authenticatedClient(request);
     if (!user.email_confirmed_at || !user.email) throw new AccessError('Verify your email before using checkout.', 403, 'EMAIL_UNVERIFIED');
     const { plan } = await request.json();
-    if (plan !== 'credit' && plan !== 'subscription' && plan !== 'manage') return NextResponse.json({ error: 'Invalid plan.' }, { status: 400 });
-    const { data: profile, error } = await adminClient().from('profiles').select('is_trial,paddle_status,paddle_customer_id,paddle_subscription_id').eq('id', user.id).single();
+    if (plan !== 'credit' && plan !== 'subscription' && plan !== 'manage' && plan !== 'sync') return NextResponse.json({ error: 'Invalid plan.' }, { status: 400 });
+    const admin = adminClient();
+    const { data: profile, error } = await admin.from('profiles').select('is_trial,paddle_status,paddle_customer_id,paddle_subscription_id,paddle_event_at').eq('id', user.id).single();
     if (error || !profile) throw new Error('Profile unavailable.');
-    if (plan === 'manage') {
-      const paddle = new Paddle(process.env.PADDLE_API_KEY!, { environment: process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT === 'production' ? Environment.production : Environment.sandbox });
-      const subscriptionId = String(profile.paddle_subscription_id ?? '');
-      const customerId = profile.paddle_customer_id || (subscriptionId.startsWith('sub_') ? (await paddle.subscriptions.get(subscriptionId)).customerId : null);
+    const paddle = plan === 'manage' || (plan !== 'credit' && profile.paddle_subscription_id) ? paddleClient() : null;
+    const subscription = paddle ? await reconcileSubscription(admin, user.id, profile, paddle) : null;
+    const status = subscription?.status ?? profile.paddle_status;
+    if (plan === 'sync') return NextResponse.json({ status, trial: isUnpaidTrial({ ...profile, paddle_status: status }) });
+    if (plan === 'manage' && paddle) {
+      const customerId = subscription?.customerId ?? profile.paddle_customer_id;
       if (!customerId) return NextResponse.json({ error: 'No Paddle subscription was found for your account.' }, { status: 404 });
-      const portal = await paddle.customerPortalSessions.create(customerId, subscriptionId.startsWith('sub_') ? [subscriptionId] : []);
+      const portal = await paddle.customerPortalSessions.create(customerId, subscription ? [subscription.id] : []);
       return NextResponse.json({ url: portal.urls.general.overview });
     }
     if (plan === 'credit' && isUnpaidTrial(profile)) return NextResponse.json({ error: 'Select a subscription to continue after your free trial.' }, { status: 409 });
-    if (plan === 'subscription' && ['active', 'paused', 'past_due', 'trialing'].includes(profile.paddle_status)) return NextResponse.json({ error: 'Manage your existing subscription through Paddle.' }, { status: 409 });
+    if (plan === 'subscription' && ['active', 'paused', 'past_due', 'trialing'].includes(status ?? '')) return NextResponse.json({ error: 'Manage your existing subscription through Paddle.' }, { status: 409 });
     const secret = process.env.PADDLE_WEBHOOK_SECRET;
     if (!secret) throw new Error('Checkout unavailable.');
     return NextResponse.json({ customData: checkoutAuthorization(user.id, plan, secret), email: user.email });

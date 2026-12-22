@@ -24,6 +24,36 @@ class AccessError extends Error {
 
 const user = { id: 'verified-fixture', created_at: '2026-12-18T10:00:00Z', email_confirmed_at: '2026-12-18T11:00:00Z', user_metadata: { full_name: 'Demo Person', company_name: 'Demo Company', trial_requested: true } };
 
+test('Paddle trial checkout is distinct from a discounted renewal and preserves existing free-trial rules', () => {
+  const { startsFreePaddleTrial, isUnpaidTrial, SUBSCRIPTION_PRICE_ID } = require('../src/lib/payment-policy.ts');
+  const trial = { origin: 'web', details: { totals: { grandTotal: '0' } }, items: [{ price: { id: SUBSCRIPTION_PRICE_ID, trialPeriod: { interval: 'week' } } }] };
+  assert.equal(startsFreePaddleTrial(trial), true);
+  assert.equal(startsFreePaddleTrial({ ...trial, origin: 'subscription_recurring' }), false);
+  assert.equal(startsFreePaddleTrial({ ...trial, items: [{ price: { id: SUBSCRIPTION_PRICE_ID } }] }), false);
+  assert.equal(isUnpaidTrial({ is_trial: true, paddle_subscription_id: 'sub_linked', paddle_status: 'trialing' }), true);
+  assert.equal(isUnpaidTrial({ is_trial: true, paddle_subscription_id: 'sub_linked', paddle_status: 'active' }), false);
+});
+
+test('Paddle subscription reconciliation updates a confirmed cancellation and preserves a missing link', async () => {
+  const { SUBSCRIPTION_PRICE_ID } = require('../src/lib/payment-policy.ts');
+  const { reconcileSubscription } = load('../src/lib/paddle-subscription.ts', {
+    './server-access': { AccessError },
+    './payment-policy': { SUBSCRIPTION_PRICE_ID },
+  });
+  const profile = { paddle_subscription_id: 'sub_linked', paddle_customer_id: null, paddle_status: 'active', paddle_event_at: null };
+  const changes = [];
+  const builder = { eq: () => builder, is: () => builder, select: () => builder, maybeSingle: async () => ({ data: { id: user.id } }) };
+  const admin = { from: () => ({ update: change => { changes.push(change); return builder; } }) };
+  const subscription = { id: profile.paddle_subscription_id, customerId: 'ctm_verified', status: 'canceled', items: [{ price: { id: SUBSCRIPTION_PRICE_ID } }] };
+  const paddle = { subscriptions: { get: async () => subscription } };
+  await reconcileSubscription(admin, user.id, profile, paddle);
+  assert.equal(changes[0].paddle_status, 'canceled');
+  assert.equal(changes[0].paddle_customer_id, 'ctm_verified');
+  paddle.subscriptions.get = async () => { throw Object.assign(new Error('missing'), { code: 'not_found' }); };
+  await assert.rejects(reconcileSubscription(admin, user.id, profile, paddle), error => error.code === 'PADDLE_LINK_MISSING');
+  assert.equal(changes.length, 1);
+});
+
 test('trial activation uses verified ownership and a single restricted RPC', async () => {
   let writes = 0;
   const { activateTrial } = load('../src/lib/trial-activation.ts', { './server-access': { AccessError, adminClient: () => ({ rpc(name, parameters) {

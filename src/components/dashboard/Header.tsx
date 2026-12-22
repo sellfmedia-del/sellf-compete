@@ -27,7 +27,7 @@ export default function Header() {
 
       const { data } = await supabase
         .from('profiles')
-        .select('is_trial,paddle_subscription_id')
+        .select('is_trial,paddle_subscription_id,paddle_status')
         .eq('id', user.id)
         .single();
 

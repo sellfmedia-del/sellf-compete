@@ -140,6 +140,88 @@ test('Arena refresh replaces old metrics with the direct product observation', a
   }
 });
 const { paymentEntitlement, CREDIT_PRICE_ID, SUBSCRIPTION_PRICE_ID } = require('../src/lib/payment-policy.ts');
+
+test('Arena joins each competitor commentary to its listing when the model reorders its answer', async () => {
+  const target = 'https://trendyol.com/target-p-100';
+  const first = 'https://trendyol.com/first-p-101';
+  const second = 'https://trendyol.com/second-p-102';
+  const generated = {
+    my_product: { name: 'Target' },
+    competitor_products: [
+      { source_url: second, sentiment_shift: 'Second product comment' },
+      { source_url: first + '?utm_source=fixture', sentiment_shift: 'First product comment' },
+      { sentiment_shift: 'Unmatched comment' },
+    ],
+    competitor_brands: [],
+    market_intelligence: {},
+  };
+  const { runArenaEngine } = loadRoute({
+    '@google/generative-ai': { GoogleGenerativeAI: class {
+      getGenerativeModel() {
+        return { generateContent: async () => ({ response: { text: () => JSON.stringify(generated) } }) };
+      }
+    } },
+  }, '../src/lib/services/arenaEngine.ts');
+  const originalFetch = global.fetch;
+  global.fetch = async url => String(url).includes('apify.com')
+    ? Response.json([target, first, second].map((link, index) => ({ url: link, price: 100 + index })))
+    : Response.json({ results: [] });
+  try {
+    const report = await runArenaEngine(target, 'trendyol', 'test', [], [first, second]);
+    assert.deepEqual(report.competitor_products.map(row => [row.price_amount, row.sentiment_shift]), [
+      [101, 'First product comment'],
+      [102, 'Second product comment'],
+    ]);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('Amazon audit stays in the target country and refunds an audit with no comparable products', async () => {
+  let reportCalls = 0;
+  const generated = { topSellers: [], deepSentiment: {}, marketEconomics: {}, strategicGaps: {} };
+  const engine = loadRoute({
+    '@google/generative-ai': { GoogleGenerativeAI: class {
+      getGenerativeModel() {
+        return { generateContent: async prompt => {
+          if (prompt.includes('RAW DATA SOURCES')) reportCalls++;
+          return { response: { text: () => JSON.stringify(prompt.includes('RAW DATA SOURCES') ? generated : { searchQuery: 'headphones' }) } };
+        } };
+      }
+    } },
+  }, '../src/lib/services/auditService.ts');
+  const db = mockDB(2);
+  const route = loadRoute({
+    '@/src/lib/services/auditService': engine,
+    '@/src/lib/input-validation': require('../src/lib/input-validation.ts'),
+    '@/src/lib/server-access': { ...access, adminClient: () => db, authenticatedClient: async () => ({ user: { id: 'owner' } }) },
+  }, '../src/app/api/audit/route.ts');
+  const originalFetch = global.fetch;
+  let sourcesAvailable = false;
+  const searches = [];
+  const audit = () => route.POST(new Request('http://localhost/api/audit', {
+    method: 'POST', body: JSON.stringify({ url: 'https://www.amazon.com/dp/B00TEST123', platform: 'Amazon', type: 'product' }),
+  }));
+  global.fetch = async (url, opts) => {
+    if (String(url).includes('apify.com')) searches.push(JSON.parse(opts.body).categoryUrls[1].url);
+    return sourcesAvailable && String(url).includes('tavily.com')
+      ? Response.json({ results: [{ url: 'https://www.amazon.com/dp/B00TEST456', content: 'Comparable headphones.' }] })
+      : Response.json({ error: 'Provider unavailable' }, { status: 503 });
+  };
+  try {
+    assert.equal((await audit()).status, 502);
+    assert.equal(reportCalls, 0);
+    assert.equal(db.profile.credits, 2);
+    sourcesAvailable = true;
+    assert.equal((await audit()).status, 502);
+    assert.equal(reportCalls, 1);
+    assert.equal(db.profile.credits, 2);
+    assert.deepEqual(searches.map(url => new URL(url).hostname), ['www.amazon.com', 'www.amazon.com']);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
 test('payment credits come from signed price items, not client plan labels', () => {
   assert.deepEqual(paymentEntitlement([{price:{id:CREDIT_PRICE_ID},quantity:2}]),{credits:2,plan:'credit'});
   assert.deepEqual(paymentEntitlement([{price:{id:SUBSCRIPTION_PRICE_ID},quantity:1}]),{credits:5,plan:'subscription'});

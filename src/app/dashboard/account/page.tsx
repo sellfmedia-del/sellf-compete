@@ -30,6 +30,7 @@ export default function AccountPage() {
   const [trial, setTrial] = useState(false);
   const [paddle, setPaddle] = useState<Paddle>();
   const [billingBusy, setBillingBusy] = useState(false);
+  const [subscriptionError, setSubscriptionError] = useState('');
 
   const supabase = createClient();
 
@@ -60,6 +61,22 @@ export default function AccountPage() {
           setCredits(profile.credits || 0);
           setTrial(isUnpaidTrial(profile));
           setStatus(profile.paddle_status || 'inactive');
+          if (profile.paddle_subscription_id?.startsWith('sub_')) {
+            try {
+              const response = await fetch('/api/checkout', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ plan: 'sync' }),
+              });
+              const result = await response.json();
+              if (!response.ok) throw new Error(result.error || 'Subscription status could not be verified.');
+              setStatus(result.status || 'inactive');
+              setTrial(result.trial);
+              setSubscriptionError('');
+            } catch (error) {
+              setSubscriptionError(error instanceof Error ? error.message : 'Subscription status could not be verified.');
+            }
+          }
         }
       }
       setIsLoading(false);
@@ -237,6 +254,7 @@ export default function AccountPage() {
           <div className="bg-zinc-900/40 border border-zinc-800 rounded-[2.5rem] p-10 flex flex-col justify-between h-full relative overflow-hidden group">
             <div className="relative z-10">
               <h3 className="text-lg font-black uppercase italic tracking-tight text-zinc-400 mb-8 underline decoration-zinc-800 decoration-4 underline-offset-8">Billing Hub</h3>
+              {subscriptionError && <p role="alert" className="mb-4 text-sm text-amber-300">{subscriptionError}</p>}
               
               <div className="bg-orange-500/10 border border-orange-500/20 p-6 rounded-3xl mb-4 group-hover:bg-orange-500/20 transition-all duration-500 flex justify-between items-center">
                 <div>
@@ -245,7 +263,7 @@ export default function AccountPage() {
                     {isLoading ? <Loader2 className="animate-spin text-orange-500" size={24} /> : credits}
                   </h4>
                 </div>
-                {status === 'active' && (
+                {status === 'active' && !subscriptionError && (
                   <div className="px-3 py-1 bg-green-500/10 border border-green-500/20 text-green-500 text-[9px] font-black uppercase tracking-widest rounded-full">
                     Active
                   </div>
