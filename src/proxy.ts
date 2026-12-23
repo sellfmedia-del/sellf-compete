@@ -34,9 +34,14 @@ export async function proxy(request: NextRequest) {
   });
   const { data: { user } } = await supabase.auth.getUser();
   if (dashboard && !user) return redirect('/login');
+  const signupPlan = readSubscriptionTier(user?.user_metadata.signup_plan);
   if (accountEntry && user) {
-    const plan = readSubscriptionTier(request.nextUrl.searchParams.get('plan')) ?? readSubscriptionTier(user.user_metadata.signup_plan);
+    const plan = readSubscriptionTier(request.nextUrl.searchParams.get('plan')) ?? signupPlan;
     return redirect(plan ? `/subscribe?plan=${plan}` : path === '/register' ? '/dashboard/account' : '/dashboard');
+  }
+  if (path === '/dashboard' && user && signupPlan) {
+    const { data: profile } = await supabase.from('profiles').select('paddle_subscription_id').eq('id', user.id).maybeSingle();
+    if (!profile?.paddle_subscription_id) return redirect(`/subscribe?plan=${signupPlan}`);
   }
   if (user && (path.startsWith('/dashboard/my-products') || path.startsWith('/dashboard/arena'))) {
     const { data: profile } = await supabase.from('profiles').select('paddle_status').eq('id', user.id).single();

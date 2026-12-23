@@ -1,5 +1,6 @@
 export const CREDIT_PRICE_ID = 'pri_01kr1kcpmnjsqadxa8mpd3jhnp';
 export const SUBSCRIPTION_PRICE_ID = 'pri_01kr1kb3qkfnhx7cyzz6h675h3';
+const LIVE_PRO_PRICE_ID = 'pri_01mah9y9xqe17es9cpbw2hgzea';
 export const SUBSCRIPTION_AUDIT_CREDITS = 5;
 
 export const SUBSCRIPTION_PLANS = {
@@ -15,7 +16,8 @@ export function readSubscriptionTier(value: unknown): SubscriptionTier | null {
 
 export function subscriptionPriceId(tier: SubscriptionTier): string | null {
   if (tier === 'essential') return SUBSCRIPTION_PRICE_ID;
-  const priceId = process.env.PADDLE_PRO_PRICE_ID?.trim();
+  const priceId = process.env.PADDLE_PRO_PRICE_ID?.trim() ||
+    (process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT === 'production' ? LIVE_PRO_PRICE_ID : null);
   if (!priceId || !/^pri_[a-z0-9]+$/i.test(priceId) || priceId === SUBSCRIPTION_PRICE_ID || priceId === CREDIT_PRICE_ID) return null;
   return priceId;
 }

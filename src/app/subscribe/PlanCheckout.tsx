@@ -33,6 +33,10 @@ export default function PlanCheckout({ initialPlan, processing, planAvailable }:
           eventCallback: (event) => {
             if (!mounted) return;
             if (event.name === CheckoutEventNames.CHECKOUT_CLOSED) setOpening(false);
+            if (event.name === CheckoutEventNames.CHECKOUT_ERROR) {
+              setOpening(false);
+              setError('Checkout could not open. Please try again.');
+            }
           },
         });
         if (!instance) throw new Error('Paddle instance missing');

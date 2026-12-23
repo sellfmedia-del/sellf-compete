@@ -128,6 +128,28 @@ test('signup confirmation resumes the chosen plan and preserves password recover
   assert.equal((await GET(new Request(url + '&next=/update-password'))).headers.get('location'), 'https://example.test/update-password');
 });
 
+test('Pro checkout selects the live catalog price only for Paddle production by default', t => {
+  const { subscriptionPriceId, subscriptionTierForPrice } = require('../src/lib/payment-policy.ts');
+  const existingPrice = process.env.PADDLE_PRO_PRICE_ID;
+  const existingEnvironment = process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT;
+  t.after(() => {
+    if (existingPrice === undefined) delete process.env.PADDLE_PRO_PRICE_ID;
+    else process.env.PADDLE_PRO_PRICE_ID = existingPrice;
+    if (existingEnvironment === undefined) delete process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT;
+    else process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT = existingEnvironment;
+  });
+  delete process.env.PADDLE_PRO_PRICE_ID;
+  process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT = 'production';
+  const livePrice = subscriptionPriceId('pro');
+  assert.match(livePrice, /^pri_[a-z0-9]{26}$/);
+  assert.equal(subscriptionTierForPrice(livePrice), 'pro');
+  process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT = 'sandbox';
+  assert.equal(subscriptionPriceId('pro'), null);
+  assert.equal(subscriptionTierForPrice(livePrice), null);
+  process.env.PADDLE_PRO_PRICE_ID = 'pri_fixturepro';
+  assert.equal(subscriptionPriceId('pro'), 'pri_fixturepro');
+});
+
 test('checkout uses the verified monthly Paddle price and existing subscription rules', async () => {
   const payment = require('../src/lib/payment-policy.ts');
   const proof = require('../src/lib/checkout-authorization.ts');

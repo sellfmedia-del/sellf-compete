@@ -14,9 +14,8 @@ export default async function SubscribePage({ searchParams }: {
   const client = await createClient();
   const { data: { user } } = await client.auth.getUser();
   if (!user) redirect(requestedPlan ? `/login?plan=${requestedPlan}` : '/login');
-  if (!user.email_confirmed_at) redirect('/verify');
-
   const initialPlan = requestedPlan ?? readSubscriptionTier(user.user_metadata.signup_plan) ?? 'essential';
+  if (!user.email_confirmed_at) redirect(`/verify?plan=${initialPlan}`);
   const { data: profile, error } = await client.from('profiles')
     .select('paddle_status,paddle_subscription_id')
     .eq('id', user.id)

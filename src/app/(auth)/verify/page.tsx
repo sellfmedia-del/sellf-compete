@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { isAuthRetryableFetchError } from '@supabase/supabase-js';
 import { createClient } from '@/src/utils/supabase/client';
+import { readSubscriptionTier } from '@/src/lib/payment-policy';
 
 const deliveryUnavailable = 'Verification email is temporarily unavailable. Please try again.';
 
@@ -13,7 +14,9 @@ export default function VerifyPage() {
 }
 
 function VerificationHelp() {
-  const expired = useSearchParams().get('status') === 'expired';
+  const params = useSearchParams();
+  const expired = params.get('status') === 'expired';
+  const plan = readSubscriptionTier(params.get('plan'));
   const [email, setEmail] = useState('');
   const [message, setMessage] = useState('');
   const [sending, setSending] = useState(false);
@@ -47,7 +50,7 @@ function VerificationHelp() {
           <button type="submit" disabled={sending} className="rounded-full bg-orange-500 px-5 py-3 font-bold text-black disabled:opacity-50">{sending ? 'Sending…' : 'Resend verification link'}</button>
         </form>
         {message && <p role="status" className="text-sm text-zinc-300">{message}</p>}
-        <Link href="/login" className="text-sm text-orange-400 underline">Back to sign in</Link>
+        <Link href={plan ? `/login?plan=${plan}` : '/login'} className="text-sm text-orange-400 underline">Back to sign in</Link>
       </section>
     </main>
   );

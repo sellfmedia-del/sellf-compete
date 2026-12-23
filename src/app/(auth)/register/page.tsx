@@ -84,7 +84,7 @@ function RegisterForm() {
               </div>
               <h2 className="text-xl font-black uppercase tracking-tight text-white">Check your email</h2>
               <p className="text-sm text-zinc-400 font-medium">Open the verification link to continue to your {SUBSCRIPTION_PLANS[plan].title} subscription.</p>
-              <Link href="/verify" className="text-sm text-orange-400 underline">Verification help</Link>
+              <Link href={`/verify?plan=${plan}`} className="text-sm text-orange-400 underline">Verification help</Link>
             </div>
           ) : (
             <form onSubmit={handleRegister} className="space-y-6">
@@ -160,7 +160,7 @@ function RegisterForm() {
             <div className="mt-8 pt-8 border-t border-zinc-800 text-center text-xs">
               <p className="text-zinc-500 font-medium uppercase tracking-widest">
                 Already a member?{' '}
-                <Link href={requestedPlan ? `/login?plan=${plan}` : '/login'} className="text-white hover:text-orange-500 transition-colors font-bold underline underline-offset-4 decoration-orange-500">Sign in here</Link>
+                <Link href={requestedPlan || plan === 'pro' ? `/login?plan=${plan}` : '/login'} className="text-white hover:text-orange-500 transition-colors font-bold underline underline-offset-4 decoration-orange-500">Sign in here</Link>
               </p>
             </div>
           )}

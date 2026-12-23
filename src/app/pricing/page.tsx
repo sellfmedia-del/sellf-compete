@@ -22,6 +22,12 @@ const included = [
   'Saved reports and Word export',
 ];
 
+const upcomingProFeatures = [
+  'Add products individually or import them via XML or CSV',
+  'Connect your brand on Şikayetvar.com',
+  'Link digital assets such as your Google Business Profile',
+];
+
 export default function PricingPage() {
   return (
     <div className="min-h-screen bg-[#0a0a0a] text-zinc-100 selection:bg-orange-500 selection:text-black">
@@ -44,7 +50,7 @@ export default function PricingPage() {
                   <span className="text-5xl font-black tracking-tight">{'$'}{plan.monthlyPrice}</span>
                   <span className="text-sm text-zinc-400">/ month per brand</span>
                 </p>
-                <ul className="mb-8 mt-6 flex-1 space-y-3">
+                <ul className="mt-6 space-y-3">
                   {features.map(feature => (
                     <li key={feature} className="flex items-start gap-3 text-sm leading-relaxed text-zinc-200">
                       <Check className="mt-0.5 shrink-0 text-orange-400" size={16} aria-hidden="true" />
@@ -52,7 +58,16 @@ export default function PricingPage() {
                     </li>
                   ))}
                 </ul>
-                <Link href={'/register?plan=' + tier} className={'flex items-center justify-center gap-2 rounded-full px-5 py-3 font-bold text-black ' + (tier === 'pro' ? 'bg-orange-500 hover:bg-orange-400' : 'bg-white hover:bg-zinc-200')}>
+                {tier === 'pro' && (
+                  <div className="mt-5 border-t border-orange-500/20 pt-4">
+                    <h3 className="text-sm font-semibold text-orange-300">Coming to Pro</h3>
+                    <ul className="mt-2 list-disc space-y-2 pl-4 text-sm text-zinc-300">
+                      {upcomingProFeatures.map(feature => <li key={feature}>{feature}</li>)}
+                    </ul>
+                  </div>
+                )}
+                <div className="flex-1" />
+                <Link href={'/register?plan=' + tier} className={'mt-8 flex items-center justify-center gap-2 rounded-full px-5 py-3 font-bold text-black ' + (tier === 'pro' ? 'bg-orange-500 hover:bg-orange-400' : 'bg-white hover:bg-zinc-200')}>
                   Choose {plan.title} <ArrowRight size={17} aria-hidden="true" />
                 </Link>
               </section>
