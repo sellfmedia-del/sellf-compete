@@ -40,7 +40,7 @@ export default function TermsPage() {
           <section>
             <h2 className="text-xl font-black italic uppercase text-white mb-4 tracking-tight">3. Payments, Credits, and Billing</h2>
             <ul className="space-y-4 list-none pl-0">
-              <li><strong className="text-zinc-200">Subscriptions & MoR:</strong> All payments are securely processed by Paddle.com, our authorized Merchant of Record. By subscribing to the $22.00 Pro Access plan, you agree to recurring monthly billing.</li>
+              <li><strong className="text-zinc-200">Subscriptions & MoR:</strong> All payments are securely processed by Paddle.com, our authorized Merchant of Record. By subscribing to Essential or Pro, you agree to recurring monthly billing at the price shown at checkout.</li>
               <li><strong className="text-zinc-200">Credit Ecosystem:</strong> Services are consumed via &quot;Credits&quot;. Base subscriptions grant a specific monthly credit allowance. Additional credits can be purchased as one-time add-ons (e.g., $1.90 per credit). Unused subscription credits roll over to the next billing cycle as long as the subscription remains active.</li>
             </ul>
           </section>

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/src/utils/supabase/server';
 import { previewIsReadOnly } from '@/src/lib/preview-safety';
 import { activateTrial } from '@/src/lib/trial-activation';
+import { readSubscriptionTier } from '@/src/lib/payment-policy';
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
@@ -21,6 +22,8 @@ export async function GET(request: Request) {
     : await client.auth.verifyOtp({ token_hash: tokenHash!, type: type as 'email' | 'signup' | 'recovery' });
   if (error || !data.user) return redirect(expiredLink);
   if (isRecovery) return redirect('/update-password');
+  const plan = readSubscriptionTier(data.user.user_metadata.signup_plan);
+  if (plan) return redirect(`/subscribe?plan=${plan}`);
   if (data.user.user_metadata.trial_requested === true) {
     try { await activateTrial(data.user); }
     catch { return redirect('/trial-signup?finish=1'); }

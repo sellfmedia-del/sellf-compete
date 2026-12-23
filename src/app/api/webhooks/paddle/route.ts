@@ -3,7 +3,7 @@ import { Environment, LogLevel, Paddle } from '@paddle/paddle-node-sdk';
 import { adminClient } from '@/src/lib/server-access';
 import { previewIsReadOnly } from '@/src/lib/preview-safety';
 import { verifiesCheckout } from '@/src/lib/checkout-authorization';
-import { CREDIT_PRICE_ID, SUBSCRIPTION_PRICE_ID, paymentEntitlement, startsFreePaddleTrial } from '@/src/lib/payment-policy';
+import { CREDIT_PRICE_ID, paymentEntitlement, startsFreePaddleTrial, subscriptionTierForPrice } from '@/src/lib/payment-policy';
 import { recordPaddleTrial } from '@/src/lib/paddle-subscription';
 
 export async function POST(request: Request) {
@@ -20,12 +20,15 @@ export async function POST(request: Request) {
       const transaction = event.data;
       if (transaction.origin === 'subscription_payment_method_change') return NextResponse.json({ status: 'ignored' });
       const custom = transaction.customData;
-      const recognizedProduct = transaction.items.some(item => item.price?.id === CREDIT_PRICE_ID || item.price?.id === SUBSCRIPTION_PRICE_ID);
+      const tier = transaction.items.map(item => subscriptionTierForPrice(item.price?.id)).find(value => value !== null);
+      const recognizedProduct = !!tier || transaction.items.some(item => item.price?.id === CREDIT_PRICE_ID);
       if (custom?.app !== 'sellfcompete' && !recognizedProduct) return NextResponse.json({ status: 'ignored' });
       const entitlement = paymentEntitlement(transaction.items);
       if (entitlement.plan === 'subscription' && !transaction.subscriptionId) throw new Error('Missing subscription ID.');
       let userId: string | undefined;
-      if (custom?.app === 'sellfcompete' && typeof custom.userId === 'string' && verifiesCheckout(custom, entitlement.plan, event.occurredAt, process.env.PADDLE_WEBHOOK_SECRET)) {
+      if (custom?.app === 'sellfcompete' && typeof custom.userId === 'string' &&
+          (verifiesCheckout(custom, tier ?? 'credit', event.occurredAt, process.env.PADDLE_WEBHOOK_SECRET) ||
+           (tier === 'essential' && verifiesCheckout(custom, 'subscription', event.occurredAt, process.env.PADDLE_WEBHOOK_SECRET)))) {
         userId = custom.userId;
       } else if (transaction.subscriptionId) {
         // Paddle can carry old checkout metadata into renewal transactions.

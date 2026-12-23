@@ -1,6 +1,6 @@
 import { Environment, Paddle } from '@paddle/paddle-node-sdk';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { SUBSCRIPTION_PRICE_ID } from './payment-policy';
+import { subscriptionTierForPrice } from './payment-policy';
 import { AccessError } from './server-access';
 
 type SubscriptionProfile = {
@@ -24,7 +24,7 @@ export async function getLinkedSubscription(paddle: Paddle, subscriptionId: stri
     throw error;
   });
   if (subscription.id !== subscriptionId || (customerId && subscription.customerId !== customerId) ||
-      !subscription.items.some(item => item.price.id === SUBSCRIPTION_PRICE_ID)) {
+      !subscription.items.some(item => subscriptionTierForPrice(item.price.id))) {
     throw new AccessError('This account’s Paddle subscription could not be verified. Please contact support.', 409, 'PADDLE_LINK_MISMATCH');
   }
   return subscription;

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { isUnpaidTrial } from '@/src/lib/payment-policy';
+import { isUnpaidTrial, readSubscriptionTier, SUBSCRIPTION_PLANS, subscriptionPriceId } from '@/src/lib/payment-policy';
 import { checkoutAuthorization } from '@/src/lib/checkout-authorization';
 import { AccessError, adminClient, authenticatedClient } from '@/src/lib/server-access';
 import { previewIsReadOnly } from '@/src/lib/preview-safety';
@@ -25,7 +25,8 @@ export async function POST(request: Request) {
     const { user } = await authenticatedClient(request);
     if (!user.email_confirmed_at || !user.email) throw new AccessError('Verify your email before using checkout.', 403, 'EMAIL_UNVERIFIED');
     const { plan } = await request.json();
-    if (plan !== 'credit' && plan !== 'subscription' && plan !== 'manage' && plan !== 'sync') return NextResponse.json({ error: 'Invalid plan.' }, { status: 400 });
+    const tier = readSubscriptionTier(plan);
+    if (!tier && plan !== 'credit' && plan !== 'subscription' && plan !== 'manage' && plan !== 'sync') return NextResponse.json({ error: 'Invalid plan.' }, { status: 400 });
     const admin = adminClient();
     const { data: profile, error } = await admin.from('profiles').select('is_trial,paddle_status,paddle_customer_id,paddle_subscription_id,paddle_event_at').eq('id', user.id).single();
     if (error || !profile) throw new Error('Profile unavailable.');
@@ -40,10 +41,20 @@ export async function POST(request: Request) {
       return NextResponse.json({ url: portal.urls.general.overview });
     }
     if (plan === 'credit' && isUnpaidTrial(profile)) return NextResponse.json({ error: 'Select a subscription to continue after your free trial.' }, { status: 409 });
-    if (plan === 'subscription' && ['active', 'paused', 'past_due', 'trialing'].includes(status ?? '')) return NextResponse.json({ error: 'Manage your existing subscription through Paddle.' }, { status: 409 });
+    if ((tier || plan === 'subscription') && ['active', 'paused', 'past_due', 'trialing'].includes(status ?? '')) return NextResponse.json({ error: 'Manage your existing subscription through Paddle.' }, { status: 409 });
     const secret = process.env.PADDLE_WEBHOOK_SECRET;
     if (!secret) throw new Error('Checkout unavailable.');
-    return NextResponse.json({ customData: checkoutAuthorization(user.id, plan, secret), email: user.email });
+    if (!tier) return NextResponse.json({ customData: checkoutAuthorization(user.id, plan, secret), email: user.email });
+
+    const priceId = subscriptionPriceId(tier);
+    if (!priceId) throw new AccessError('This plan is temporarily unavailable. Please try again later.', 503, 'PLAN_UNAVAILABLE');
+    const price = await (paddle ?? paddleClient()).prices.get(priceId);
+    if (price.id !== priceId || price.status !== 'active' || price.unitPrice.currencyCode !== 'USD' ||
+        price.unitPrice.amount !== String(SUBSCRIPTION_PLANS[tier].monthlyPrice * 100) ||
+        price.billingCycle?.interval !== 'month' || price.billingCycle.frequency !== 1) {
+      throw new AccessError('This plan is temporarily unavailable. Please try again later.', 503, 'PLAN_UNAVAILABLE');
+    }
+    return NextResponse.json({ priceId, customData: checkoutAuthorization(user.id, tier, secret), email: user.email });
   } catch (error) {
     return NextResponse.json({ error: error instanceof AccessError ? error.message : 'Checkout is temporarily unavailable.' }, { status: error instanceof AccessError ? error.status : 503 });
   }

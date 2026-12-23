@@ -35,10 +35,11 @@ test('Paddle trial checkout is distinct from a discounted renewal and preserves 
 });
 
 test('Paddle subscription reconciliation updates a confirmed cancellation and preserves a missing link', async () => {
-  const { SUBSCRIPTION_PRICE_ID } = require('../src/lib/payment-policy.ts');
+  const payment = require('../src/lib/payment-policy.ts');
+  const { SUBSCRIPTION_PRICE_ID } = payment;
   const { reconcileSubscription } = load('../src/lib/paddle-subscription.ts', {
     './server-access': { AccessError },
-    './payment-policy': { SUBSCRIPTION_PRICE_ID },
+    './payment-policy': payment,
   });
   const profile = { paddle_subscription_id: 'sub_linked', paddle_customer_id: null, paddle_status: 'active', paddle_event_at: null };
   const changes = [];
@@ -95,6 +96,7 @@ test('confirmation callback handles invalid links, signup, recovery and safe des
     } }) },
     '@/src/lib/preview-safety': { previewIsReadOnly: () => false },
     '@/src/lib/trial-activation': { activateTrial: async () => { activated++; } },
+    '@/src/lib/payment-policy': require('../src/lib/payment-policy.ts'),
   });
   const route = 'https://example.test/api/auth/callback';
   const location = async suffix => (await GET(new Request(`${route}${suffix}`))).headers.get('location');
@@ -109,6 +111,114 @@ test('confirmation callback handles invalid links, signup, recovery and safe des
   assert.equal(await location('?token_hash=fixture&type=recovery'), 'https://example.test/update-password');
   assert.ok(otpChecked);
   assert.equal(activated, 1);
+});
+
+test('signup confirmation resumes the chosen plan and preserves password recovery', async () => {
+  const confirmed = { ...user, user_metadata: { signup_plan: 'pro' } };
+  const { GET } = load('../src/app/api/auth/callback/route.ts', {
+    '@/src/utils/supabase/server': { createClient: async () => ({ auth: {
+      exchangeCodeForSession: async () => ({ data: { user: confirmed }, error: null }),
+    } }) },
+    '@/src/lib/preview-safety': { previewIsReadOnly: () => false },
+    '@/src/lib/trial-activation': { activateTrial: async () => assert.fail('This is a paid signup.') },
+    '@/src/lib/payment-policy': require('../src/lib/payment-policy.ts'),
+  });
+  const url = 'https://example.test/api/auth/callback?code=fixture';
+  assert.equal((await GET(new Request(url))).headers.get('location'), 'https://example.test/subscribe?plan=pro');
+  assert.equal((await GET(new Request(url + '&next=/update-password'))).headers.get('location'), 'https://example.test/update-password');
+});
+
+test('checkout uses the verified monthly Paddle price and existing subscription rules', async () => {
+  const payment = require('../src/lib/payment-policy.ts');
+  const proof = require('../src/lib/checkout-authorization.ts');
+  const oldProPrice = process.env.PADDLE_PRO_PRICE_ID;
+  const oldSecret = process.env.PADDLE_WEBHOOK_SECRET;
+  process.env.PADDLE_PRO_PRICE_ID = 'pri_fixturepro';
+  process.env.PADDLE_WEBHOOK_SECRET = 'checkout-fixture';
+  let profile = { paddle_status: 'inactive', paddle_subscription_id: null };
+  let price = { id: 'pri_fixturepro', status: 'active', unitPrice: { amount: '4900', currencyCode: 'USD' }, billingCycle: { interval: 'month', frequency: 1 } };
+  const { POST } = load('../src/app/api/checkout/route.ts', {
+    '@/src/lib/payment-policy': payment,
+    '@/src/lib/checkout-authorization': proof,
+    '@/src/lib/server-access': {
+      AccessError,
+      authenticatedClient: async () => ({ user: { ...user, email: 'fixture@example.test' } }),
+      adminClient: () => ({ from: () => ({ select: () => ({ eq: () => ({ single: async () => ({ data: profile }) }) }) }) }),
+    },
+    '@/src/lib/preview-safety': { previewIsReadOnly: () => false },
+    '@/src/lib/paddle-subscription': {
+      paddleClient: () => ({ prices: { get: async id => { assert.equal(id, price.id); return price; } } }),
+      reconcileSubscription: async () => ({ status: profile.paddle_status }),
+    },
+  });
+  const start = plan => POST(new Request('https://example.test/api/checkout', { method: 'POST', body: JSON.stringify({ plan }) }));
+  try {
+    const checkout = await start('pro');
+    assert.equal(checkout.status, 200);
+    const result = await checkout.json();
+    assert.equal(result.priceId, 'pri_fixturepro');
+    assert.ok(proof.verifiesCheckout(result.customData, 'pro', new Date().toISOString(), process.env.PADDLE_WEBHOOK_SECRET));
+    assert.ok(!proof.verifiesCheckout(result.customData, 'essential', new Date().toISOString(), process.env.PADDLE_WEBHOOK_SECRET));
+    assert.deepEqual(payment.paymentEntitlement([{ price, quantity: 1 }]), { credits: payment.SUBSCRIPTION_AUDIT_CREDITS, plan: 'subscription' });
+    assert.throws(() => payment.paymentEntitlement([{ price, quantity: 1 }, { price: { id: payment.SUBSCRIPTION_PRICE_ID }, quantity: 1 }]));
+    price = { ...price, unitPrice: { amount: '2200', currencyCode: 'USD' } };
+    assert.equal((await start('pro')).status, 503);
+    const previousCheckout = await start('subscription');
+    assert.equal(previousCheckout.status, 200);
+    assert.ok(proof.verifiesCheckout((await previousCheckout.json()).customData, 'subscription', new Date().toISOString(), process.env.PADDLE_WEBHOOK_SECRET));
+    profile = { paddle_status: 'active', paddle_subscription_id: 'sub_active' };
+    assert.equal((await start('pro')).status, 409);
+  } finally {
+    if (oldProPrice === undefined) delete process.env.PADDLE_PRO_PRICE_ID;
+    else process.env.PADDLE_PRO_PRICE_ID = oldProPrice;
+    if (oldSecret === undefined) delete process.env.PADDLE_WEBHOOK_SECRET;
+    else process.env.PADDLE_WEBHOOK_SECRET = oldSecret;
+  }
+});
+
+test('Paddle webhook records Pro payments and honors existing Essential checkout metadata', async t => {
+  const payment = require('../src/lib/payment-policy.ts');
+  const proof = require('../src/lib/checkout-authorization.ts');
+  const configuration = { PADDLE_PRO_PRICE_ID: 'pri_fixturepro', PADDLE_WEBHOOK_SECRET: 'webhook-fixture' };
+  for (const [key, value] of Object.entries(configuration)) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    process.env[key] = value;
+  }
+
+  const payments = [];
+  const { POST } = load('../src/app/api/webhooks/paddle/route.ts', {
+    '@paddle/paddle-node-sdk': {
+      Paddle: class { webhooks = { unmarshal: async body => JSON.parse(body) }; },
+      Environment: {},
+      LogLevel: {},
+    },
+    '@/src/lib/server-access': { adminClient: () => ({ rpc: async (name, params) => { payments.push({ name, params }); return { error: null }; } }) },
+    '@/src/lib/preview-safety': { previewIsReadOnly: () => false },
+    '@/src/lib/checkout-authorization': proof,
+    '@/src/lib/payment-policy': payment,
+    '@/src/lib/paddle-subscription': { recordPaddleTrial: async () => assert.fail('Expected a paid transaction.') },
+  });
+  const now = Date.now();
+  async function record(plan, priceId, amount) {
+    const data = {
+      origin: 'web', id: `txn_${plan}`, subscriptionId: `sub_${plan}`, customerId: 'ctm_fixture',
+      items: [{ price: { id: priceId }, quantity: 1 }], details: { totals: { grandTotal: amount } },
+      customData: proof.checkoutAuthorization(user.id, plan, configuration.PADDLE_WEBHOOK_SECRET, now),
+    };
+    const body = JSON.stringify({ eventType: 'transaction.completed', occurredAt: new Date(now).toISOString(), data });
+    return POST(new Request('https://example.test/api/webhooks/paddle', { method: 'POST', headers: { 'paddle-signature': 'fixture' }, body }));
+  }
+  assert.equal((await record('pro', configuration.PADDLE_PRO_PRICE_ID, '4900')).status, 200);
+  assert.equal((await record('subscription', payment.SUBSCRIPTION_PRICE_ID, '2200')).status, 200);
+  assert.deepEqual(payments.map(({ name, params }) => [name, params.p_user_id, params.p_plan, params.p_price_paid]), [
+    ['apply_compete_payment', user.id, 'subscription', 49],
+    ['apply_compete_payment', user.id, 'subscription', 22],
+  ]);
+  assert.ok(payments.every(({ params }) => params.p_credits === payment.SUBSCRIPTION_AUDIT_CREDITS));
 });
 
 test('checkout proof is bound to the verified account, catalog plan and event time', () => {

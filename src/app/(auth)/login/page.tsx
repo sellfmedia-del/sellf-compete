@@ -1,12 +1,18 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { Suspense, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowRight, Lock, Mail, Loader2, AlertCircle } from 'lucide-react';
 import { createClient } from '@/src/utils/supabase/client';
+import { readSubscriptionTier, SUBSCRIPTION_PLANS } from '@/src/lib/payment-policy';
 
 export default function LoginPage() {
+  return <Suspense><LoginForm /></Suspense>;
+}
+
+function LoginForm() {
+  const requestedPlan = readSubscriptionTier(useSearchParams().get('plan'));
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -33,6 +39,12 @@ export default function LoginPage() {
 
       // Giriş başarılı, dashboard'a yönlendir ve Next.js router'ı yenile
       const user = data.user;
+      const plan = requestedPlan ?? readSubscriptionTier(user?.user_metadata.signup_plan);
+      if (plan) {
+        router.replace(`/subscribe?plan=${plan}`);
+        router.refresh();
+        return;
+      }
       if (user?.user_metadata.trial_requested === true) {
         const { data: profile } = await supabase.from('profiles').select('is_trial,trial_ends_at,paddle_status,paddle_subscription_id').eq('id', user.id).maybeSingle();
         if (profile && !profile.trial_ends_at && !profile.paddle_subscription_id && (!profile.paddle_status || profile.paddle_status === 'inactive')) {
@@ -64,7 +76,8 @@ export default function LoginPage() {
           <Link href="/" className="text-2xl font-black tracking-tighter text-white uppercase italic">
             SELLF<span className="text-orange-500">COMPETE</span>
           </Link>
-          <p className="text-zinc-500 text-sm mt-3 font-medium uppercase tracking-widest">Welcome Back</p>
+          <h1 className="mt-3 text-xl font-semibold text-white">Sign in</h1>
+          {requestedPlan && <p className="mt-2 text-sm text-zinc-400">Sign in to continue with {SUBSCRIPTION_PLANS[requestedPlan].title}.</p>}
         </div>
 
         {/* Auth Card */}
@@ -136,7 +149,7 @@ export default function LoginPage() {
           <div className="mt-8 pt-8 border-t border-zinc-800 text-center text-xs">
             <p className="text-zinc-500 font-medium uppercase tracking-widest">
               Don&apos;t have an account?{' '}
-              <Link href="/register" className="text-white hover:text-orange-500 transition-colors font-bold underline underline-offset-4 decoration-orange-500">Create one</Link>
+              <Link href={requestedPlan ? `/register?plan=${requestedPlan}` : '/register'} className="text-white hover:text-orange-500 transition-colors font-bold underline underline-offset-4 decoration-orange-500">Create one</Link>
             </p>
           </div>
         </div>

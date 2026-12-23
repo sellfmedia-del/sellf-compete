@@ -1,14 +1,22 @@
 // Dosya Yolu: src/app/auth/register/page.tsx (veya ilgili yol)
 'use client';
 
-import React, { useState } from 'react';
+import React, { Suspense, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowRight, Mail, Lock, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { createClient } from '@/src/utils/supabase/client';
 import { MIN_PASSWORD_LENGTH, PASSWORD_LENGTH_HINT } from '@/src/lib/password-policy';
+import { readSubscriptionTier, SUBSCRIPTION_PLANS } from '@/src/lib/payment-policy';
+import SubscriptionPlanPicker from '@/src/components/SubscriptionPlanPicker';
 
 export default function RegisterPage() {
+  return <Suspense><RegisterForm /></Suspense>;
+}
+
+function RegisterForm() {
+  const requestedPlan = readSubscriptionTier(useSearchParams().get('plan'));
+  const [plan, setPlan] = useState(requestedPlan ?? 'essential');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +40,7 @@ export default function RegisterPage() {
         password,
         options: {
           emailRedirectTo: `${location.origin}/api/auth/callback`,
+          data: { signup_plan: plan },
         },
       });
 
@@ -41,7 +50,7 @@ export default function RegisterPage() {
       }
 
       if (data.session) {
-        router.replace('/dashboard/account');
+        router.replace(`/subscribe?plan=${plan}`);
         router.refresh();
       } else {
         setSuccess(true);
@@ -64,7 +73,7 @@ export default function RegisterPage() {
           <Link href="/" className="text-2xl font-black tracking-tighter text-white uppercase italic">
             SELLF<span className="text-orange-500">COMPETE</span>
           </Link>
-          <p className="text-zinc-500 text-sm mt-3 font-medium uppercase tracking-widest">Join the ecosystem</p>
+          <h1 className="mt-3 text-xl font-semibold text-white">Create your account</h1>
         </div>
 
         <div className="bg-zinc-900/40 backdrop-blur-2xl border border-zinc-800 rounded-[2.5rem] p-10 shadow-2xl">
@@ -74,7 +83,7 @@ export default function RegisterPage() {
                 <CheckCircle2 size={40} className="text-green-500" />
               </div>
               <h2 className="text-xl font-black uppercase tracking-tight text-white">Check your email</h2>
-              <p className="text-sm text-zinc-400 font-medium">Open the verification link to activate your account and choose a subscription.</p>
+              <p className="text-sm text-zinc-400 font-medium">Open the verification link to continue to your {SUBSCRIPTION_PLANS[plan].title} subscription.</p>
               <Link href="/verify" className="text-sm text-orange-400 underline">Verification help</Link>
             </div>
           ) : (
@@ -86,6 +95,8 @@ export default function RegisterPage() {
                   <p role="alert" className="text-xs font-bold text-red-500 leading-relaxed">{error}</p>
                 </div>
               )}
+
+              <SubscriptionPlanPicker value={plan} onChange={setPlan} disabled={isLoading} />
 
               {/* Email Field */}
               <div className="space-y-2">
@@ -149,7 +160,7 @@ export default function RegisterPage() {
             <div className="mt-8 pt-8 border-t border-zinc-800 text-center text-xs">
               <p className="text-zinc-500 font-medium uppercase tracking-widest">
                 Already a member?{' '}
-                <Link href="/login" className="text-white hover:text-orange-500 transition-colors font-bold underline underline-offset-4 decoration-orange-500">Sign in here</Link>
+                <Link href={requestedPlan ? `/login?plan=${plan}` : '/login'} className="text-white hover:text-orange-500 transition-colors font-bold underline underline-offset-4 decoration-orange-500">Sign in here</Link>
               </p>
             </div>
           )}

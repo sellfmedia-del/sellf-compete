@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
 import { previewIsReadOnly } from './lib/preview-safety';
+import { readSubscriptionTier } from './lib/payment-policy';
 
 export async function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname;
@@ -33,7 +34,10 @@ export async function proxy(request: NextRequest) {
   });
   const { data: { user } } = await supabase.auth.getUser();
   if (dashboard && !user) return redirect('/login');
-  if (accountEntry && user) return redirect(path === '/register' ? '/dashboard/account' : '/dashboard');
+  if (accountEntry && user) {
+    const plan = readSubscriptionTier(request.nextUrl.searchParams.get('plan')) ?? readSubscriptionTier(user.user_metadata.signup_plan);
+    return redirect(plan ? `/subscribe?plan=${plan}` : path === '/register' ? '/dashboard/account' : '/dashboard');
+  }
   if (user && (path.startsWith('/dashboard/my-products') || path.startsWith('/dashboard/arena'))) {
     const { data: profile } = await supabase.from('profiles').select('paddle_status').eq('id', user.id).single();
     if (profile?.paddle_status !== 'active') return redirect('/dashboard/account');
@@ -42,5 +46,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/dashboard/:path*', '/login', '/register', '/trial-signup', '/verify', '/forgot-password', '/update-password', '/api/:path*'],
+  matcher: ['/dashboard/:path*', '/login', '/register', '/subscribe', '/trial-signup', '/verify', '/forgot-password', '/update-password', '/api/:path*'],
 };

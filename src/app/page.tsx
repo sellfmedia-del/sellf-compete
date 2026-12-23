@@ -33,7 +33,7 @@ const faqs = [
   },
   {
     q: 'How many audits do I get?',
-    a: 'The Pro plan includes 5 deep market audits per month for $22/mo. The free trial includes 3 audits over 7 days, no credit card required.',
+    a: 'Essential is $22/month and Pro is $49/month per brand. Both include 5 Audit credits per month. The free trial includes 3 Audits over 7 days with no credit card required.',
   },
   {
     q: 'What happens to my uploaded documents or data?',
