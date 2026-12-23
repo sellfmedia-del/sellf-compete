@@ -7,6 +7,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowRight, Mail, Lock, User, Building2, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { createClient } from '@/src/utils/supabase/client';
 import { MIN_PASSWORD_LENGTH, PASSWORD_LENGTH_HINT } from '@/src/lib/password-policy';
+import { readTrialDetails, TRIAL_DETAILS_MESSAGE, TRIAL_DETAILS_REQUIRED, TRIAL_NAME_MAX_LENGTH, type TrialDetails } from '@/src/lib/trial-details';
 
 export default function TrialSignupPage() {
   return <Suspense><TrialSignupForm /></Suspense>;
@@ -21,15 +22,20 @@ function TrialSignupForm() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
   const [awaitingVerification, setAwaitingVerification] = useState(false);
+  const [needsDetails, setNeedsDetails] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
   const router = useRouter();
   const supabase = createClient();
 
-  async function finishTrial() {
-    const response = await fetch('/api/trial/activate', { method: 'POST' });
+  async function finishTrial(details?: TrialDetails) {
+    const response = await fetch('/api/trial/activate', {
+      method: 'POST',
+      ...(details && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(details) }),
+    });
     if (!response.ok) {
       const data = await response.json();
+      if (data.code === TRIAL_DETAILS_REQUIRED) setNeedsDetails(true);
       setError(data.error || 'Could not start your trial.');
       return;
     }
@@ -40,6 +46,11 @@ function TrialSignupForm() {
 
   const handleTrialSignup = async (e: React.FormEvent) => {
     e.preventDefault();
+    const details = readTrialDetails({ full_name: fullName, company_name: companyName });
+    if ((!completing || needsDetails) && !details) {
+      setError(TRIAL_DETAILS_MESSAGE);
+      return;
+    }
     if (!completing && password.length < MIN_PASSWORD_LENGTH) {
       setError(PASSWORD_LENGTH_HINT);
       return;
@@ -48,14 +59,17 @@ function TrialSignupForm() {
     setError(null);
 
     try {
-      if (completing) { await finishTrial(); return; }
+      if (completing) {
+        await finishTrial(needsDetails ? details ?? undefined : undefined);
+        return;
+      }
       // 1. Standart Supabase auth kaydı — kredi kartı YOK, Paddle checkout tetiklenmiyor
       const { data, error: signUpError } = await supabase.auth.signUp({
         email,
         password,
         options: {
           emailRedirectTo: `${location.origin}/api/auth/callback`,
-          data: { full_name: fullName, company_name: companyName, trial_requested: true }, // user_metadata'ya da yazıyoruz
+          data: { ...details, trial_requested: true },
         },
       });
 
@@ -88,6 +102,22 @@ function TrialSignupForm() {
       <form onSubmit={handleTrialSignup} className="space-y-4 max-w-md">
         <h1 className="text-2xl font-bold">Complete your SellfCompete trial</h1>
         {error && <p role="alert" className="text-red-400">{error}</p>}
+        {needsDetails && (
+          <fieldset disabled={isLoading} className="space-y-4">
+            <div className="space-y-1">
+              <label htmlFor="trial-finish-name" className="block text-sm font-semibold">Full Name</label>
+              <input id="trial-finish-name" type="text" autoComplete="name" maxLength={TRIAL_NAME_MAX_LENGTH} required
+                value={fullName} onChange={(event) => setFullName(event.target.value)}
+                className="w-full rounded-xl border border-zinc-700 bg-black p-3" />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="trial-finish-company" className="block text-sm font-semibold">Company / Brand Name</label>
+              <input id="trial-finish-company" type="text" autoComplete="organization" maxLength={TRIAL_NAME_MAX_LENGTH} required
+                value={companyName} onChange={(event) => setCompanyName(event.target.value)}
+                className="w-full rounded-xl border border-zinc-700 bg-black p-3" />
+            </div>
+          </fieldset>
+        )}
         <button type="submit" disabled={isLoading} className="bg-orange-500 text-black rounded-full p-4 font-bold">{isLoading ? 'Starting trial…' : 'Start my trial'}</button>
         <p><Link href="/dashboard" className="text-zinc-400 underline">Go to your dashboard</Link></p>
       </form>
@@ -138,6 +168,7 @@ function TrialSignupForm() {
                     name="name"
                     type="text"
                     autoComplete="name"
+                    maxLength={TRIAL_NAME_MAX_LENGTH}
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                     required
@@ -157,6 +188,7 @@ function TrialSignupForm() {
                     name="organization"
                     type="text"
                     autoComplete="organization"
+                    maxLength={TRIAL_NAME_MAX_LENGTH}
                     value={companyName}
                     onChange={(e) => setCompanyName(e.target.value)}
                     required

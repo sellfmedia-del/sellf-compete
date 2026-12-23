@@ -29,6 +29,7 @@ export default function AccountPage() {
   const [status, setStatus] = useState<string>('Loading...');
   const [trial, setTrial] = useState(false);
   const [paddle, setPaddle] = useState<Paddle>();
+  const [checkoutUnavailable, setCheckoutUnavailable] = useState(false);
   const [billingBusy, setBillingBusy] = useState(false);
   const [subscriptionError, setSubscriptionError] = useState('');
 
@@ -40,7 +41,11 @@ export default function AccountPage() {
       environment: process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT as 'sandbox' | 'production', 
       token: process.env.NEXT_PUBLIC_PADDLE_CLIENT_TOKEN! 
     }).then((paddleInstance: Paddle | undefined) => {
-      if (paddleInstance) setPaddle(paddleInstance);
+      setPaddle(paddleInstance);
+      setCheckoutUnavailable(!paddleInstance);
+    }).catch(() => {
+      setPaddle(undefined);
+      setCheckoutUnavailable(true);
     });
 
     // 2. Fetch Live User & Profile Data
@@ -255,6 +260,7 @@ export default function AccountPage() {
             <div className="relative z-10">
               <h3 className="text-lg font-black uppercase italic tracking-tight text-zinc-400 mb-8 underline decoration-zinc-800 decoration-4 underline-offset-8">Billing Hub</h3>
               {subscriptionError && <p role="alert" className="mb-4 text-sm text-amber-300">{subscriptionError}</p>}
+              {checkoutUnavailable && <p role="status" className="mb-4 text-sm text-amber-300">Checkout is temporarily unavailable. Reload this page to try again.</p>}
               
               <div className="bg-orange-500/10 border border-orange-500/20 p-6 rounded-3xl mb-4 group-hover:bg-orange-500/20 transition-all duration-500 flex justify-between items-center">
                 <div>

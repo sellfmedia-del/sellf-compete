@@ -55,17 +55,30 @@ test('Paddle subscription reconciliation updates a confirmed cancellation and pr
 });
 
 test('trial activation uses verified ownership and a single restricted RPC', async () => {
-  let writes = 0;
-  const { activateTrial } = load('../src/lib/trial-activation.ts', { './server-access': { AccessError, adminClient: () => ({ rpc(name, parameters) {
-    writes++;
-    assert.equal(name, 'activate_compete_trial');
-    assert.equal(parameters.p_user_id, user.id);
-    return { single: async () => ({ data: { credits: 3, trial_ends_at: '2026-12-25T11:00:00Z' } }) };
-  } }) } });
+  const writes = [];
+  const { activateTrial } = load('../src/lib/trial-activation.ts', {
+    './trial-details': require('../src/lib/trial-details.ts'),
+    './server-access': { AccessError, adminClient: () => ({ rpc(name, parameters) {
+      assert.equal(name, 'activate_compete_trial');
+      assert.equal(parameters.p_user_id, user.id);
+      writes.push(parameters);
+      return { single: async () => ({ data: { credits: 3, trial_ends_at: '2026-12-25T11:00:00Z' } }) };
+    } }) },
+  });
   await assert.rejects(activateTrial({ ...user, email_confirmed_at: null }), e => e.status === 403);
-  assert.equal(writes, 0);
+  assert.equal(writes.length, 0);
   assert.deepEqual(await activateTrial(user), { success: true, credits: 3, trialEndsAt: '2026-12-25T11:00:00Z' });
-  assert.equal(writes, 1);
+  assert.equal(writes.length, 1);
+
+  const missingDetails = { ...user, user_metadata: { trial_requested: true, full_name: ' ', company_name: 'Demo Company' } };
+  const correction = { full_name: ' Corrected Name ', company_name: ' Corrected Company ', p_user_id: 'unrelated-account' };
+  await assert.rejects(activateTrial(missingDetails), error => error.code === 'TRIAL_DETAILS_REQUIRED');
+  await assert.rejects(activateTrial(missingDetails, { ...correction, company_name: 'x'.repeat(201) }), error => error.code === 'TRIAL_DETAILS_REQUIRED');
+  await assert.rejects(activateTrial({ ...missingDetails, email_confirmed_at: null }, correction), error => error.code === 'EMAIL_UNVERIFIED');
+  await assert.rejects(activateTrial({ ...user, user_metadata: {} }, correction), error => error.code === 'TRIAL_REQUEST_MISSING');
+  assert.equal(writes.length, 1);
+  await activateTrial(missingDetails, correction);
+  assert.deepEqual(writes[1], { p_user_id: user.id, p_full_name: 'Corrected Name', p_company_name: 'Corrected Company' });
 });
 
 test('confirmation callback handles invalid links, signup, recovery and safe destinations', async () => {

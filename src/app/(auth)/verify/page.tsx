@@ -3,7 +3,10 @@
 import { Suspense, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
+import { isAuthRetryableFetchError } from '@supabase/supabase-js';
 import { createClient } from '@/src/utils/supabase/client';
+
+const deliveryUnavailable = 'Verification email is temporarily unavailable. Please try again.';
 
 export default function VerifyPage() {
   return <Suspense><VerificationHelp /></Suspense>;
@@ -17,11 +20,18 @@ function VerificationHelp() {
   async function resend(event: FormEvent) {
     event.preventDefault();
     setSending(true);
+    setMessage('');
     try {
       const { error } = await createClient().auth.resend({ type: 'signup', email, options: { emailRedirectTo: `${location.origin}/api/auth/callback` } });
-      setMessage(error?.status === 429 ? 'Please wait a minute before trying again.' : 'If your account is eligible, you’ll receive a new verification link.');
+      if (error?.status === 429) {
+        setMessage('Too many requests. Please try again later.');
+      } else if (isAuthRetryableFetchError(error) || (error?.status ?? 0) >= 500) {
+        setMessage(deliveryUnavailable);
+      } else {
+        setMessage('If your account is eligible, you’ll receive a new verification link.');
+      }
     } catch {
-      setMessage('Verification email is temporarily unavailable. Please try again.');
+      setMessage(deliveryUnavailable);
     } finally {
       setSending(false);
     }

@@ -5,10 +5,15 @@ import { activateTrial } from '@/src/lib/trial-activation';
 export async function POST(request: Request) {
   try {
     const { user } = await authenticatedClient(request);
-    return NextResponse.json(await activateTrial(user));
+    const correctedDetails: unknown = request.headers.get('content-type')?.includes('application/json')
+      ? await request.json().catch(() => null)
+      : undefined;
+    return NextResponse.json(await activateTrial(user, correctedDetails));
   } catch (error) {
     return NextResponse.json(
-      { error: error instanceof AccessError ? error.message : 'Trial activation is temporarily unavailable.' },
+      error instanceof AccessError
+        ? { error: error.message, code: error.code }
+        : { error: 'Trial activation is temporarily unavailable.' },
       { status: error instanceof AccessError ? error.status : 503 },
     );
   }
