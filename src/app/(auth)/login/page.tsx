@@ -75,16 +75,19 @@ export default function LoginPage() {
             {error && (
               <div className="bg-red-500/10 border border-red-500/20 p-4 rounded-2xl flex items-start gap-3 animate-in fade-in">
                 <AlertCircle size={18} className="text-red-500 shrink-0 mt-0.5" />
-                <p className="text-xs font-bold text-red-500 leading-relaxed">{error}</p>
+                <p role="alert" className="text-xs font-bold text-red-500 leading-relaxed">{error}</p>
               </div>
             )}
 
             <div className="space-y-2">
-              <label className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Email Address</label>
+              <label htmlFor="login-email" className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Email Address</label>
               <div className="relative group">
                 <Mail className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-600 group-focus-within:text-orange-500 transition-colors" size={18} />
-                <input 
-                  type="email" 
+                <input
+                  id="login-email"
+                  name="email"
+                  type="email"
+                  autoComplete="username"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   required
@@ -97,13 +100,16 @@ export default function LoginPage() {
 
             <div className="space-y-2">
               <div className="flex justify-between items-center px-4">
-                <label className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500">Password</label>
+                <label htmlFor="login-password" className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500">Password</label>
                 <Link href="/forgot-password" className="text-[10px] font-black uppercase tracking-[0.2em] text-orange-500 hover:text-orange-400 transition-colors">Forgot?</Link>
               </div>
               <div className="relative group">
                 <Lock className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-600 group-focus-within:text-orange-500 transition-colors" size={18} />
-                <input 
-                  type="password" 
+                <input
+                  id="login-password"
+                  name="password"
+                  type="password"
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required

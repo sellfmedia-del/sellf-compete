@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowRight, Mail, Lock, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { createClient } from '@/src/utils/supabase/client';
+import { MIN_PASSWORD_LENGTH, PASSWORD_LENGTH_HINT } from '@/src/lib/password-policy';
 
 export default function RegisterPage() {
   const [email, setEmail] = useState('');
@@ -18,6 +19,10 @@ export default function RegisterPage() {
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      setError(PASSWORD_LENGTH_HINT);
+      return;
+    }
     setIsLoading(true);
     setError(null);
 
@@ -78,17 +83,20 @@ export default function RegisterPage() {
               {error && (
                 <div className="bg-red-500/10 border border-red-500/20 p-4 rounded-2xl flex items-start gap-3 animate-in fade-in">
                   <AlertCircle size={18} className="text-red-500 shrink-0 mt-0.5" />
-                  <p className="text-xs font-bold text-red-500 leading-relaxed">{error}</p>
+                  <p role="alert" className="text-xs font-bold text-red-500 leading-relaxed">{error}</p>
                 </div>
               )}
 
               {/* Email Field */}
               <div className="space-y-2">
-                <label className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Business Email</label>
+                <label htmlFor="register-email" className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Business Email</label>
                 <div className="relative group">
                   <Mail className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-600 group-focus-within:text-orange-500 transition-colors" size={18} />
-                  <input 
-                    type="email" 
+                  <input
+                    id="register-email"
+                    name="email"
+                    type="email"
+                    autoComplete="username"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     required
@@ -101,19 +109,24 @@ export default function RegisterPage() {
 
               {/* Password Field */}
               <div className="space-y-2">
-                <label className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Password</label>
+                <label htmlFor="register-password" className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Password</label>
                 <div className="relative group">
                   <Lock className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-600 group-focus-within:text-orange-500 transition-colors" size={18} />
-                  <input 
-                    type="password" 
+                  <input
+                    id="register-password"
+                    name="password"
+                    type="password"
+                    autoComplete="new-password"
+                    minLength={MIN_PASSWORD_LENGTH}
+                    aria-describedby="register-password-hint"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
                     disabled={isLoading}
-                    placeholder="Min. 8 characters"
                     className="w-full bg-black/50 border border-zinc-800 rounded-2xl py-4 pl-12 pr-4 text-sm focus:outline-none focus:border-orange-500/50 transition-all placeholder:text-zinc-700 disabled:opacity-50"
                   />
                 </div>
+                <p id="register-password-hint" className="ml-4 text-xs text-zinc-400">{PASSWORD_LENGTH_HINT}</p>
               </div>
 
               <div className="pt-2">

@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Lock, ArrowRight, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { createClient } from '@/src/utils/supabase/client';
+import { MIN_PASSWORD_LENGTH, PASSWORD_LENGTH_HINT } from '@/src/lib/password-policy';
 
 export default function UpdatePasswordPage() {
   const [password, setPassword] = useState('');
@@ -27,8 +28,8 @@ export default function UpdatePasswordPage() {
       return;
     }
 
-    if (password.length < 6) {
-      setError("Password must be at least 6 characters.");
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      setError(PASSWORD_LENGTH_HINT);
       setIsLoading(false);
       return;
     }
@@ -100,18 +101,23 @@ export default function UpdatePasswordPage() {
               {error && (
                 <div className="bg-red-500/10 border border-red-500/20 p-4 rounded-2xl flex items-start gap-3 animate-in fade-in">
                   <AlertCircle size={18} className="text-red-500 shrink-0 mt-0.5" />
-                  <p className="text-xs font-bold text-red-500 leading-relaxed">{error}</p>
+                  <p role="alert" className="text-xs font-bold text-red-500 leading-relaxed">{error}</p>
                 </div>
               )}
 
               <div className="space-y-4">
                 {/* New Password */}
                 <div className="space-y-2">
-                  <label className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">New Password</label>
+                  <label htmlFor="new-password" className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">New Password</label>
                   <div className="relative group">
                     <Lock className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-600 group-focus-within:text-orange-500 transition-colors" size={18} />
-                    <input 
-                      type="password" 
+                    <input
+                      id="new-password"
+                      name="password"
+                      type="password"
+                      autoComplete="new-password"
+                      minLength={MIN_PASSWORD_LENGTH}
+                      aria-describedby="new-password-hint"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       required
@@ -120,15 +126,19 @@ export default function UpdatePasswordPage() {
                       disabled={isLoading}
                     />
                   </div>
+                  <p id="new-password-hint" className="ml-4 text-xs text-zinc-400">{PASSWORD_LENGTH_HINT}</p>
                 </div>
 
                 {/* Confirm Password */}
                 <div className="space-y-2">
-                  <label className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Confirm New Password</label>
+                  <label htmlFor="confirm-new-password" className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Confirm New Password</label>
                   <div className="relative group">
                     <Lock className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-600 group-focus-within:text-orange-500 transition-colors" size={18} />
-                    <input 
-                      type="password" 
+                    <input
+                      id="confirm-new-password"
+                      name="confirmPassword"
+                      type="password"
+                      autoComplete="new-password"
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       required

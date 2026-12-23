@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowRight, Mail, Lock, User, Building2, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { createClient } from '@/src/utils/supabase/client';
+import { MIN_PASSWORD_LENGTH, PASSWORD_LENGTH_HINT } from '@/src/lib/password-policy';
 
 export default function TrialSignupPage() {
   return <Suspense><TrialSignupForm /></Suspense>;
@@ -39,6 +40,10 @@ function TrialSignupForm() {
 
   const handleTrialSignup = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!completing && password.length < MIN_PASSWORD_LENGTH) {
+      setError(PASSWORD_LENGTH_HINT);
+      return;
+    }
     setIsLoading(true);
     setError(null);
 
@@ -120,16 +125,19 @@ function TrialSignupForm() {
               {error && (
                 <div className="bg-red-500/10 border border-red-500/20 p-4 rounded-2xl flex items-start gap-3 animate-in fade-in">
                   <AlertCircle size={18} className="text-red-500 shrink-0 mt-0.5" />
-                  <p className="text-xs font-bold text-red-500 leading-relaxed">{error}</p>
+                  <p role="alert" className="text-xs font-bold text-red-500 leading-relaxed">{error}</p>
                 </div>
               )}
 
               <div className="space-y-2">
-                <label className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Full Name</label>
+                <label htmlFor="trial-name" className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Full Name</label>
                 <div className="relative group">
                   <User className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-600 group-focus-within:text-orange-500 transition-colors" size={18} />
                   <input
+                    id="trial-name"
+                    name="name"
                     type="text"
+                    autoComplete="name"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                     required
@@ -141,11 +149,14 @@ function TrialSignupForm() {
               </div>
 
               <div className="space-y-2">
-                <label className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Company / Brand Name</label>
+                <label htmlFor="trial-company" className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Company / Brand Name</label>
                 <div className="relative group">
                   <Building2 className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-600 group-focus-within:text-orange-500 transition-colors" size={18} />
                   <input
+                    id="trial-company"
+                    name="organization"
                     type="text"
+                    autoComplete="organization"
                     value={companyName}
                     onChange={(e) => setCompanyName(e.target.value)}
                     required
@@ -157,11 +168,14 @@ function TrialSignupForm() {
               </div>
 
               <div className="space-y-2">
-                <label className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Business Email</label>
+                <label htmlFor="trial-email" className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Business Email</label>
                 <div className="relative group">
                   <Mail className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-600 group-focus-within:text-orange-500 transition-colors" size={18} />
                   <input
+                    id="trial-email"
+                    name="email"
                     type="email"
+                    autoComplete="username"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     required
@@ -173,19 +187,24 @@ function TrialSignupForm() {
               </div>
 
               <div className="space-y-2">
-                <label className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Password</label>
+                <label htmlFor="trial-password" className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Password</label>
                 <div className="relative group">
                   <Lock className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-600 group-focus-within:text-orange-500 transition-colors" size={18} />
                   <input
+                    id="trial-password"
+                    name="password"
                     type="password"
+                    autoComplete="new-password"
+                    minLength={MIN_PASSWORD_LENGTH}
+                    aria-describedby="trial-password-hint"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
                     disabled={isLoading}
-                    placeholder="Min. 8 characters"
                     className="w-full bg-black/50 border border-zinc-800 rounded-2xl py-4 pl-12 pr-4 text-sm focus:outline-none focus:border-orange-500/50 transition-all placeholder:text-zinc-700 disabled:opacity-50"
                   />
                 </div>
+                <p id="trial-password-hint" className="ml-4 text-xs text-zinc-400">{PASSWORD_LENGTH_HINT}</p>
               </div>
 
               <div className="pt-2">

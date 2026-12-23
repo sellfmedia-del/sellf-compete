@@ -1,9 +1,24 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { Suspense, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { ArrowRight, Mail, ArrowLeft, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { createClient } from '@/src/utils/supabase/client';
+
+function RecoveryInstructions() {
+  const expired = useSearchParams().get('status') === 'expired';
+  return (
+    <>
+      <h1 className="text-2xl font-black tracking-tighter text-white uppercase italic">
+        {expired ? 'Request a new reset link' : 'Reset your password'}
+      </h1>
+      <p className="text-zinc-500 text-[10px] mt-3 font-black uppercase tracking-[0.2em]">
+        {expired ? 'This reset link could not be used. Enter your email to request a new one.' : 'Enter your email to receive a recovery link.'}
+      </p>
+    </>
+  );
+}
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('');
@@ -45,12 +60,9 @@ export default function ForgotPasswordPage() {
           <Link href="/login" className="inline-flex items-center gap-2 text-zinc-500 hover:text-white transition-colors text-xs font-black uppercase tracking-widest mb-6">
             <ArrowLeft size={14} /> Back to Login
           </Link>
-          <h2 className="text-2xl font-black tracking-tighter text-white uppercase italic">
-            Reset <span className="text-orange-500">Access</span>
-          </h2>
-          <p className="text-zinc-500 text-[10px] mt-3 font-black uppercase tracking-[0.2em]">
-            Enter your email to receive a recovery link
-          </p>
+          <Suspense fallback={<h1 className="text-2xl font-black tracking-tighter text-white uppercase italic">Reset your password</h1>}>
+            <RecoveryInstructions />
+          </Suspense>
         </div>
 
         <div className="bg-zinc-900/40 backdrop-blur-2xl border border-zinc-800 rounded-[2.5rem] p-10 shadow-2xl">
@@ -60,8 +72,8 @@ export default function ForgotPasswordPage() {
                 <CheckCircle2 size={32} className="text-green-500" />
               </div>
               <h3 className="text-lg font-black uppercase tracking-tight text-white">Check Your Inbox</h3>
-              <p className="text-xs text-zinc-400 font-medium leading-relaxed">
-                We&apos;ve sent a secure recovery link to <br/><span className="text-white font-bold">{email}</span>. <br/><br/>Please check your spam folder if you don&apos;t see it.
+              <p role="status" className="text-xs text-zinc-400 font-medium leading-relaxed">
+                If an account exists for <span className="text-white font-bold">{email}</span>, you&apos;ll receive a password reset link. Please check your spam folder if you don&apos;t see it.
               </p>
             </div>
           ) : (
@@ -71,16 +83,19 @@ export default function ForgotPasswordPage() {
               {error && (
                 <div className="bg-red-500/10 border border-red-500/20 p-4 rounded-2xl flex items-start gap-3 animate-in fade-in">
                   <AlertCircle size={18} className="text-red-500 shrink-0 mt-0.5" />
-                  <p className="text-xs font-bold text-red-500 leading-relaxed">{error}</p>
+                  <p role="alert" className="text-xs font-bold text-red-500 leading-relaxed">{error}</p>
                 </div>
               )}
 
               <div className="space-y-2">
-                <label className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Email Address</label>
+                <label htmlFor="recovery-email" className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 ml-4">Email Address</label>
                 <div className="relative group">
                   <Mail className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-600 group-focus-within:text-orange-500 transition-colors" size={18} />
-                  <input 
-                    type="email" 
+                  <input
+                    id="recovery-email"
+                    name="email"
+                    type="email"
+                    autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     required

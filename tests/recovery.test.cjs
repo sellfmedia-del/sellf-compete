@@ -74,7 +74,11 @@ test('confirmation callback handles invalid links, signup, recovery and safe des
   const { GET } = load('../src/app/api/auth/callback/route.ts', {
     '@/src/utils/supabase/server': { createClient: async () => ({ auth: {
       exchangeCodeForSession: async code => ({ data: { user: code === 'fixture' ? user : null }, error: code !== 'fixture' }),
-      verifyOtp: async ({ type }) => { otpChecked = type === 'recovery'; return { data: { user }, error: null }; },
+      verifyOtp: async ({ type, token_hash }) => {
+        otpChecked = type === 'recovery';
+        const valid = token_hash === 'fixture';
+        return { data: { user: valid ? user : null }, error: !valid };
+      },
     } }) },
     '@/src/lib/preview-safety': { previewIsReadOnly: () => false },
     '@/src/lib/trial-activation': { activateTrial: async () => { activated++; } },
@@ -83,7 +87,12 @@ test('confirmation callback handles invalid links, signup, recovery and safe des
   const location = async suffix => (await GET(new Request(`${route}${suffix}`))).headers.get('location');
   assert.equal(await location(''), 'https://example.test/verify?status=expired');
   assert.equal(await location('?code=invalid'), 'https://example.test/verify?status=expired');
+  assert.equal(await location('?next=/update-password'), 'https://example.test/forgot-password?status=expired');
+  assert.equal(await location('?code=invalid&next=/update-password'), 'https://example.test/forgot-password?status=expired');
+  assert.equal(await location('?token_hash=expired&type=recovery'), 'https://example.test/forgot-password?status=expired');
+  assert.equal(await location('?token_hash=expired&type=signup'), 'https://example.test/verify?status=expired');
   assert.equal(await location('?code=fixture&next=https://untrusted.test/'), 'https://example.test/dashboard');
+  assert.equal(await location('?code=fixture&next=/update-password'), 'https://example.test/update-password');
   assert.equal(await location('?token_hash=fixture&type=recovery'), 'https://example.test/update-password');
   assert.ok(otpChecked);
   assert.equal(activated, 1);
