@@ -9,6 +9,24 @@ export async function DELETE(request: Request) {
     const { data: profile, error: lookupError } = await admin.from('profiles').select('paddle_subscription_id,paddle_status,paddle_customer_id').eq('id', user.id).single();
     if (lookupError || !profile) throw new Error('Account profile unavailable.');
 
+    const { data: brands, error: brandError } = await admin.from('compete_brands')
+      .select('billing_status,checkout_transaction_id,checkout_claim_id,paddle_subscription_id').eq('user_id', user.id).eq('is_primary', false);
+    if (brandError) throw brandError;
+    if (brands.some(brand => brand.paddle_subscription_id && brand.billing_status !== 'canceled')) {
+      throw new AccessError('Cancel your additional brand subscriptions before deleting your account.', 409, 'BRAND_SUBSCRIPTIONS_ACTIVE');
+    }
+    for (const brand of brands) {
+      if (brand.checkout_claim_id) throw new AccessError('A brand checkout is being opened. Please try again later.', 409, 'BRAND_CHECKOUT_PENDING');
+      if (brand.billing_status !== 'pending' || !brand.checkout_transaction_id) continue;
+      const paddle = paddleClient();
+      const checkout = await paddle.transactions.get(brand.checkout_transaction_id);
+      if (checkout.status === 'draft' || checkout.status === 'ready') {
+        await paddle.transactions.update(checkout.id, { status: 'canceled' });
+      } else if (checkout.status !== 'canceled') {
+        throw new AccessError('A brand payment is being processed. Please try again later.', 409, 'BRAND_CHECKOUT_PENDING');
+      }
+    }
+
     const subscriptionId = profile.paddle_subscription_id;
     const mayBeBilled = ['active', 'paused', 'past_due', 'trialing'].includes(profile.paddle_status);
     if (typeof subscriptionId === 'string' && subscriptionId.startsWith('sub_')) {

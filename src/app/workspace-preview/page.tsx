@@ -1,0 +1,46 @@
+import { notFound } from 'next/navigation';
+import Header from '@/src/components/dashboard/Header';
+import BrandWorkspacePanel from '@/src/components/dashboard/BrandWorkspacePanel';
+import { BrandWorkspaceProvider } from '@/src/components/dashboard/BrandWorkspaceProvider';
+import type { Brand, BrandWorkspace } from '@/src/lib/brand-workspace';
+import { previewIsReadOnly } from '@/src/lib/preview-safety';
+
+const exampleBrands: Brand[] = [
+  {
+    id: '11111111-1111-4111-8111-111111111111', primary: true, tier: 'essential', status: 'active',
+    selectable: true, canResumeCheckout: false, canManage: false,
+    details: {
+      name: 'Juniper House', categories: ['Kitchenware', 'Cleaning supplies'], market: 'Türkiye',
+      website: 'https://juniperhouse.example', salesModel: 'online', sellsOnWebsite: true,
+      marketplaces: ['Trendyol'], locations: [], assets: [],
+    },
+  },
+  {
+    id: '22222222-2222-4222-8222-222222222222', primary: false, tier: 'pro', status: 'active',
+    selectable: true, canResumeCheckout: false, canManage: false,
+    details: {
+      name: 'Northline Home', categories: ['Home textiles', 'Furniture'], market: 'United Kingdom',
+      website: 'https://northline.example', salesModel: 'both', sellsOnWebsite: true,
+      marketplaces: ['Amazon UK'], locations: ['London showroom'],
+      assets: [{ label: 'Google Business Profile', url: 'https://northline.example/showroom' }],
+    },
+  },
+];
+
+export default async function WorkspacePreview({ searchParams }: { searchParams: Promise<{ setup?: string }> }) {
+  if (!previewIsReadOnly()) notFound();
+  const { setup } = await searchParams;
+  const brands = setup === 'first' ? [] : exampleBrands;
+  const initial: BrandWorkspace = { brands, selectedId: brands[0]?.id ?? null, canStart: true, firstTier: 'essential' };
+  return (
+    <BrandWorkspaceProvider demo initial={initial}>
+      <div className="min-h-screen bg-[#0a0a0a] text-zinc-100">
+        <Header />
+        <main>
+          <p className="mx-auto max-w-5xl px-4 pt-5 text-sm text-zinc-400 sm:px-8">Preview with example brand data and simulated payments.</p>
+          <BrandWorkspacePanel />
+        </main>
+      </div>
+    </BrandWorkspaceProvider>
+  );
+}

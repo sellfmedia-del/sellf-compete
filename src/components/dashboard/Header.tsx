@@ -4,7 +4,8 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation'; 
 // YENİ İKON: Lock eklendi
-import { User, Settings, History, LogOut, ChevronDown, LayoutGrid, Radar, Zap, Lock } from 'lucide-react';
+import { User, Settings, History, LogOut, ChevronDown, LayoutGrid, Radar, Zap, Lock, Plus, Check } from 'lucide-react';
+import { useBrandWorkspace } from './BrandWorkspaceProvider';
 import { isUnpaidTrial } from '@/src/lib/payment-policy';
 import { createClient } from '@/src/utils/supabase/client'; 
 
@@ -12,6 +13,10 @@ export default function Header() {
   // İki farklı dropdown olacağı için state'leri ayırdık
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isNavOpen, setIsNavOpen] = useState(false);
+  const [brandError, setBrandError] = useState('');
+  const [switching, setSwitching] = useState(false);
+  const workspace = useBrandWorkspace();
+  const demo = workspace?.demo ?? false;
 
   // YENİ: Trial durumu
   const [isTrial, setIsTrial] = useState(false);
@@ -21,6 +26,7 @@ export default function Header() {
 
   // YENİ: Trial durumunu çek (sadece My Products linkine kilit ikonu göstermek için)
   useEffect(() => {
+    if (demo) return;
     const fetchTrialStatus = async () => {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
@@ -34,7 +40,26 @@ export default function Header() {
       if (data) setIsTrial(isUnpaidTrial(data));
     };
     fetchTrialStatus();
-  }, [supabase]);
+  }, [supabase, demo]);
+
+  async function changeBrand(id: string) {
+    setSwitching(true);
+    setBrandError('');
+    try {
+      await workspace?.select(id);
+      setIsProfileOpen(false);
+      if (!demo) router.push('/dashboard');
+    } catch (error) {
+      setBrandError(error instanceof Error ? error.message : 'Could not switch brands.');
+    } finally { setSwitching(false); }
+  }
+
+  function addBrand() {
+    const draft = workspace?.state?.brands.find(brand => brand.canResumeCheckout);
+    workspace?.setEditor(draft ?? 'new');
+    setIsProfileOpen(false);
+    if (!demo) router.push('/dashboard');
+  }
 
   const handleLogOut = async () => {
     await supabase.auth.signOut(); 
@@ -43,25 +68,26 @@ export default function Header() {
   };
 
   return (
-    <header className="h-20 border-b border-zinc-900 bg-[#0a0a0a]/50 backdrop-blur-md sticky top-0 z-50 px-8 flex items-center justify-between">
+    <header className="h-20 border-b border-zinc-900 bg-[#0a0a0a]/80 backdrop-blur-md sticky top-0 z-50 px-3 sm:px-8 flex items-center justify-between">
       
       {/* SOL: Logo & Yeni Navigasyon Dropdown */}
-      <div className="flex items-center gap-10">
-        <Link href="/dashboard" className="text-xl font-black tracking-tighter uppercase italic text-white hover:text-orange-500 transition-colors">
+      <div className="flex items-center gap-3 sm:gap-10">
+        <Link href={demo ? '/workspace-preview' : '/dashboard'} className="text-lg sm:text-xl font-black tracking-tighter uppercase italic text-white hover:text-orange-500 transition-colors">
           SELLF<span className="text-orange-500">COMPETE</span>
         </Link>
 
         {/* YENİ: Workspace Dropdown */}
-        <div className="relative">
+        {!demo && <div className="relative">
           <button 
             onClick={() => {
               setIsNavOpen(!isNavOpen);
               setIsProfileOpen(false); // Diğerini kapat
             }}
-            className="flex items-center gap-3 px-5 py-2.5 bg-zinc-900/50 hover:bg-zinc-800 border border-zinc-800 hover:border-zinc-700 rounded-full transition-all group"
+            aria-label="Dashboard tools"
+            className="flex items-center gap-2 px-3 sm:px-5 py-2.5 bg-zinc-900/50 hover:bg-zinc-800 border border-zinc-800 hover:border-zinc-700 rounded-full transition-all group"
           >
             <LayoutGrid size={16} className="text-zinc-400 group-hover:text-orange-500 transition-colors" />
-            <span className="text-xs font-black uppercase tracking-widest text-zinc-300 group-hover:text-white">Workspace</span>
+            <span className="hidden sm:inline text-xs font-black uppercase tracking-widest text-zinc-300 group-hover:text-white">Workspace</span>
             <ChevronDown size={14} className={`text-zinc-500 transition-transform duration-300 ${isNavOpen ? 'rotate-180' : ''}`} />
           </button>
 
@@ -118,12 +144,15 @@ export default function Header() {
               </ul>
             </div>
           )}
-        </div>
+        </div>}
       </div>
       
       {/* SAĞ: Profil İkonu & Dropdown (Eski Hali Korundu) */}
       <div className="relative">
         <button 
+          type="button"
+          aria-label="Profile and brands"
+          aria-expanded={isProfileOpen}
           onClick={() => {
             setIsProfileOpen(!isProfileOpen);
             setIsNavOpen(false); // Diğerini kapat
@@ -137,7 +166,28 @@ export default function Header() {
         </button>
 
         {isProfileOpen && (
-          <div className="absolute right-0 top-full mt-3 w-56 bg-zinc-900 border border-zinc-800 rounded-3xl p-3 shadow-2xl z-50 animate-in fade-in slide-in-from-top-2 duration-200">
+          <div className="absolute right-0 top-full mt-3 w-64 max-w-[calc(100vw-2rem)] bg-zinc-900 border border-zinc-800 rounded-3xl p-3 shadow-2xl z-50 animate-in fade-in slide-in-from-top-2 duration-200">
+            {workspace?.state && (
+              <div className="mb-2 border-b border-zinc-800 pb-2">
+                <p className="px-3 pb-1 text-xs font-semibold text-zinc-400">Your brands</p>
+                <ul className="max-h-60 space-y-1 overflow-y-auto">
+                  {workspace.state.brands.filter(brand => brand.selectable).map(brand => (
+                    <li key={brand.id}>
+                      <button type="button" aria-pressed={brand.id === workspace.state?.selectedId} disabled={switching}
+                        onClick={() => void changeBrand(brand.id)} className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm text-zinc-100 hover:bg-zinc-800 aria-pressed:bg-zinc-800">
+                        <span className="min-w-0 truncate">{brand.details.name}</span>
+                        {brand.id === workspace.state?.selectedId && <Check size={15} className="shrink-0 text-orange-400" />}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                {(workspace.state.brands.length > 0 || workspace.state.canStart) && <button type="button" onClick={addBrand} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-semibold text-orange-400 hover:bg-zinc-800">
+                  <Plus size={16} /> {workspace.state.brands.some(brand => brand.canResumeCheckout) ? 'Continue brand setup' : 'Add brand'}
+                </button>}
+                {brandError && <p role="alert" className="px-3 text-sm text-red-300">{brandError}</p>}
+              </div>
+            )}
+            {!demo && (
             <ul className="space-y-1">
               <li>
                 <Link href="/dashboard/account" onClick={() => setIsProfileOpen(false)} className="flex items-center gap-3 px-4 py-3 rounded-2xl text-sm text-zinc-300 hover:bg-white/5 hover:text-white transition-colors">
@@ -158,6 +208,7 @@ export default function Header() {
                 </button>
               </li>
             </ul>
+            )}
           </div>
         )}
       </div>

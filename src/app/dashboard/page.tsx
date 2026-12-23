@@ -5,6 +5,7 @@ import { useState, useEffect } from 'react';
 import AuditTypeSelector from '@/src/components/dashboard/AuditTypeSelector';
 import AuditInputForm from '@/src/components/dashboard/AuditInputForm';
 import AuditReport from '@/src/components/dashboard/AuditReport';
+import BrandWorkspacePanel from '@/src/components/dashboard/BrandWorkspacePanel';
 import type { AuditReportData } from '@/src/types/audit';
 import { isUnpaidTrial } from '@/src/lib/payment-policy';
 import { Globe, Lock, Clock } from 'lucide-react';
@@ -20,6 +21,10 @@ interface Profile {
 }
 
 export default function DashboardPage() {
+  return <BrandWorkspacePanel><AuditDashboard /></BrandWorkspacePanel>;
+}
+
+function AuditDashboard() {
   const [step, setStep] = useState(1); 
   const [auditType, setAuditType] = useState<'product' | 'idea' | null>(null);
   
@@ -107,7 +112,7 @@ export default function DashboardPage() {
 
   return (
     <div className="min-h-screen bg-[#0a0a0a] text-zinc-100 font-sans selection:bg-orange-500 selection:text-white">
-      <div className="fixed top-28 right-8 z-50">
+      <div className="mx-auto flex max-w-5xl justify-end px-4 pt-4 sm:px-8">
         <div className="bg-zinc-900/80 backdrop-blur-md border border-zinc-800 p-1 rounded-full flex items-center gap-1 shadow-2xl">
           <button 
             onClick={() => setLanguage('Turkish')}

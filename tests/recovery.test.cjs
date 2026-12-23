@@ -218,7 +218,13 @@ test('Paddle webhook records Pro payments and honors existing Essential checkout
       Environment: {},
       LogLevel: {},
     },
-    '@/src/lib/server-access': { adminClient: () => ({ rpc: async (name, params) => { payments.push({ name, params }); return { error: null }; } }) },
+    '@/src/lib/server-access': { adminClient: () => ({
+      from: () => {
+        const query = { select: () => query, eq: () => query, or: () => query, maybeSingle: async () => ({ data: null }) };
+        return query;
+      },
+      rpc: async (name, params) => { payments.push({ name, params }); return { error: null }; },
+    }) },
     '@/src/lib/preview-safety': { previewIsReadOnly: () => false },
     '@/src/lib/checkout-authorization': proof,
     '@/src/lib/payment-policy': payment,
@@ -253,4 +259,138 @@ test('checkout proof is bound to the verified account, catalog plan and event ti
   assert.equal(verifiesCheckout(checkout, 'credit', event, secret), false);
   assert.equal(verifiesCheckout({ ...checkout, userId: 'different-fixture' }, 'subscription', event, secret), false);
   assert.equal(verifiesCheckout(checkout, 'subscription', '2026-12-18T15:00:00Z', secret), false);
+});
+
+test('brand details respect sales channels and keep optional assets limited to Pro', () => {
+  const { parseBrandCatalogCsv } = require('../src/lib/brand-catalog.ts');
+  const { parseBrandDetails } = load('../src/lib/brand-workspace.ts', { './brand-catalog': require('../src/lib/brand-catalog.ts') });
+  const base = {
+    name: 'Sample brand', categories: ['Kitchenware', 'Cleaning'], market: 'Türkiye',
+    website: 'https://example.test', salesModel: 'both', sellsOnWebsite: true,
+    marketplaces: [], locations: ['Istanbul, showroom'], assets: [{ label: 'Şikayetvar', url: 'https://example.test/brand' }],
+  };
+  assert.deepEqual(parseBrandDetails(base, 'essential').assets, []);
+  const pro = parseBrandDetails(base, 'pro');
+  assert.deepEqual(pro.assets, base.assets);
+  assert.deepEqual(pro.locations, ['Istanbul, showroom']);
+  assert.throws(() => parseBrandDetails({ ...base, locations: [] }, 'pro'), /store location/);
+  assert.throws(() => parseBrandDetails({ ...base, sellsOnWebsite: false }, 'pro'), /marketplace/);
+  assert.throws(() => parseBrandDetails({ ...base, assets: [{ label: 'Unsafe', url: 'javascript:alert(1)' }] }, 'pro'), /valid link/);
+  const online = parseBrandDetails({ ...base, salesModel: 'online' }, 'pro');
+  assert.deepEqual(online.locations, []);
+  const catalog = parseBrandCatalogCsv('name,sku,url\r\n"Cups, Large",CUP1,https://example.test/cup');
+  assert.deepEqual(catalog, [{ name: 'Cups, Large', sku: 'CUP1', url: 'https://example.test/cup' }]);
+  assert.deepEqual(parseBrandDetails({ ...base, products: catalog }, 'essential').products, []);
+  assert.deepEqual(parseBrandDetails({ ...base, products: catalog }, 'pro').products, catalog);
+});
+
+test('Paddle routes secondary payments to their brand and never updates the first plan', async t => {
+  const payment = require('../src/lib/payment-policy.ts');
+  const proof = require('../src/lib/checkout-authorization.ts');
+  const secret = process.env.PADDLE_WEBHOOK_SECRET;
+  process.env.PADDLE_WEBHOOK_SECRET = 'workspace-fixture';
+  t.after(() => { if (secret === undefined) delete process.env.PADDLE_WEBHOOK_SECRET; else process.env.PADDLE_WEBHOOK_SECRET = secret; });
+  const calls = [];
+  const brand = { id: '22222222-2222-4222-8222-222222222222' };
+  const { POST } = load('../src/app/api/webhooks/paddle/route.ts', {
+    '@paddle/paddle-node-sdk': { Paddle: class { webhooks = { unmarshal: async body => JSON.parse(body) }; }, Environment: {}, LogLevel: {} },
+    '@/src/lib/server-access': { adminClient: () => ({
+      from: table => {
+        assert.equal(table, 'compete_brands');
+        const query = { select: () => query, eq: () => query, or: () => query, maybeSingle: async () => ({ data: brand }) };
+        return query;
+      },
+      rpc: async (name, params) => { calls.push({ name, params }); return { error: null }; },
+    }) },
+    '@/src/lib/preview-safety': { previewIsReadOnly: () => false },
+    '@/src/lib/checkout-authorization': proof,
+    '@/src/lib/payment-policy': payment,
+    '@/src/lib/paddle-subscription': { recordPaddleTrial: async () => assert.fail('Must not start a trial on the primary subscription.') },
+  });
+  const event = { eventType: 'transaction.completed', occurredAt: '2026-12-23T00:00:00Z', data: {
+    origin: 'web', id: 'txn_secondary', subscriptionId: 'sub_secondary', customerId: 'ctm_fixture', customData: { app: 'sellfcompete', brandWorkspace: true },
+    items: [{ price: { id: payment.SUBSCRIPTION_PRICE_ID, trialPeriod: { interval: 'week' } }, quantity: 1 }], details: { totals: { grandTotal: '0' } },
+  } };
+  const send = () => POST(new Request('https://example.test/api/webhooks/paddle', { method: 'POST', body: JSON.stringify(event), headers: { 'paddle-signature': 'fixture' } }));
+  assert.equal((await send()).status, 200);
+  assert.deepEqual(calls.map(call => [call.name, call.params.p_brand_id, call.params.p_trial]), [['apply_compete_brand_payment', brand.id, true]]);
+  event.data = { ...event.data, origin: 'subscription_recurring', id: 'txn_renewal', customData: null, details: { totals: { grandTotal: '2200' } } };
+  assert.equal((await send()).status, 200);
+  assert.deepEqual(calls.map(call => [call.name, call.params.p_brand_id, call.params.p_trial]), [
+    ['apply_compete_brand_payment', brand.id, true], ['apply_compete_brand_payment', brand.id, false],
+  ]);
+});
+
+test('the selected brand cookie is changed only for an owned, eligible workspace', async () => {
+  const pending = '22222222-2222-4222-8222-222222222222';
+  const paid = '33333333-3333-4333-8333-333333333333';
+  const other = '44444444-4444-4444-8444-444444444444';
+  const { POST } = load('../src/app/api/brands/route.ts', {
+    '@/src/lib/server-access': { AccessError, adminClient: () => ({}), authenticatedClient: async () => ({
+      user: { ...user, email: 'owner@example.test' },
+    }) },
+    '@/src/lib/brand-workspace': { readBrandId: value => typeof value === 'string' ? value : null },
+    '@/src/lib/brand-workspace-server': {
+      BRAND_COOKIE: 'sellfcompete_brand',
+      ownedBrand: async (_admin, owner, id) => {
+        assert.equal(owner, user.id);
+        if (id === other) throw new AccessError('Brand not found.', 404, 'BRAND_NOT_FOUND');
+        return { is_primary: false, first_payment_at: id === paid ? '2026-12-23T12:00Z' : null };
+      },
+    },
+  });
+  const select = id => POST(new Request('https://example.test/api/brands', { method: 'POST', body: JSON.stringify({ action: 'select', id }) }));
+  const awaiting = await select(pending);
+  assert.equal(awaiting.status, 409);
+  assert.equal(awaiting.headers.get('set-cookie'), null);
+  const denied = await select(other);
+  assert.equal(denied.status, 404);
+  assert.equal(denied.headers.get('set-cookie'), null);
+  const accepted = await select(paid);
+  assert.equal(accepted.status, 200);
+  assert.match(accepted.headers.get('set-cookie'), /sellfcompete_brand=33333333-3333-4333-8333-333333333333/);
+  assert.match(accepted.headers.get('set-cookie'), /HttpOnly/i);
+});
+
+test('an additional brand reuses its own Paddle transaction instead of creating another checkout', async () => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  const payment = require('../src/lib/payment-policy.ts');
+  const brand = { id, user_id: user.id, is_primary: false, tier: 'essential', billing_status: 'pending', checkout_transaction_id: null, checkout_claim_id: null };
+  const transactions = [];
+  const paddle = {
+    prices: { get: async () => ({ id: payment.SUBSCRIPTION_PRICE_ID, status: 'active', unitPrice: { currencyCode: 'USD', amount: '2200' }, billingCycle: { interval: 'month', frequency: 1 } }) },
+    transactions: {
+      create: async input => { transactions.push(input); return { id: 'txn_workspace' }; },
+      get: async transactionId => ({ id: transactionId, status: 'ready' }),
+    },
+  };
+  const admin = { from: table => {
+    assert.equal(table, 'compete_brands');
+    const predicates = [];
+    let changes;
+    const query = {
+      select: () => query,
+      update: values => { changes = values; return query; },
+      eq: (key, value) => { predicates.push(() => brand[key] === value); return query; },
+      is: (key, value) => { predicates.push(() => brand[key] === value); return query; },
+      or: () => query,
+      maybeSingle: async () => {
+        if (!predicates.every(check => check())) return { data: null };
+        if (changes) Object.assign(brand, changes);
+        return { data: { ...brand } };
+      },
+    };
+    return query;
+  } };
+  const { startBrandCheckout } = load('../src/lib/brand-workspace-server.ts', {
+    './server-access': { AccessError }, './payment-policy': payment, './brand-workspace': {},
+    './paddle-subscription': { paddleClient: () => paddle },
+  });
+  assert.deepEqual(await startBrandCheckout(admin, user.id, id), { transactionId: 'txn_workspace' });
+  assert.deepEqual(await startBrandCheckout(admin, user.id, id), { transactionId: 'txn_workspace' });
+  assert.deepEqual(transactions, [{
+    items: [{ priceId: payment.SUBSCRIPTION_PRICE_ID, quantity: 1 }], collectionMode: 'automatic',
+    customData: { app: 'sellfcompete', brandWorkspace: true },
+  }]);
+  await assert.rejects(startBrandCheckout(admin, 'other-account', id), error => error.status === 404);
 });
