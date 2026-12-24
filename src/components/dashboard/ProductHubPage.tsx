@@ -41,9 +41,9 @@ function weeklyStatus(entries: WeeklyReportEntry[], tracked: boolean) {
   return tracked ? 'Weekly tracking on' : 'Weekly tracking off';
 }
 
-function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack, tracking, setTracking, base, demo, records, arena }: {
+function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack, tracking, setTracking, base, demo, records, arena, arenaCanLink }: {
   brand: Brand; item: CatalogItem; initialReports: WeeklyReportEntry[]; isTracked: boolean; canTrack: boolean; tracking: boolean;
-  setTracking: () => void; base: string; demo: boolean; records: UserProduct[]; arena: ReturnType<typeof useMyProducts>;
+  setTracking: () => void; base: string; demo: boolean; records: UserProduct[]; arena: ReturnType<typeof useMyProducts>; arenaCanLink: boolean;
 }) {
   const [history, setHistory] = useState<History | null>(null);
   const [historyError, setHistoryError] = useState('');
@@ -51,7 +51,7 @@ function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack
   const [tab, setTab] = useState<'weekly' | 'arena'>(brand.status === 'active' ? 'weekly' : 'arena');
   const canRead = brand.status === 'active' && brand.tier === 'pro' && item.urls.length > 0 && !item.sharedListing;
   const endpoint = '/api/weekly-competition?' + new URLSearchParams({ brandId: brand.id, product: item.key });
-  const showScanForm = records.length === 0 && arena.canScan && !!item.product.url && !item.sharedListing;
+  const showScanForm = records.length === 0 && arena.canScan && arenaCanLink;
 
   useEffect(() => {
     if (demo || !canRead) return;
@@ -114,12 +114,14 @@ function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack
       : !item.urls.length ? 'Add an HTTPS product link in the brand catalog to enable weekly tracking.' : 'Weekly reports require an active Pro brand.'}</p>)}
     {tab === 'arena' && (records.length > 0 ? <ProductArena records={records} demo={demo} canScan={arena.canScan} replaceProduct={arena.replaceProduct} deleteProduct={arena.deleteProduct} />
       : showScanForm ? <ArenaForm target={item.product.url} categories={brand.details.categories} demo={demo} onScan={arena.replaceProduct} />
-      : <p className={panel + ' text-sm text-zinc-400'}>{arena.isLoading ? 'Loading Arena records…' : 'No Arena scans are available for this product.'}</p>)}
+      : <p className={panel + ' text-sm text-zinc-400'}>{arena.isLoading ? 'Loading Arena records…' : item.product.url && !arenaCanLink
+        ? 'A unique catalog listing in this brand’s market is needed to link an Arena scan.'
+        : 'No Arena scans are available for this product.'}</p>)}
   </>;
 }
 
-function BrandProducts({ brand, productKey, base, demo, arena, groups }: {
-  brand: Brand; productKey: string | null; base: string; demo: boolean; arena: ReturnType<typeof useMyProducts>;
+function BrandProducts({ brand, brands, productKey, base, demo, arena, groups }: {
+  brand: Brand; brands: Brand[]; productKey: string | null; base: string; demo: boolean; arena: ReturnType<typeof useMyProducts>;
   groups: ReturnType<typeof arenaCatalogMatches<UserProduct>>['linked'];
 }) {
   const [weekly, setWeekly] = useState<WeeklyState | null>(() => demo ? previewWeekly(brand) : null);
@@ -131,6 +133,9 @@ function BrandProducts({ brand, productKey, base, demo, arena, groups }: {
   const catalog = catalogItems(brand.tier === 'pro' ? brand.details.products ?? [] : []);
   const tracked = weekly?.tracked ?? [];
   const selected = catalog.find(item => item.key === productKey);
+  const selectedArenaMatch = selected?.product.url && arenaCatalogMatches(brands, [{
+    id: 'catalog', product_link: selected.product.url, platform: '', updated_at: '',
+  }]).linked[0];
   const records = (item: CatalogItem) => groups.find(group => group.brand.id === brand.id && group.item.key === item.key)?.records ?? [];
   const reports = (item: CatalogItem) => item.sharedListing ? [] : (weekly?.reports ?? []).filter(entry => item.urls.includes(entry.product_url));
 
@@ -195,7 +200,8 @@ function BrandProducts({ brand, productKey, base, demo, arena, groups }: {
     {weekly?.budgetFull && <p role="status" className="text-sm text-amber-200">This week’s update budget is reserved. Pending products can update in the next weekly window.</p>}
     {selected ? <CatalogProductDetail key={selected.key} brand={brand} item={selected} base={base} initialReports={reports(selected)}
       isTracked={trackedUrls(selected).length > 0} canTrack={canTrack(selected)} tracking={busy}
-      setTracking={() => toggle(selected)} demo={demo} records={records(selected)} arena={arena} />
+      setTracking={() => toggle(selected)} demo={demo} records={records(selected)} arena={arena}
+      arenaCanLink={!!selectedArenaMatch && selectedArenaMatch.brand.id === brand.id && selectedArenaMatch.item.key === selected.key} />
       : productKey ? <p className="text-sm text-zinc-300">This product is unavailable for the selected brand. <Link href={base} className="text-orange-300 underline">Back to My Products</Link></p>
       : <>
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -283,7 +289,7 @@ export default function ProductHubPage({ legacyId }: { legacyId?: string }) {
           <ProductArena records={legacy} demo={demo} canScan={arena.canScan} replaceProduct={arena.replaceProduct} deleteProduct={arena.deleteProduct} />
         </> : <p role="status" className="text-sm text-zinc-400">{arena.isLoading || redirect || legacyCanonical ? 'Opening product…' : 'Arena product unavailable.'} <Link href={base} className="text-orange-300 underline">My Products</Link></p>
       ) : <>
-        {brand ? <BrandProducts key={brand.id} brand={brand} productKey={productKey} demo={demo} base={base} arena={arena} groups={linked} />
+        {brand ? <BrandProducts key={brand.id} brand={brand} brands={brands} productKey={productKey} demo={demo} base={base} arena={arena} groups={linked} />
           : productKey ? <p className="text-sm text-zinc-300">This product is unavailable. <Link href={base} className="text-orange-300 underline">Back to My Products</Link></p>
           : <><h1 className="text-3xl font-bold">My Products</h1><p className="text-sm text-zinc-400">Select a brand to open its product catalog.</p></>}
         {!productKey && arena.canScan && !arena.isLoading && <ArenaForm demo={demo} onScan={record => {
