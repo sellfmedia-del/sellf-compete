@@ -80,8 +80,8 @@ export async function ownedBrand(admin: SupabaseClient, userId: string, id: stri
   return data;
 }
 
-function validate(details: unknown, tier: Brand['tier']) {
-  try { return parseBrandDetails(details, tier); }
+function validate(details: unknown, tier: Brand['tier'], previous?: BrandDetails) {
+  try { return parseBrandDetails(details, tier, previous); }
   catch (error) { throw new AccessError((error as Error).message, 422, 'INVALID_BRAND'); }
 }
 
@@ -93,7 +93,7 @@ export async function saveBrand(admin: SupabaseClient, userId: string, input: { 
       const profile = await readProfile(admin, userId);
       if (profile.paddle_subscription_id !== previous.paddle_subscription_id) tier = await lookupTier(profile);
     }
-    const details = validate(input.details, tier);
+    const details = validate(input.details, tier, previous.details);
     if (tier !== 'pro') {
       details.assets = previous.details.assets;
       details.products = previous.details.products;

@@ -1,8 +1,21 @@
-export type BrandProduct = { name: string; sku: string; url: string };
+export type BrandProduct = { name: string; sku: string; url: string; imageUrl?: string };
 export const MAX_BRAND_PRODUCTS = 250;
+const fields = {
+  name: ['name', 'title', 'productname', 'urunadi', 'urunismi', 'baslik'],
+  sku: ['sku', 'id', 'productid', 'variantsku', 'urunkodu', 'stokkodu'],
+  url: ['url', 'link', 'producturl', 'productlink', 'urunurl', 'urunlinki', 'urunadresi'],
+  imageUrl: ['imageurl', 'imagelink', 'imagesrc', 'image', 'image1', 'mainimage', 'productimage', 'resim', 'resim1', 'resimurl', 'resimlinki', 'gorsel', 'gorselurl', 'gorsellinki'],
+};
 
 function bounded(value: unknown, limit: number) {
   return typeof value === 'string' && value.trim().length <= limit ? value.trim() : '';
+}
+
+function validUrl(value: string) {
+  try {
+    const link = new URL(value);
+    return ['http:', 'https:'].includes(link.protocol) && link.hostname.includes('.') && !link.username && !link.password;
+  } catch { return false; }
 }
 
 export function validateBrandCatalog(input: unknown): BrandProduct[] {
@@ -11,15 +24,16 @@ export function validateBrandCatalog(input: unknown): BrandProduct[] {
     const name = bounded(item?.name, 200);
     const sku = bounded(item?.sku, 100);
     const url = bounded(item?.url, 500);
+    const imageUrl = bounded(item?.imageUrl, 2048);
     if (!name || (item?.sku && !sku) || (item?.url && !url)) throw new Error(`Check the name, SKU and link for product ${index + 1}.`);
-    if (url) {
-      try {
-        const link = new URL(url);
-        if (!['http:', 'https:'].includes(link.protocol) || !link.hostname.includes('.') || link.username || link.password) throw new Error();
-      } catch { throw new Error(`Enter a valid product link for product ${index + 1}.`); }
-    }
-    return { name, sku, url };
+    if (url && !validUrl(url)) throw new Error(`Enter a valid product link for product ${index + 1}.`);
+    if (item?.imageUrl && (!imageUrl || !validUrl(imageUrl))) throw new Error(`Enter a valid image link for product ${index + 1}.`);
+    return { name, sku, url, ...(imageUrl ? { imageUrl } : {}) };
   });
+}
+
+function fieldName(label: string) {
+  return label.replace(/^g:/i, '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ı/g, 'i').replace(/[^a-z0-9]/g, '');
 }
 
 function readCsv(source: string) {
@@ -50,12 +64,14 @@ function readCsv(source: string) {
 
 export function parseBrandCatalogCsv(source: string) {
   const [header = [], ...rows] = readCsv(source);
-  const columns = header.map(name => name.toLowerCase());
-  const name = columns.findIndex(column => ['name', 'product_name', 'title'].includes(column));
-  const sku = columns.findIndex(column => ['sku', 'id'].includes(column));
-  const url = columns.findIndex(column => ['url', 'link', 'product_url'].includes(column));
+  const columns = header.map(fieldName);
+  const indexOf = (names: string[]) => names.map(name => columns.indexOf(name)).find(index => index >= 0) ?? -1;
+  const name = indexOf(fields.name);
+  const sku = indexOf(fields.sku);
+  const url = indexOf(fields.url);
+  const image = indexOf(fields.imageUrl);
   if (name < 0 || !rows.length) throw new Error('Use a CSV with a name or title column and at least one product.');
-  return validateBrandCatalog(rows.map(row => ({ name: row[name], sku: row[sku] ?? '', url: row[url] ?? '' })));
+  return validateBrandCatalog(rows.map(row => ({ name: row[name], sku: row[sku] ?? '', url: row[url] ?? '', imageUrl: row[image] ?? '' })));
 }
 
 export function parseBrandCatalogXml(source: string) {
@@ -65,8 +81,8 @@ export function parseBrandCatalogXml(source: string) {
   const entries = Array.from(document.getElementsByTagName('*')).filter(element => ['item', 'product'].includes(element.localName.toLowerCase()));
   if (!entries.length) throw new Error('The XML feed needs at least one item or product element.');
   const field = (item: Element, names: string[]) => Array.from(item.children)
-    .find(element => names.includes(element.localName.toLowerCase()))?.textContent?.trim() ?? '';
+    .find(element => names.includes(fieldName(element.localName)))?.textContent?.trim() ?? '';
   return validateBrandCatalog(entries.map(item => ({
-    name: field(item, ['name', 'title']), sku: field(item, ['sku', 'id']), url: field(item, ['url', 'link']),
+    name: field(item, fields.name), sku: field(item, fields.sku), url: field(item, fields.url), imageUrl: field(item, fields.imageUrl),
   })));
 }

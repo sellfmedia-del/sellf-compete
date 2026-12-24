@@ -1,5 +1,6 @@
 import type { SubscriptionTier } from './payment-policy';
 import { validateBrandCatalog, type BrandProduct } from './brand-catalog';
+import { findBrandMarket, findMarketplaceName, isBrandLocation } from './brand-market-options';
 
 export type SalesModel = 'online' | 'physical' | 'both';
 export type BrandDetails = {
@@ -53,19 +54,31 @@ function website(value: unknown) {
   } catch { return ''; }
 }
 
-export function parseBrandDetails(input: unknown, tier: SubscriptionTier | null): BrandDetails {
+export function parseBrandDetails(input: unknown, tier: SubscriptionTier | null, previous?: BrandDetails): BrandDetails {
   const value = (input ?? {}) as Partial<BrandDetails>;
   const name = text(value.name, 120);
   const categories = list(value.categories, 80);
-  const market = text(value.market, 120);
+  const enteredMarket = text(value.market, 120);
+  const knownMarket = findBrandMarket(enteredMarket);
+  const market = knownMarket?.label ?? enteredMarket;
   const site = website(value.website);
   const sales = value.salesModel;
   if (!name || !categories.length || !market || !site || (sales !== 'online' && sales !== 'physical' && sales !== 'both')) {
     throw new Error('Enter a brand name, at least one product category, a primary market, a website and a sales model.');
   }
+  const previousMarket = findBrandMarket(previous?.market ?? '')?.label ?? previous?.market;
+  const savedChannels = market === previousMarket ? previous : undefined;
+  if (!knownMarket && !savedChannels) throw new Error('Choose a primary market from the list.');
   const sellsOnWebsite = hasOnlineSales(sales) && value.sellsOnWebsite === true;
-  const marketplaces = hasOnlineSales(sales) ? list(value.marketplaces, 180) : [];
+  const enteredMarketplaces = hasOnlineSales(sales) ? list(value.marketplaces, 180) : [];
+  const marketplaces = [...new Set(enteredMarketplaces.map(entry => findMarketplaceName(market, entry) ?? entry))];
   const locations = hasPhysicalSales(sales) ? list(value.locations, 180) : [];
+  if (marketplaces.some(entry => !findMarketplaceName(market, entry) && !savedChannels?.marketplaces.includes(entry))) {
+    throw new Error('Choose online marketplaces for your primary market.');
+  }
+  if (locations.some(entry => !isBrandLocation(market, entry) && !savedChannels?.locations.includes(entry))) {
+    throw new Error('Choose store locations for your primary market.');
+  }
   if (hasOnlineSales(sales) && !sellsOnWebsite && !marketplaces.length) throw new Error('Add an online marketplace or select sales through your own website.');
   if (hasPhysicalSales(sales) && !locations.length) throw new Error('Add at least one store location or physical retail partner.');
   let assets: BrandDetails['assets'] = [];

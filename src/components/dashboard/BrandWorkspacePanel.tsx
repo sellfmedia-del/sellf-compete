@@ -13,7 +13,7 @@ const statusLabels: Record<Brand['status'], string> = {
   past_due: 'Past due', paused: 'Paused', canceled: 'Canceled',
 };
 
-function BrandCard({ brand, edit, manage }: { brand: Brand; edit: () => void; manage: () => void }) {
+function BrandCard({ brand, edit, manage, demo }: { brand: Brand; edit: () => void; manage: () => void; demo: boolean }) {
   const { details } = brand;
   const model = { online: 'Online', physical: 'Physical retail', both: 'Online and physical retail' }[details.salesModel];
   return (
@@ -41,7 +41,8 @@ function BrandCard({ brand, edit, manage }: { brand: Brand; edit: () => void; ma
           </dd></div>
         )}
       </dl>
-      {brand.tier === 'pro' && !!details.products?.length && <p className="mt-5 text-sm text-zinc-400">{details.products.length} products in the brand catalog</p>}
+      {brand.tier === 'pro' && !!details.products?.length && <Link href={demo ? '#brand-catalog' : '/dashboard/my-products?view=brand-catalog'}
+        className="mt-5 inline-block text-sm text-orange-300 underline">My Products · {details.products.length} in the brand catalog</Link>}
       {brand.canManage && !brand.primary && <button className="mt-5 text-sm font-semibold text-orange-400 underline" type="button" onClick={manage}>Manage subscription</button>}
     </section>
   );
@@ -109,7 +110,7 @@ export default function BrandWorkspacePanel({ children }: { children?: ReactNode
           primary={typeof editor === 'object' ? editor.primary : primary} firstTier={state.firstTier}
           onClose={primary ? undefined : () => workspace.setEditor(null)}
           onSave={(details, tier) => workspace.save(details, typeof editor === 'object' ? editor.primary : primary, tier, typeof editor === 'object' ? editor.id : undefined)} />
-      ) : selected ? <BrandCard brand={selected} edit={() => workspace.setEditor(selected)} manage={() => run(() => workspace.manage(selected.id))} /> : (
+      ) : selected ? <BrandCard brand={selected} demo={workspace.demo} edit={() => workspace.setEditor(selected)} manage={() => run(() => workspace.manage(selected.id))} /> : (
         <section className="rounded-3xl border border-zinc-800 bg-zinc-900/50 p-6">
           <h1 className="text-xl font-bold text-white">Set up your first brand</h1>
           <p className="mt-2 text-sm text-zinc-400">Choose a plan to open your brand workspace.</p>

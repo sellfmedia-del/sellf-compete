@@ -263,25 +263,73 @@ test('checkout proof is bound to the verified account, catalog plan and event ti
 
 test('brand details respect sales channels and keep optional assets limited to Pro', () => {
   const { parseBrandCatalogCsv } = require('../src/lib/brand-catalog.ts');
-  const { parseBrandDetails } = load('../src/lib/brand-workspace.ts', { './brand-catalog': require('../src/lib/brand-catalog.ts') });
+  const marketOptions = load('../src/lib/brand-market-options.ts', {
+    './brand-market-areas': require('../src/lib/brand-market-areas.ts'),
+  });
+  const { parseBrandDetails } = load('../src/lib/brand-workspace.ts', {
+    './brand-catalog': require('../src/lib/brand-catalog.ts'), './brand-market-options': marketOptions,
+  });
   const base = {
     name: 'Sample brand', categories: ['Kitchenware', 'Cleaning'], market: 'Türkiye',
     website: 'https://example.test', salesModel: 'both', sellsOnWebsite: true,
-    marketplaces: [], locations: ['Istanbul, showroom'], assets: [{ label: 'Şikayetvar', url: 'https://example.test/brand' }],
+    marketplaces: [], locations: [marketOptions.brandLocationLabel('İstanbul', 'Showroom')], assets: [{ label: 'Şikayetvar', url: 'https://example.test/brand' }],
   };
   assert.deepEqual(parseBrandDetails(base, 'essential').assets, []);
   const pro = parseBrandDetails(base, 'pro');
   assert.deepEqual(pro.assets, base.assets);
-  assert.deepEqual(pro.locations, ['Istanbul, showroom']);
+  assert.deepEqual(pro.locations, ['İstanbul · Showroom']);
   assert.throws(() => parseBrandDetails({ ...base, locations: [] }, 'pro'), /store location/);
   assert.throws(() => parseBrandDetails({ ...base, sellsOnWebsite: false }, 'pro'), /marketplace/);
   assert.throws(() => parseBrandDetails({ ...base, assets: [{ label: 'Unsafe', url: 'javascript:alert(1)' }] }, 'pro'), /valid link/);
   const online = parseBrandDetails({ ...base, salesModel: 'online' }, 'pro');
   assert.deepEqual(online.locations, []);
+  const usBrand = { ...base, market: 'ABD', marketplaces: ['Walmart', 'Amazon.com'], locations: ['California'] };
+  assert.deepEqual(parseBrandDetails(usBrand, 'pro').marketplaces, ['Walmart Marketplace', 'Amazon.com']);
+  assert.throws(() => parseBrandDetails({ ...usBrand, marketplaces: ['Trendyol'] }, 'pro'), /primary market/);
+  assert.throws(() => parseBrandDetails({ ...usBrand, locations: ['İstanbul'] }, 'pro'), /store locations/);
+  assert.throws(() => parseBrandDetails({ ...base, market: 'Unlisted market' }, 'pro'), /choose a primary market/i);
+  const legacy = { ...base, market: 'Turkey', marketplaces: ['Old shop'], locations: ['Showroom in Istanbul'] };
+  assert.deepEqual(parseBrandDetails(legacy, 'pro', legacy).locations, legacy.locations);
+  assert.deepEqual(parseBrandDetails(legacy, 'pro', legacy).marketplaces, legacy.marketplaces);
+  assert.throws(() => parseBrandDetails({ ...legacy, locations: ['New free-text entry'] }, 'pro', legacy), /store locations/);
   const catalog = parseBrandCatalogCsv('name,sku,url\r\n"Cups, Large",CUP1,https://example.test/cup');
   assert.deepEqual(catalog, [{ name: 'Cups, Large', sku: 'CUP1', url: 'https://example.test/cup' }]);
   assert.deepEqual(parseBrandDetails({ ...base, products: catalog }, 'essential').products, []);
   assert.deepEqual(parseBrandDetails({ ...base, products: catalog }, 'pro').products, catalog);
+  const pictured = parseBrandCatalogCsv('Ürün Adı;Ürün Kodu;Ürün Linki;Resim 1\nFincan;TEST-2;https://example.test/fincan;https://example.test/image.png');
+  assert.deepEqual(parseBrandDetails({ ...base, products: pictured }, 'pro').products, [
+    { name: 'Fincan', sku: 'TEST-2', url: 'https://example.test/fincan', imageUrl: 'https://example.test/image.png' },
+  ]);
+  assert.throws(() => parseBrandCatalogCsv('title,image_link\nCup,javascript:alert(1)'), /valid image link/);
+});
+
+test('brand catalog requires login while the Arena retains its paid account gate', async () => {
+  let account = null;
+  let paddleStatus = 'canceled';
+  const { proxy } = load('../src/proxy.ts', {
+    'next/server': { NextResponse: {
+      next: () => ({ status: 200, cookies: { getAll: () => [] } }),
+      redirect: url => ({ status: 307, destination: url.pathname }),
+    } },
+    '@supabase/ssr': { createServerClient: () => ({
+      auth: { getUser: async () => ({ data: { user: account } }) },
+      from: () => ({ select: () => ({ eq: () => ({ single: async () => ({ data: { paddle_status: paddleStatus } }) }) }) }),
+    }) },
+    './lib/preview-safety': { previewIsReadOnly: () => false },
+    './lib/payment-policy': { readSubscriptionTier: () => null },
+  });
+  const visit = pathname => {
+    const url = new URL(pathname, 'https://example.test');
+    return proxy({ url: url.href, nextUrl: url, cookies: {} });
+  };
+  const catalog = '/dashboard/my-products?view=brand-catalog';
+  assert.equal((await visit(catalog)).destination, '/login');
+  account = user;
+  assert.equal((await visit(catalog)).status, 200);
+  assert.equal((await visit('/dashboard/my-products')).destination, '/dashboard/account');
+  assert.equal((await visit('/dashboard/my-products/item?view=brand-catalog')).destination, '/dashboard/account');
+  paddleStatus = 'active';
+  assert.equal((await visit('/dashboard/my-products')).status, 200);
 });
 
 test('Paddle routes secondary payments to their brand and never updates the first plan', async t => {

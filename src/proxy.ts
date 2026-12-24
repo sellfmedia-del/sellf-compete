@@ -43,7 +43,8 @@ export async function proxy(request: NextRequest) {
     const { data: profile } = await supabase.from('profiles').select('paddle_subscription_id').eq('id', user.id).maybeSingle();
     if (!profile?.paddle_subscription_id) return redirect(`/subscribe?plan=${signupPlan}`);
   }
-  if (user && (path.startsWith('/dashboard/my-products') || path.startsWith('/dashboard/arena'))) {
+  const brandCatalog = path === '/dashboard/my-products' && request.nextUrl.searchParams.get('view') === 'brand-catalog';
+  if (user && !brandCatalog && (path.startsWith('/dashboard/my-products') || path.startsWith('/dashboard/arena'))) {
     const { data: profile } = await supabase.from('profiles').select('paddle_status').eq('id', user.id).single();
     if (profile?.paddle_status !== 'active') return redirect('/dashboard/account');
   }

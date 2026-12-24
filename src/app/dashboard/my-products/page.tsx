@@ -3,12 +3,27 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 // YENİ: Trash2 ikonu eklendi
 import { Plus, Link as LinkIcon, Building2, ShoppingCart, Target, ChevronRight, Activity, Loader2, Trash2 } from 'lucide-react';
 import { useMyProducts } from '@/src/hooks/useMyProducts';
+import BrandProductCatalog from '@/src/components/dashboard/BrandProductCatalog';
 
 export default function MyProductsPage() {
+  const view = useSearchParams().get('view');
+  if (view === 'brand-catalog') {
+    return (
+      <div className="mx-auto max-w-6xl space-y-6 px-5 py-8 sm:px-8">
+        <Link href="/dashboard" className="inline-block text-sm text-orange-300 underline">Back to brand workspace</Link>
+        <h1 className="text-3xl font-bold text-white">My Products</h1>
+        <BrandProductCatalog standalone />
+      </div>
+    );
+  }
+  return <ArenaProducts />;
+}
+
+function ArenaProducts() {
   const router = useRouter();
   // YENİ: deleteProduct hook'tan çekildi
   const { products, isLoading, refreshProducts, deleteProduct } = useMyProducts();
@@ -212,6 +227,8 @@ export default function MyProductsPage() {
           </div>
         </div>
       </div>
+
+      <BrandProductCatalog />
 
       {/* TRACKED PRODUCTS (BENTO GRID) */}
       <div className="pt-8 relative z-10">

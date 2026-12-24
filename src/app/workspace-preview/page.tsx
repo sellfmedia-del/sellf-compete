@@ -1,6 +1,7 @@
 import { notFound } from 'next/navigation';
 import Header from '@/src/components/dashboard/Header';
 import BrandWorkspacePanel from '@/src/components/dashboard/BrandWorkspacePanel';
+import BrandProductCatalog from '@/src/components/dashboard/BrandProductCatalog';
 import { BrandWorkspaceProvider } from '@/src/components/dashboard/BrandWorkspaceProvider';
 import type { Brand, BrandWorkspace } from '@/src/lib/brand-workspace';
 import { previewIsReadOnly } from '@/src/lib/preview-safety';
@@ -38,7 +39,9 @@ export default async function WorkspacePreview({ searchParams }: { searchParams:
         <Header />
         <main>
           <p className="mx-auto max-w-5xl px-4 pt-5 text-sm text-zinc-400 sm:px-8">Preview with example brand data and simulated payments.</p>
-          <BrandWorkspacePanel />
+          <BrandWorkspacePanel>
+            <div className="mx-auto max-w-5xl px-4 py-8 sm:px-8"><BrandProductCatalog /></div>
+          </BrandWorkspacePanel>
         </main>
       </div>
     </BrandWorkspaceProvider>
