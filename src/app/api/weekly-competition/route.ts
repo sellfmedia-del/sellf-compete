@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { readBrandId } from '@/src/lib/brand-workspace';
 import { AccessError, adminClient, authenticatedClient } from '@/src/lib/server-access';
+import { catalogItems } from '@/src/lib/product-hub';
+import { ownedBrand } from '@/src/lib/brand-workspace-server';
 import { readWeeklyState } from '@/src/lib/weekly-competition-server';
 import { weeklySections, type WeeklySetting } from '@/src/lib/weekly-competition';
 import { publicUrl } from '@/src/lib/input-validation';
@@ -17,9 +19,31 @@ function failure(cause: unknown) {
 export async function GET(request: Request) {
   try {
     const { user } = await authenticatedClient(request);
-    const brandId = readBrandId(new URL(request.url).searchParams.get('brandId'));
+    const params = new URL(request.url).searchParams;
+    const brandId = readBrandId(params.get('brandId'));
     if (!brandId) throw invalid();
-    return NextResponse.json(await readWeeklyState(adminClient(), user.id, brandId), { headers: { 'Cache-Control': 'private, no-store' } });
+    const admin = adminClient();
+    const headers = { 'Cache-Control': 'private, no-store' };
+    const key = params.get('product');
+    if (key === null) return NextResponse.json(await readWeeklyState(admin, user.id, brandId), { headers });
+
+    const offsetText = params.get('offset') ?? '0';
+    const offset = Number(offsetText);
+    if (key.length > 1200 || !/^\d+$/.test(offsetText) || !Number.isSafeInteger(offset) || offset > 1000000) throw invalid();
+    const brand = await ownedBrand(admin, user.id, brandId);
+    const eligibility = await admin.rpc('compete_weekly_pro', { p_brand_id: brandId });
+    if (eligibility.error) throw eligibility.error;
+    if (!eligibility.data) throw new AccessError('Weekly reports require an active Pro brand.', 403, 'PRO_BRAND_REQUIRED');
+
+    const item = catalogItems(brand.details.products ?? []).find(product => product.key === key);
+    if (!item) throw new AccessError('Product not found.', 404, 'PRODUCT_NOT_FOUND');
+    if (!item.urls.length || item.sharedListing) return NextResponse.json({ reports: [], next: null }, { headers });
+    const pageSize = 12;
+    const { data, error } = await admin.from('compete_weekly_reports').select('product_url,week_start,status,sections,report')
+      .eq('brand_id', brandId).in('product_url', item.urls)
+      .order('week_start', { ascending: false }).order('product_url').range(offset, offset + pageSize);
+    if (error) throw error;
+    return NextResponse.json({ reports: data.slice(0, pageSize), next: data.length > pageSize ? offset + pageSize : null }, { headers });
   } catch (cause) { return failure(cause); }
 }
 
@@ -39,6 +63,14 @@ export async function POST(request: Request) {
     } else {
       throw invalid();
     }
-    return NextResponse.json(await readWeeklyState(adminClient(), user.id, brandId, setting));
+    const admin = adminClient();
+    if (setting.action === 'track' && setting.enabled) {
+      const brand = await ownedBrand(admin, user.id, brandId);
+      const url = setting.productUrl;
+      if (!catalogItems(brand.details.products ?? []).some(item => item.urls.includes(url))) {
+        throw new AccessError('Give each variant a distinct catalog link before tracking it.', 422, 'INVALID_WEEKLY_PRODUCT');
+      }
+    }
+    return NextResponse.json(await readWeeklyState(admin, user.id, brandId, setting));
   } catch (cause) { return failure(cause); }
 }

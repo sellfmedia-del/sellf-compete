@@ -1,7 +1,7 @@
 import { notFound } from 'next/navigation';
 import Header from '@/src/components/dashboard/Header';
 import BrandWorkspacePanel from '@/src/components/dashboard/BrandWorkspacePanel';
-import BrandProductCatalog from '@/src/components/dashboard/BrandProductCatalog';
+import ProductHubPage from '@/src/components/dashboard/ProductHubPage';
 import AuditMarketPreview from '@/src/components/dashboard/AuditMarketPreview';
 import { BrandWorkspaceProvider } from '@/src/components/dashboard/BrandWorkspaceProvider';
 import type { Brand, BrandWorkspace } from '@/src/lib/brand-workspace';
@@ -32,7 +32,7 @@ const exampleBrands: Brand[] = [
 export default async function WorkspacePreview({ searchParams }: { searchParams: Promise<{ setup?: string; view?: string }> }) {
   if (!previewIsReadOnly()) notFound();
   const { setup, view } = await searchParams;
-  const weekly = view === 'weekly';
+  const weekly = view === 'weekly' || view === 'products';
   const brands = setup === 'first' ? [] : exampleBrands.map(brand => weekly && brand.tier === 'pro' ? {
     ...brand,
     details: { ...brand.details, products: [
@@ -50,9 +50,9 @@ export default async function WorkspacePreview({ searchParams }: { searchParams:
           <p className="mx-auto max-w-5xl px-4 pt-5 text-sm text-zinc-400 sm:px-8">
             {weekly ? 'Preview with an example brand and simulated weekly reports.' : 'Preview with example brand data and simulated payments.'}
           </p>
-          <BrandWorkspacePanel>
-            <div className="mx-auto max-w-5xl px-4 py-8 sm:px-8">{view === 'audit' ? <AuditMarketPreview /> : <BrandProductCatalog />}</div>
-          </BrandWorkspacePanel>
+          {weekly ? <ProductHubPage /> : <BrandWorkspacePanel>
+            {view === 'audit' && <div className="mx-auto max-w-5xl px-4 py-8 sm:px-8"><AuditMarketPreview /></div>}
+          </BrandWorkspacePanel>}
         </main>
       </div>
     </BrandWorkspaceProvider>

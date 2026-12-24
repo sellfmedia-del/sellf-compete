@@ -70,6 +70,22 @@ function selectedOffer(product: Record<string, unknown>, url: URL, sku?: string)
     }) ?? {};
 }
 
+function declaredNetContent(product: Record<string, unknown>): WeeklyObservation['netContent'] {
+  const properties = Array.isArray(product.additionalProperty) ? product.additionalProperty.map(fields) : [];
+  for (const property of properties) {
+    if (typeof property.name !== 'string' || !/^(net weight|net content|net volume|pack count)$/i.test(property.name.trim())) continue;
+    const quantity = fields(property.value);
+    const amount = Number(quantity.value ?? property.value);
+    const unit = String(quantity.unitCode ?? property.unitCode ?? quantity.unitText ?? property.unitText ?? '').toLowerCase();
+    if (!Number.isFinite(amount) || amount <= 0) continue;
+    if (unit === 'g' || unit === 'grm') return { amount, unit: 'g' };
+    if (unit === 'kg' || unit === 'kgm') return { amount: amount * 1000, unit: 'g' };
+    if (unit === 'ml' || unit === 'mlt') return { amount, unit: 'ml' };
+    if (unit === 'l' || unit === 'ltr') return { amount: amount * 1000, unit: 'ml' };
+    if ((unit === 'item' || unit === 'c62') && Number.isInteger(amount)) return { amount, unit: 'item' };
+  }
+}
+
 export function readWeeklyProduct(html: string, url: URL, sku?: string): WeeklyObservation | null {
   const scripts = html.matchAll(/<script\b[^>]*\btype\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script\s*>/gi);
   const products: Record<string, unknown>[] = [];
@@ -98,7 +114,9 @@ export function readWeeklyProduct(html: string, url: URL, sku?: string): WeeklyO
   const themes = reviewTopics.filter(([, pattern]) => texts.filter(text => pattern.test(text)).length >= 2).map(([label]) => label);
 
   if (amount === null && availability === null && reviewCount === null && !(rating > 0 && rating <= 5 && bestRating === 5)) return null;
+  const netContent = declaredNetContent(selected);
   return {
+    ...(netContent ? { netContent } : {}),
     name: selected.name.trim().slice(0, 200), url: url.href, price: currency ? amount : null, currency,
     availability, rating: rating > 0 && rating <= 5 && bestRating === 5 ? rating : null, reviewCount, themes,
   };
