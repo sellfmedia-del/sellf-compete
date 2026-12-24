@@ -2,6 +2,7 @@ export interface AuditReportData {
   product_name?: string;
   report_id?: string;
   created_at?: string;
+  market_code?: string;
   topSellers?: { rank?: number | string; brand_product: string; price: string; est_market_share: string; key_advantage: string }[];
   deepSentiment?: { overall_score?: string; feature_requests?: string[]; top_praises?: string[]; critical_pain_points?: string[] };
   marketEconomics?: { est_annual_volume?: string; average_commission?: string; category_trend?: string; barrier_to_entry?: string };

@@ -10,6 +10,7 @@ import Link from 'next/link';
 // HATA ÇÖZÜMÜ: auditType ve platform eklendi
 // YENİ: onReset fonksiyonu prop olarak eklendi
 import type { AuditReportData } from '@/src/types/audit';
+import { findAuditMarket } from '@/src/lib/audit-markets';
 
 interface Props {
   data: AuditReportData;
@@ -20,6 +21,7 @@ interface Props {
 }
 
 export default function AuditReport({ data, auditType, platform, onReset, isTrial = false }: Props) {
+  const market = findAuditMarket(data.market_code);
   const [isDownloading, setIsDownloading] = useState(false);
   
   // YENİ STATES: Supabase kaydetme durumları
@@ -42,6 +44,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
               heading: HeadingLevel.TITLE,
               spacing: { after: 400 },
             }),
+            ...(market ? [new Paragraph({ text: `Target market: ${market.label}`, spacing: { after: 160 } })] : []),
 
             new Paragraph({ text: "1. Category Top Sellers", heading: HeadingLevel.HEADING_1, spacing: { before: 200, after: 100 } }),
             ...(data.topSellers || []).map((seller, i) => new Paragraph({
@@ -138,6 +141,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
             {data.product_name ? `ASSET: ${data.product_name}` : 'Audit Analysis Complete'}
           </p>
           <h2 className="text-4xl font-black tracking-tighter uppercase italic">Market <span className="text-white/20">Intelligence</span> Report</h2>
+          {market && <p className="mt-2 text-sm text-zinc-300">Target market: {market.label}</p>}
         </div>
         <div className="text-right text-[10px] font-bold uppercase tracking-widest text-zinc-600">
           ID: {data.report_id?.slice(0, 8) || 'Archived report'} / {data.created_at ? new Date(data.created_at).toLocaleDateString() : 'Date not recorded'}

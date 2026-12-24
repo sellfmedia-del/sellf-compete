@@ -1,18 +1,50 @@
 'use client';
 import { useState, useRef } from 'react';
-import { FileUp, Layout, ArrowLeft, Zap, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
+import { FileUp, ArrowLeft, Zap, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
+import { AUDIT_MARKETS, auditChannels, auditTargetError, findAuditMarket, type AuditChannel, type AuditFormData, type AuditType } from '@/src/lib/audit-markets';
 
 interface Props {
-  type: 'product' | 'idea';
+  type: AuditType;
+  primaryMarket?: string;
   onBack: () => void;
-  // HATA ÇÖZÜMÜ: onStart fonksiyonuna documentContent parametresi eklendi
-  onStart: (formData: { url: string; platform: string; documentContent?: string }) => void; 
+  onStart: (formData: AuditFormData) => void;
   isLoading: boolean;
 }
 
-export default function AuditInputForm({ type, onBack, onStart, isLoading }: Props) {
+const selectClass = 'mt-2 w-full rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-3 text-sm text-white focus:border-orange-500 focus:outline-none disabled:opacity-50';
+
+export default function AuditInputForm({ type, primaryMarket, onBack, onStart, isLoading }: Props) {
   const [url, setUrl] = useState('');
-  const [platform, setPlatform] = useState('Trendyol');
+  const defaultMarket = findAuditMarket(primaryMarket);
+  const [marketCode, setMarketCode] = useState(defaultMarket?.code ?? '');
+  const [platform, setPlatform] = useState<AuditChannel | ''>(() => defaultMarket ? auditChannels(defaultMarket)[0].id : '');
+  const [targetError, setTargetError] = useState('');
+  const market = findAuditMarket(marketCode);
+  const channels = market ? auditChannels(market) : [];
+
+  function changeMarket(code: string) {
+    const selected = findAuditMarket(code);
+    setMarketCode(code);
+    if (!selected || !auditChannels(selected).some(channel => channel.id === platform)) setPlatform('');
+    setTargetError('');
+  }
+
+  function changeTarget(value: string) {
+    setUrl(value);
+    setTargetError('');
+  }
+
+  function submitAudit() {
+    const target = url.trim();
+    if (!market || !platform || !target) return;
+    const error = auditTargetError(type, platform, target, market);
+    if (error) {
+      setTargetError(error);
+      return;
+    }
+    setTargetError('');
+    onStart({ url: target, platform, market: market.code, documentContent });
+  }
   
   // YENİ STATES: Dosya yönetimi ve metin çıkarma durumları
   const [documentContent, setDocumentContent] = useState<string>('');
@@ -83,37 +115,57 @@ export default function AuditInputForm({ type, onBack, onStart, isLoading }: Pro
   };
 
   return (
-    <div className="bg-zinc-900/40 backdrop-blur-xl border border-zinc-800 rounded-[3rem] p-10 relative overflow-hidden">
-      <button onClick={onBack} disabled={isLoading} className="absolute left-10 top-10 text-zinc-600 hover:text-white transition-colors flex items-center gap-2 text-[10px] font-black uppercase tracking-widest disabled:opacity-20">
+    <div className="bg-zinc-900/40 backdrop-blur-xl border border-zinc-800 rounded-[3rem] p-5 sm:p-10 relative overflow-hidden">
+      <button onClick={onBack} disabled={isLoading} className="absolute left-5 top-6 sm:left-10 sm:top-10 text-zinc-400 hover:text-white transition-colors flex items-center gap-2 text-[10px] font-black uppercase tracking-widest disabled:opacity-20">
         <ArrowLeft size={14} /> Back
       </button>
 
       <div className="pt-12 space-y-10">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="text-sm font-medium text-zinc-200">Target market
+            <select className={selectClass} value={marketCode} onChange={e => changeMarket(e.target.value)} disabled={isLoading} required>
+              <option value="">Choose a country</option>
+              {AUDIT_MARKETS.map(option => <option key={option.code} value={option.code}>{option.label}</option>)}
+            </select>
+          </label>
+          <label className="text-sm font-medium text-zinc-200">Audit channel
+            <select className={selectClass} value={platform} onChange={e => {
+              setPlatform(channels.find(channel => channel.id === e.target.value)?.id ?? '');
+              setTargetError('');
+            }} disabled={isLoading || !market} required>
+              <option value="">Choose a channel</option>
+              {channels.map(channel => <option key={channel.id} value={channel.id}>{channel.label}</option>)}
+            </select>
+          </label>
+        </div>
         <div className="space-y-4">
           <h3 className="text-3xl font-black tracking-tighter uppercase italic">
-            {type === 'product' ? 'Paste Product URL' : 'Describe Your Vision'}
+            {type === 'product' ? (platform === 'Physical Store' ? 'Describe the Store or Product' : 'Paste Product URL') : 'Describe Your Vision'}
           </h3>
           <div className="relative group">
             {type === 'product' ? (
               <input 
                 type="text" 
                 value={url}
-                onChange={(e) => setUrl(e.target.value)}
+                onChange={(e) => changeTarget(e.target.value)}
                 disabled={isLoading}
-                placeholder="Trendyol, Amazon, Shopify or Marketplace Link..." 
+                aria-label={platform === 'Physical Store' ? 'Store or product' : 'Product URL'}
+                placeholder={platform === 'Physical Store' ? 'Store, city or product sold in-store' : 'https://…'}
                 className="w-full bg-black/50 border border-zinc-800 rounded-[2rem] py-6 px-8 text-lg focus:outline-none focus:border-orange-500/50 transition-all placeholder:text-zinc-700 disabled:opacity-50"
               />
             ) : (
               <textarea 
                 value={url}
-                onChange={(e) => setUrl(e.target.value)}
+                onChange={(e) => changeTarget(e.target.value)}
                 disabled={isLoading}
+                aria-label="Product idea"
                 placeholder="Tell Gem about the product you want to create..." 
                 className="w-full bg-black/50 border border-zinc-800 rounded-[2rem] p-8 text-lg focus:outline-none focus:border-orange-500/50 transition-all placeholder:text-zinc-700 min-h-[160px] resize-none disabled:opacity-50"
               />
             )}
           </div>
         </div>
+        {targetError && <p role="alert" className="text-sm text-red-400">{targetError}</p>}
 
         <div className="flex flex-col md:flex-row gap-4 items-center">
           {/* YENİ GİZLİ INPUT: Sadece PDF ve Word */}
@@ -143,8 +195,8 @@ export default function AuditInputForm({ type, onBack, onStart, isLoading }: Pro
           </button>
           
           <button 
-            onClick={() => onStart({ url, platform, documentContent })}
-            disabled={isLoading || isExtracting || !url.trim()}
+            onClick={submitAudit}
+            disabled={isLoading || isExtracting || !market || !platform || !url.trim()}
             className="flex-[0.5] w-full bg-white text-black py-5 rounded-full font-black uppercase italic tracking-tight hover:bg-orange-500 transition-all flex items-center justify-center gap-3 shadow-xl shadow-white/5 disabled:bg-zinc-800 disabled:text-zinc-500 disabled:opacity-50"
           >
             {isLoading ? <Loader2 className="animate-spin" size={20} /> : <>Start Deep Audit <Zap size={18} fill="currentColor" /></>}
@@ -154,22 +206,6 @@ export default function AuditInputForm({ type, onBack, onStart, isLoading }: Pro
         {fileError && <p role="alert" className="flex items-center gap-2 text-sm text-red-400"><AlertCircle size={16} />{fileError}</p>}
         {fileNotice && <p role="status" className="text-sm text-amber-300">{fileNotice}</p>}
 
-        <div className="pt-10 border-t border-zinc-800/50">
-          <p className="text-[10px] font-black uppercase tracking-[0.3em] text-zinc-600 mb-6 text-center italic">Required: Select Target Ecosystem</p>
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-            {['Trendyol', 'Amazon', 'My Website', 'N11', 'Physical Store'].map((p) => (
-              <button 
-                key={p} 
-                onClick={() => setPlatform(p)}
-                disabled={isLoading}
-                className={`py-4 rounded-2xl text-[9px] font-black uppercase tracking-widest transition-all flex flex-col items-center gap-2 border ${platform === p ? 'bg-orange-500/10 border-orange-500 text-orange-500' : 'bg-white/5 border-white/5 text-zinc-500 hover:border-zinc-700'}`}
-              >
-                <Layout size={16} className={platform === p ? 'opacity-100' : 'opacity-40'} />
-                {p}
-              </button>
-            ))}
-          </div>
-        </div>
       </div>
     </div>
   );

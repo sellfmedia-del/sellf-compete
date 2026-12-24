@@ -1,14 +1,15 @@
 // Dosya Yolu: src/lib/services/auditService.ts (Projene göre yolu teyit et)
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { amazonMarketplace, publicUrl } from '../input-validation';
-import { normalizeMarketplaceDataset } from '../arena-data';
+import { normalizeMarketplaceDataset, normalizeMarketplaceItem } from '../arena-data';
+import type { AuditChannel, AuditMarket, AuditType } from '../audit-markets';
 
 const genAI = new GoogleGenerativeAI(process.env.GOOGLE_GENERATIVE_AI_API_KEY!);
 
 export class AuditSourceError extends Error {}
 
 // YENİ ÖZELLİK: documentContent ve language (TR/EN) parametreleri eklendi
-export async function runAuditEngine(url: string, type: string, platform: string, documentContent: string = "", language: string = "English") {
+export async function runAuditEngine(url: string, type: AuditType, platform: AuditChannel, market: AuditMarket, documentContent: string = "", language: string = "English") {
   let scrapedData = "";
   let searchResearch = "";
   
@@ -22,18 +23,16 @@ export async function runAuditEngine(url: string, type: string, platform: string
   // Gemini'ye linki veya fikri verip, pazardaki "anahtar kelimesini" bulduruyoruz.
   const targetInput = url || type || ""; // HATA ÇÖZÜMÜ: Sadece url değil, type (prompt) da gelebilir
   let searchQuery = "bestseller"; // Fallback kelime
-  const isUrl = type === 'product' && publicUrl(targetInput) !== null;
+  const isUrl = type === 'product' && platform !== 'Physical Store' && publicUrl(targetInput) !== null;
   const safePlatform = platform.toLowerCase();
-  const amazonHost = safePlatform === 'amazon'
-    ? (isUrl ? amazonMarketplace(targetInput) : 'amazon.com.tr')
-    : null;
-  if (safePlatform === 'amazon' && !amazonHost) throw new AuditSourceError('Enter the full product URL from your Amazon marketplace.');
-  const targetMarket = amazonHost ? `the local market served by ${amazonHost}` : 'Turkey';
+  const amazonHost = platform === 'Amazon' ? market.amazonHost : undefined;
+  if (platform === 'Amazon' && !amazonHost) throw new AuditSourceError('Amazon audits are unavailable in this market.');
+  const targetMarket = market.code === 'TR' ? 'Türkiye (Turkey)' : market.label;
   
   try {
     const prePrompt = `
       Analyze this user input: "${targetInput}". It is either a specific product URL or a product idea/prompt.
-      Determine the best search keyword to find this product and its main competitors on ${platform} in ${targetMarket}.
+      Determine the best search keyword used by local shoppers to find this product and its main competitors on ${amazonHost ?? platform} in ${targetMarket}.
       Return ONLY a raw JSON object with no markdown.
       Structure: {"searchQuery": "string"}
     `;
@@ -112,9 +111,14 @@ export async function runAuditEngine(url: string, type: string, platform: string
         const apifyData = await apifyResponse.json();
         // HATA ÇÖZÜMÜ: Apify binlerce veri getirse bile, Vercel çökmesin diye sadece ilk 20'sini alıyoruz
         const rows: unknown[] = Array.isArray(apifyData) ? apifyData : [];
-        const products = normalizeMarketplaceDataset(rows, now.toISOString());
+        const observedAt = now.toISOString();
+        const marketRows = amazonHost ? rows.filter(row => {
+          const product = normalizeMarketplaceItem(row, observedAt);
+          return product && amazonMarketplace(product.source_url) === amazonHost;
+        }) : rows;
+        const products = normalizeMarketplaceDataset(marketRows, observedAt);
         if (products.some(product => product.name !== product.source_url || product.price_amount !== null || product.total_reviews !== null || product.analyzed_reviews_count > 0)) {
-          scrapedData = JSON.stringify(rows.slice(0, 20));
+          scrapedData = JSON.stringify(marketRows.slice(0, 20));
         }
       }
     } catch (error) {
@@ -127,17 +131,18 @@ export async function runAuditEngine(url: string, type: string, platform: string
     let tavilyQuery = "";
     let includeAnswer = false;
 
-    if (safePlatform === 'trendyol' || safePlatform === 'amazon') {
+    if (platform === 'Trendyol' || platform === 'Amazon' || platform === 'N11') {
       // Pazar yerleri için makro ekonomi ve kullanıcı talepleri (feature requests) eklendi
       const searchContext = isUrl ? `${searchQuery} category market analysis` : `${searchQuery} product market trends`;
-      tavilyQuery = `${amazonHost || platform} ${targetMarket} ${searchContext} top selling specific competitor products, annual sales volume, category growth, customer feature requests and complaints ${currentYear}`;
-    } else if (safePlatform === 'physical store' || safePlatform === 'physical') {
+      const marketplace = platform === 'N11' ? 'n11.com' : amazonHost ?? platform;
+      tavilyQuery = `${marketplace} ${targetMarket} ${searchContext} top selling specific competitor products, annual sales volume, category growth, customer feature requests and complaints ${currentYear}`;
+    } else if (platform === 'Physical Store') {
       // Fiziksel Mağaza İçin: Kapsamlı yerel perakende analizi, maliyetler, karlı lokasyonlar ve rakiplerin mağaza sayısı
-      tavilyQuery = `"${searchQuery}" Türkiye fiziksel mağaza rakipleri ve spesifik rakip ürün modelleri, yıllık perakende pazar hacmi, eksik özellikler (feature requests), karlı dükkan lokasyonları, ürünün mağaza satışına uygunluğu ve ortalama mağaza kira/işletme maliyetleri ${currentYear}`;
+      tavilyQuery = `"${searchQuery}" physical retail competitors and specific competing products in ${targetMarket}, local retail market size, customer requests, shop locations, retail feasibility, rent and operating costs ${currentYear}`;
       includeAnswer = true;
     } else {
       // My Website / Diğer İçin: Markayı/Ürünü anlama, genel internet karşılaştırması ve en çok trafik alan rakipler
-      tavilyQuery = `"${targetInput}" nedir ve ne satıyor? "${searchQuery}" kategorisinde Türkiye pazar hacmi (TAM), en çok trafik alan rakip websiteleri, pazar lideri online markaların spesifik ürünleri, müşteri feature request yorumları ve dijital pazar payı dağılımı ${currentYear}`;
+      tavilyQuery = `"${searchQuery}" online retail in ${targetMarket}, competing websites and specific products, market size, category growth, customer feature requests and digital market share ${currentYear}. Target for context: "${targetInput}".`;
       includeAnswer = true;
     }
 
@@ -147,6 +152,7 @@ export async function runAuditEngine(url: string, type: string, platform: string
       body: JSON.stringify({
         api_key: process.env.TAVILY_API_KEY,
         query: tavilyQuery,
+        country: market.code === 'TR' ? 'turkey' : market.label.toLowerCase(),
         search_depth: "advanced",
         include_answer: includeAnswer // Gemini'ye yardımcı olmak için Tavily'den bir AI özeti istiyoruz
       })
@@ -154,7 +160,11 @@ export async function runAuditEngine(url: string, type: string, platform: string
     if (!tavilyResponse.ok) throw new Error('Web research is unavailable.');
     const tavilyData = await tavilyResponse.json();
     const results = (Array.isArray(tavilyData.results) ? tavilyData.results as Record<string, unknown>[] : [])
-      .filter(result => result && publicUrl(result.url) && typeof result.content === 'string' && result.content.trim());
+      .filter(result => {
+        if (!result || typeof result.url !== 'string' || !publicUrl(result.url) || typeof result.content !== 'string' || !result.content.trim()) return false;
+        const host = amazonMarketplace(result.url);
+        return !host || host === market.amazonHost;
+      });
     if (results.length) searchResearch = JSON.stringify(results);
 
     // Eğer Tavily bir özet (answer) ürettiyse onu da araştırmanın sonuna ekliyoruz
@@ -177,7 +187,7 @@ export async function runAuditEngine(url: string, type: string, platform: string
     RAW DATA SOURCES:
     - Marketplace Scrape (${platform}): ${scrapedData || "No direct link provided"}
     - Web Research: ${searchResearch}
-    - Target: ${platform} (${targetInput}), ${targetMarket}
+    - Target: ${amazonHost ?? platform} (${targetInput}), ${targetMarket} (${market.code})
     - User Uploaded Internal Documents: ${documentContent || "None provided by user"}
 
     CRITICAL RULES:
@@ -187,6 +197,7 @@ export async function runAuditEngine(url: string, type: string, platform: string
     4. STRATEGIC GAPS & INTERNAL DATA: If "User Uploaded Internal Documents" are provided, you MUST cross-reference them with the web research to find strategic gaps. Provide actionable business advice on pricing, product features, and marketing.
     5. SPECIFICS: If Web, focus on traffic leaders. If Physical, focus on store costs, feasibility, and locations.
     6. LANGUAGE (CRITICAL): The JSON structure and keys MUST remain in English to prevent frontend crashes. However, all string VALUES (analysis, product names, strategic advice, feature requests, sentiment) MUST be generated entirely in ${language}.
+    7. MARKET: Use only offers, prices, competitors and market figures supported for ${targetMarket}. A listing in another country is not evidence for the selected market. Treat unsupported market claims as unavailable.
 
     TASK:
     Analyze the raw data above. Cross-reference marketplace facts, web research, and user documents.

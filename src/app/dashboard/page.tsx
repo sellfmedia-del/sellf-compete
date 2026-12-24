@@ -6,6 +6,8 @@ import AuditTypeSelector from '@/src/components/dashboard/AuditTypeSelector';
 import AuditInputForm from '@/src/components/dashboard/AuditInputForm';
 import AuditReport from '@/src/components/dashboard/AuditReport';
 import BrandWorkspacePanel from '@/src/components/dashboard/BrandWorkspacePanel';
+import { useBrandWorkspace } from '@/src/components/dashboard/BrandWorkspaceProvider';
+import type { AuditFormData } from '@/src/lib/audit-markets';
 import type { AuditReportData } from '@/src/types/audit';
 import { isUnpaidTrial } from '@/src/lib/payment-policy';
 import { Globe, Lock, Clock } from 'lucide-react';
@@ -21,10 +23,12 @@ interface Profile {
 }
 
 export default function DashboardPage() {
-  return <BrandWorkspacePanel><AuditDashboard /></BrandWorkspacePanel>;
+  const workspace = useBrandWorkspace()?.state;
+  const brand = workspace?.brands.find(item => item.id === workspace.selectedId);
+  return <BrandWorkspacePanel><AuditDashboard key={`${brand?.id ?? ''}:${brand?.details.market ?? ''}`} primaryMarket={brand?.details.market} /></BrandWorkspacePanel>;
 }
 
-function AuditDashboard() {
+function AuditDashboard({ primaryMarket }: { primaryMarket?: string }) {
   const [step, setStep] = useState(1); 
   const [auditType, setAuditType] = useState<'product' | 'idea' | null>(null);
   
@@ -67,20 +71,18 @@ function AuditDashboard() {
     setStep(2);
   };
 
-  const startAudit = async (formData: { url: string; platform: string; documentContent?: string }) => {
+  const startAudit = async (formData: AuditFormData) => {
     setIsLoading(true);
     setAuditError(null); // YENİ: önceki hatayı temizle
-    setSelectedPlatform(formData?.platform || 'General');
+    setSelectedPlatform(formData.platform);
 
     try {
       const response = await fetch('/api/audit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
-          url: formData?.url, 
+          ...formData,
           type: auditType, 
-          platform: formData?.platform || 'General',
-          documentContent: formData?.documentContent || "",
           language: language 
         }),
       });
@@ -185,6 +187,7 @@ function AuditDashboard() {
           <div className={`animate-in fade-in slide-in-from-bottom-4 duration-700 ${step === 3 ? 'opacity-50 pointer-events-none grayscale' : ''}`}>
             <AuditInputForm 
               type={auditType!} 
+              primaryMarket={primaryMarket}
               onBack={() => setStep(1)} 
               onStart={startAudit}
               isLoading={isLoading} 

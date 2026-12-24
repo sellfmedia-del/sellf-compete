@@ -8,6 +8,7 @@ const path = require('node:path');
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
 const data = require('../src/lib/arena-data.ts');
 const { validateArenaInput, publicUrl } = require('../src/lib/input-validation.ts');
+const auditMarketOptions = require('../src/lib/audit-markets.ts');
 const access = require('../src/lib/server-access.ts');
 const date = '2026-10-26T12:00:00Z';
 
@@ -193,7 +194,7 @@ test('Amazon audit stays in the target country and refunds an audit with no comp
   const db = mockDB(2);
   const route = loadRoute({
     '@/src/lib/services/auditService': engine,
-    '@/src/lib/input-validation': require('../src/lib/input-validation.ts'),
+    '@/src/lib/audit-markets': auditMarketOptions,
     '@/src/lib/server-access': { ...access, adminClient: () => db, authenticatedClient: async () => ({ user: { id: 'owner' } }) },
   }, '../src/app/api/audit/route.ts');
   const originalFetch = global.fetch;
@@ -217,6 +218,100 @@ test('Amazon audit stays in the target country and refunds an audit with no comp
     assert.equal(reportCalls, 1);
     assert.equal(db.profile.credits, 2);
     assert.deepEqual(searches.map(url => new URL(url).hostname), ['www.amazon.com', 'www.amazon.com']);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('one-time audit choices reflect the country and reject an incompatible channel or link before charging', async () => {
+  const { auditChannels, findAuditMarket } = auditMarketOptions;
+  assert.equal(findAuditMarket('Turkey').code, 'TR');
+  assert.equal(findAuditMarket('Birleşik Krallık').code, 'GB');
+  assert.equal(findAuditMarket('Europe'), undefined);
+  assert.deepEqual(auditChannels(findAuditMarket('TR')).map(channel => channel.label),
+    ['Trendyol', 'amazon.com.tr', 'n11', 'My Website', 'Physical Store']);
+  assert.deepEqual(auditChannels(findAuditMarket('US')).map(channel => channel.label),
+    ['amazon.com', 'My Website', 'Physical Store']);
+  assert.equal(auditChannels(findAuditMarket('DE'))[0].label, 'amazon.de');
+
+  const db = mockDB(2);
+  let ran = false;
+  const route = loadRoute({
+    '@/src/lib/services/auditService': { runAuditEngine: async () => { ran = true; }, AuditSourceError: class extends Error {} },
+    '@/src/lib/audit-markets': auditMarketOptions,
+    '@/src/lib/server-access': { ...access, adminClient: () => db, authenticatedClient: async () => ({ user: { id: 'owner' } }) },
+  }, '../src/app/api/audit/route.ts');
+  const audit = body => route.POST(new Request('http://localhost/api/audit', {
+    method: 'POST', body: JSON.stringify({ url: 'https://www.amazon.com/dp/B00TEST123', type: 'product', ...body }),
+  }));
+  for (const fixture of [
+    { market: 'DE', platform: 'Amazon', error: /amazon\.de/ },
+    { market: 'US', platform: 'Trendyol', error: /United States/ },
+    { market: 'US', platform: 'N11', error: /United States/ },
+    { market: 'Europe', platform: 'Amazon', error: /target market/ },
+  ]) {
+    const response = await audit({ market: fixture.market, platform: fixture.platform });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, fixture.error);
+  }
+  assert.equal(ran, false);
+  assert.equal(db.profile.credits, 2);
+});
+
+test('audit engine searches and tags the chosen market for ideas, website and physical retail', async () => {
+  const report = { topSellers: [{ brand_product: 'Example Headphones' }], deepSentiment: {}, marketEconomics: {}, strategicGaps: {} };
+  const prompts = [];
+  const engine = loadRoute({
+    '@google/generative-ai': { GoogleGenerativeAI: class {
+      getGenerativeModel() {
+        return { generateContent: async prompt => {
+          prompts.push(prompt);
+          return { response: { text: () => JSON.stringify(prompt.includes('RAW DATA SOURCES') ? report : { searchQuery: 'headphones' }) } };
+        } };
+      }
+    } },
+  }, '../src/lib/services/auditService.ts');
+  const db = mockDB(5);
+  const route = loadRoute({
+    '@/src/lib/services/auditService': engine,
+    '@/src/lib/audit-markets': auditMarketOptions,
+    '@/src/lib/server-access': { ...access, adminClient: () => db, authenticatedClient: async () => ({ user: { id: 'owner' } }) },
+  }, '../src/app/api/audit/route.ts');
+  const originalFetch = global.fetch;
+  const requests = [];
+  global.fetch = async (url, options) => {
+    requests.push([String(url), JSON.parse(options.body)]);
+    return String(url).includes('apify.com')
+      ? Response.json([
+        { url: 'https://amazon.de/dp/B00TESTDE1', title: 'German listing', price: 89 },
+        { url: 'https://amazon.com/dp/B00TESTUS1', title: 'Foreign listing', price: 99 },
+      ])
+      : Response.json({ results: [
+        { url: 'https://retailer.example/earphones', content: 'Local competitor headphones.' },
+        { url: 'https://amazon.com/dp/B00TESTUS1', content: 'Foreign offer.' },
+      ] });
+  };
+  try {
+    for (const fixture of [
+      { market: 'DE', platform: 'Amazon', type: 'idea', url: 'Wireless headphones', country: 'germany', label: 'Germany' },
+      { market: 'GB', platform: 'My Website', type: 'product', url: 'https://retailer.example/headphones', country: 'united kingdom', label: 'United Kingdom' },
+      { market: 'US', platform: 'Physical Store', type: 'product', url: 'Electronics store in New York', country: 'united states', label: 'United States' },
+      { market: 'TR', platform: 'N11', type: 'idea', url: 'Wireless headphones', country: 'turkey', label: 'Türkiye' },
+    ]) {
+      const response = await route.POST(new Request('http://localhost/api/audit', { method: 'POST', body: JSON.stringify(fixture) }));
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).market_code, fixture.market);
+      const search = requests.filter(([url]) => url.includes('tavily.com')).at(-1)[1];
+      assert.equal(search.country, fixture.country);
+      assert.ok(search.query.includes(fixture.label));
+      assert.ok(prompts.at(-1).includes(`${fixture.market})`));
+    }
+    const [[, apifyRequest]] = requests.filter(([url]) => url.includes('apify.com'));
+    assert.deepEqual(apifyRequest.categoryUrls, [{ url: 'https://www.amazon.de/s?k=headphones' }]);
+    const germanReportPrompt = prompts.find(prompt => prompt.includes('RAW DATA SOURCES') && prompt.includes('Germany (DE)'));
+    assert.match(germanReportPrompt, /German listing/);
+    assert.doesNotMatch(germanReportPrompt, /Foreign listing|Foreign offer/);
+    assert.equal(db.profile.credits, 1);
   } finally {
     global.fetch = originalFetch;
   }

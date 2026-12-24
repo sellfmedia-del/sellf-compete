@@ -9,19 +9,20 @@ export function publicUrl(value: unknown): string | null {
   } catch { return null; }
 }
 
-const AMAZON_MARKETPLACES = new Set([
-  'amazon.com', 'amazon.ca', 'amazon.com.mx', 'amazon.com.br', 'amazon.co.uk',
-  'amazon.ie', 'amazon.de', 'amazon.fr', 'amazon.it', 'amazon.es', 'amazon.nl',
-  'amazon.se', 'amazon.pl', 'amazon.com.be', 'amazon.com.tr', 'amazon.ae',
-  'amazon.sa', 'amazon.eg', 'amazon.in', 'amazon.co.jp', 'amazon.com.au',
-  'amazon.sg', 'amazon.co.za',
-]);
+export const AMAZON_MARKETPLACES: Readonly<Record<string, string>> = {
+  US: 'amazon.com', CA: 'amazon.ca', MX: 'amazon.com.mx', BR: 'amazon.com.br', GB: 'amazon.co.uk',
+  IE: 'amazon.ie', DE: 'amazon.de', FR: 'amazon.fr', IT: 'amazon.it', ES: 'amazon.es', NL: 'amazon.nl',
+  SE: 'amazon.se', PL: 'amazon.pl', BE: 'amazon.com.be', TR: 'amazon.com.tr', AE: 'amazon.ae',
+  SA: 'amazon.sa', EG: 'amazon.eg', IN: 'amazon.in', JP: 'amazon.co.jp', AU: 'amazon.com.au',
+  SG: 'amazon.sg', ZA: 'amazon.co.za',
+};
+const AMAZON_HOSTS = new Set(Object.values(AMAZON_MARKETPLACES));
 
 export function amazonMarketplace(value: string): string | null {
   const safeUrl = publicUrl(value);
   if (!safeUrl) return null;
   const host = new URL(safeUrl).hostname.replace(/^www\./, '').replace(/\.$/, '');
-  return AMAZON_MARKETPLACES.has(host) ? host : null;
+  return AMAZON_HOSTS.has(host) ? host : null;
 }
 
 export function validateArenaInput(body: Record<string, unknown>) {

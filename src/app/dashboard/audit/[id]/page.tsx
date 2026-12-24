@@ -5,6 +5,7 @@
 import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, Loader2, TrendingUp, Lightbulb, Target, AlertTriangle, ShieldCheck } from 'lucide-react';
 import { useSingleAudit } from '@/src/hooks/useSingleAudit';
+import { findAuditMarket } from '@/src/lib/audit-markets';
 
 export default function SingleAuditPage() {
   const params = useParams();
@@ -32,6 +33,7 @@ export default function SingleAuditPage() {
       </div>
     );
   }
+  const market = findAuditMarket(parsedData.market_code);
 
   return (
     <div className="p-8 max-w-6xl mx-auto space-y-10 pb-24 animate-in fade-in slide-in-from-bottom-8 duration-700">
@@ -47,10 +49,11 @@ export default function SingleAuditPage() {
         
         <div className="flex justify-between items-end border-b border-zinc-800/50 pb-8">
           <div>
-            <div className="flex items-center gap-3 mb-3">
+            <div className="flex flex-wrap items-center gap-3 mb-3">
               <span className="px-3 py-1 bg-orange-500/10 text-orange-500 border border-orange-500/20 rounded-full text-[9px] font-black uppercase tracking-widest">
                 {audit.platform}
               </span>
+              {market && <span className="px-3 py-1 bg-zinc-800 text-zinc-200 rounded-full text-[9px] font-black uppercase tracking-widest">{market.label}</span>}
               <span className="px-3 py-1 bg-zinc-800 text-zinc-400 rounded-full text-[9px] font-black uppercase tracking-widest">
                 {new Date(audit.created_at).toLocaleDateString()}
               </span>

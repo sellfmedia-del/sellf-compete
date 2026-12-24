@@ -7,6 +7,7 @@ import Link from 'next/link';
 import { History, Calendar, ExternalLink, Trash2, Tag, Search, Loader2 } from 'lucide-react';
 // Az önce yazdığımız iş mantığı (Hook) içeri aktarılıyor
 import { useAuditHistory } from '@/src/hooks/useAuditHistory';
+import { findAuditMarket } from '@/src/lib/audit-markets';
 
 export default function AuditHistoryPage() {
   // Arka plandaki tüm karmaşık işlemler bu tek satırla UI'a bağlanıyor
@@ -71,14 +72,14 @@ export default function AuditHistoryPage() {
                     <h3 className="text-lg font-black uppercase italic tracking-tight text-white group-hover:text-orange-500 transition-colors line-clamp-1 max-w-md">
                       {audit.raw_data?.product_name || (audit.input_type === 'product' ? 'Product Intelligence' : 'Market Validation')}
                     </h3>
-                    <div className="flex items-center gap-3 mt-1 text-[10px] font-bold text-zinc-500 uppercase tracking-widest">
+                    <div className="flex flex-wrap items-center gap-3 mt-1 text-[10px] font-bold text-zinc-500 uppercase tracking-widest">
                       {/* Eğer ürün ismi varsa, yanına tipini küçük etiket olarak iliştirir */}
                       {audit.raw_data?.product_name && (
                         <span className="text-zinc-600 font-black mr-1">
                           {audit.input_type === 'product' ? 'PRODUCT' : 'IDEA'}
                         </span>
                       )}
-                      <span className="flex items-center gap-1"><Tag size={10} /> {audit.platform}</span>
+                      <span className="flex items-center gap-1"><Tag size={10} /> {[audit.platform, findAuditMarket(audit.raw_data?.market_code)?.label].filter(Boolean).join(' · ')}</span>
                       <span className="w-1 h-1 bg-zinc-800 rounded-full" />
                       <span className="flex items-center gap-1"><Calendar size={10} /> {formatDate(audit.created_at)}</span>
                     </div>

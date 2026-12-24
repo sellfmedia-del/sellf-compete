@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { AuditSourceError, runAuditEngine } from '@/src/lib/services/auditService';
-import { amazonMarketplace, publicUrl } from '@/src/lib/input-validation';
+import { auditChannels, auditTargetError, findAuditMarket, legacyAuditMarket } from '@/src/lib/audit-markets';
 import { AccessError, adminClient, authenticatedClient, withCredit } from '@/src/lib/server-access';
 
 export const maxDuration = 300;
@@ -11,22 +11,24 @@ export async function POST(request: Request) {
     const body = await request.json();
     const url = typeof body.url === 'string' ? body.url.trim() : '';
     const type = body.type;
-    const platform = typeof body.platform === 'string' ? body.platform : '';
     const documentContent = typeof body.documentContent === 'string' ? body.documentContent : '';
     const language = body.language === 'Turkish' ? 'Turkish' : 'English';
-    const platforms = ['Trendyol', 'Amazon', 'My Website', 'N11', 'Physical Store', 'General'];
-    if (!['product', 'idea'].includes(type) || !platforms.includes(platform) || !url || url.length > 10000 || documentContent.length > 100000) {
+    if ((type !== 'product' && type !== 'idea') || !url || url.length > 10000 || documentContent.length > 100000) {
       return NextResponse.json({ error: 'Please provide a valid target, platform and document.' }, { status: 400 });
     }
-    if (type === 'product' && platform !== 'Physical Store' && !publicUrl(url)) {
-      return NextResponse.json({ error: 'Please enter a valid public product URL.' }, { status: 400 });
+    const legacy = body.market === undefined;
+    const market = legacy ? legacyAuditMarket(body.platform, type, url) : findAuditMarket(body.market);
+    if (!market) return NextResponse.json({ error: 'Choose a supported target market.' }, { status: 400 });
+    const platform = legacy && body.platform === 'General' ? 'General' :
+      auditChannels(market).find(channel => channel.id === body.platform)?.id;
+    if (!platform) {
+      return NextResponse.json({ error: `Choose an audit channel available in ${market.label}.` }, { status: 400 });
     }
-    if (type === 'product' && platform === 'Amazon' && !amazonMarketplace(url)) {
-      return NextResponse.json({ error: 'Enter the full product URL from your Amazon marketplace.' }, { status: 400 });
-    }
+    const targetError = auditTargetError(type, platform, url, market);
+    if (targetError) return NextResponse.json({ error: targetError }, { status: 400 });
 
     const report = await withCredit(adminClient(), user.id, false, async () => {
-      const reportData = await runAuditEngine(url, type, platform, documentContent, language);
+      const reportData = await runAuditEngine(url, type, platform, market, documentContent, language);
       if (!reportData || !Array.isArray(reportData.topSellers) || !reportData.deepSentiment || !reportData.marketEconomics || !reportData.strategicGaps) {
         throw new Error('The report response was incomplete.');
       }
@@ -56,7 +58,7 @@ export async function POST(request: Request) {
         const words = url.trim().split(/\s+/);
         productName = words.slice(0, 5).join(' ').toUpperCase() + (words.length > 5 ? '...' : '');
       }
-      return { ...reportData, topSellers, product_name: productName || 'UNNAMED INTEL ASSET', report_id: crypto.randomUUID(), created_at: new Date().toISOString() };
+      return { ...reportData, topSellers, market_code: market.code, product_name: productName || 'UNNAMED INTEL ASSET', report_id: crypto.randomUUID(), created_at: new Date().toISOString() };
     });
     return NextResponse.json(report);
   } catch (error) {
