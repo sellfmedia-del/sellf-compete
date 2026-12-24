@@ -1,3 +1,6 @@
+import { canonicalUrl } from './arena-data';
+import { priceComparable } from './weekly-product-comparison';
+
 export const WEEKLY_TRACKING_LIMIT = 20;
 
 export const WEEKLY_SECTIONS = [
@@ -19,6 +22,7 @@ export type WeeklyObservation = {
   rating: number | null;
   reviewCount: number | null;
   themes: string[];
+  netContent?: { amount: number; unit: 'g' | 'ml' | 'item' };
 };
 export type WeeklyChange = {
   name: string;
@@ -27,6 +31,7 @@ export type WeeklyChange = {
   reviewCount: number | null;
 };
 export type WeeklyReport = {
+  sku?: string;
   market: string;
   observedAt: string;
   previousAt: string | null;
@@ -59,11 +64,11 @@ export function weeklySections(value: unknown): value is WeeklySection[] {
 
 export function buildWeeklyReport(market: string, product: WeeklyObservation, competitors: WeeklyObservation[], previous?: WeeklyReport | null): WeeklyReport {
   const prior = previous?.market === market ? previous : null;
-  const priorListings = new Map(prior ? [prior.product, ...prior.competitors].map(item => [item.url, item]) : []);
+  const priorListings = new Map(prior ? [prior.product, ...prior.competitors].map(item => [canonicalUrl(item.url), item]) : []);
   const changes = [product, ...competitors].flatMap(item => {
-    const older = priorListings.get(item.url);
+    const older = priorListings.get(canonicalUrl(item.url));
     if (!older) return [];
-    const price = item.currency && item.currency === older.currency && item.price !== null && older.price !== null && item.price !== older.price
+    const price = priceComparable(item, older) && item.currency && item.price !== null && older.price !== null && item.price !== older.price
       ? { previous: older.price, current: item.price, currency: item.currency } : null;
     const availability = item.availability && older.availability && item.availability !== older.availability
       ? { previous: older.availability, current: item.availability } : null;

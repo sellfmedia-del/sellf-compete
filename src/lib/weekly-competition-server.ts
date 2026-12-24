@@ -84,7 +84,13 @@ export async function collectWeeklyReport(job: WeeklyJob): Promise<WeeklyReport 
   if (!product) return null;
   const ownAmazon = amazonMarketplace(product.url);
   if (ownAmazon && ownAmazon !== market.amazonHost) return null;
-  const candidates = await discoverCompetitors(job, market, product, signal);
+  const previous = job.previous_report?.market === market.code &&
+    (!job.previous_report.sku || job.previous_report.sku === job.product.sku) ? job.previous_report : null;
+  const known = previous?.competitors.map(item => publicUrl(item.url)).filter((url): url is string => !!url) ?? [];
+  const discovered = await discoverCompetitors(job, market, product, signal);
+  const candidates = [...known, ...discovered]
+    .filter((url, index, candidates) => candidates.findIndex(candidate => canonicalUrl(candidate) === canonicalUrl(url)) === index)
+    .slice(0, 4);
   const observations = await Promise.all(candidates.map(url => observeWeeklyProduct(url, signal)));
   const unique = new Set([canonicalUrl(product.url)]);
   const competitors = observations.filter((item): item is WeeklyObservation => {
@@ -95,7 +101,7 @@ export async function collectWeeklyReport(job: WeeklyJob): Promise<WeeklyReport 
     unique.add(canonical);
     return true;
   }).slice(0, 3);
-  return buildWeeklyReport(market.code, product, competitors, job.previous_report);
+  return { ...buildWeeklyReport(market.code, product, competitors, previous), sku: job.product.sku };
 }
 
 async function finishWeeklyJob(admin: SupabaseClient, job: WeeklyJob) {

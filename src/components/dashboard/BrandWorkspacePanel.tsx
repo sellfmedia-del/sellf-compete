@@ -41,7 +41,7 @@ function BrandCard({ brand, edit, manage, demo }: { brand: Brand; edit: () => vo
           </dd></div>
         )}
       </dl>
-      {brand.tier === 'pro' && !!details.products?.length && <Link href={demo ? '#brand-catalog' : '/dashboard/my-products?view=brand-catalog'}
+      {brand.tier === 'pro' && !!details.products?.length && <Link href={demo ? '/workspace-preview?view=products' : '/dashboard/my-products?view=brand-catalog'}
         className="mt-5 inline-block text-sm text-orange-300 underline">My Products · {details.products.length} in the brand catalog</Link>}
       {brand.canManage && !brand.primary && <button className="mt-5 text-sm font-semibold text-orange-400 underline" type="button" onClick={manage}>Manage subscription</button>}
     </section>

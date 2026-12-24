@@ -23,6 +23,8 @@ export default function Header() {
   
   const router = useRouter();
   const supabase = createClient();
+  const proBrandSelected = workspace?.state?.brands.some(brand => brand.id === workspace.state?.selectedId && brand.tier === 'pro' && brand.selectable);
+  const productsLocked = isTrial && !proBrandSelected;
 
   // YENİ: Trial durumunu çek (sadece My Products linkine kilit ikonu göstermek için)
   useEffect(() => {
@@ -112,14 +114,14 @@ export default function Header() {
                 </li>
                 <li>
                   <Link 
-                    href="/dashboard/my-products" 
+                    href={demo ? '/workspace-preview?view=products' : proBrandSelected ? '/dashboard/my-products?view=brand-catalog' : '/dashboard/my-products'}
                     onClick={() => setIsNavOpen(false)}
                     className="flex items-start gap-4 p-3 rounded-2xl hover:bg-white/5 transition-colors group border border-transparent hover:border-zinc-800"
                   >
                     <div className="w-10 h-10 bg-zinc-800/50 rounded-xl flex items-center justify-center group-hover:bg-blue-500/20 group-hover:text-blue-500 transition-colors relative">
                       <Radar size={18} />
                       {/* YENİ: Trial kullanıcısına kilit rozeti */}
-                      {isTrial && (
+                      {productsLocked && (
                         <div className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-orange-500 rounded-full flex items-center justify-center border-2 border-zinc-900">
                           <Lock size={10} className="text-black" />
                         </div>
@@ -129,14 +131,14 @@ export default function Header() {
                       <p className="text-sm font-bold text-white mb-0.5 flex items-center gap-2">
                         My Products
                         {/* YENİ: Trial kullanıcısına metin ipucu */}
-                        {isTrial && (
+                        {productsLocked && (
                           <span className="text-[9px] font-black uppercase tracking-widest text-orange-500 bg-orange-500/10 px-2 py-0.5 rounded-full">
                             Pro
                           </span>
                         )}
                       </p>
                       <p className="text-[10px] font-medium text-zinc-500">
-                        {isTrial ? 'Subscribe to unlock continuous tracking' : 'Continuous competitor tracking'}
+                        {productsLocked ? 'Subscribe to unlock continuous tracking' : 'Product reports and competitor tracking'}
                       </p>
                     </div>
                   </Link>

@@ -140,3 +140,162 @@ test('the scheduled worker cannot start in Preview, without its secret or before
   assert.equal((await POST(request('fixture'))).status,200);
   assert.equal(ran,1);
 });
+
+test('category movement compares the same rival URLs, market, currency and declared quantity', () => {
+  const own = readWeeklyProduct(html(), new URL(listing));
+  const rival = (id, price, extra = {}) => ({ ...own, name: id, url: 'https://rival.example.test/' + id, price, ...extra });
+  const prior = { ...buildWeeklyReport('GB', own, [rival('a', 20), rival('b', 30), rival('missing', 1)]), observedAt: '2026-12-14T06:00:00Z', sku: 'LC-1' };
+  const current = { ...buildWeeklyReport('GB', own, [
+    rival('b', 28, { url: 'https://rival.example.test/b?utm_campaign=preview', availability: 'out of stock' }),
+    rival('a', 18), rival('new', 99),
+  ], prior), sku: 'LC-1' };
+  const { compareWeeklyProduct } = require('../src/lib/weekly-product-comparison.ts');
+  const result = compareWeeklyProduct(current, prior);
+  assert.equal(result.category.matched, 2);
+  assert.deepEqual(result.category.price, { before: 25, after: 23, currency: 'GBP' });
+  assert.deepEqual(result.category.stock, { before: 2, after: 1, count: 2 });
+  assert.deepEqual(result.missingRivals.map(item => item.name), ['missing']);
+  assert.equal(result.rivals[2].before, undefined);
+  assert.equal(compareWeeklyProduct({ ...current, market: 'US' }, prior).category.price, null);
+  assert.equal(compareWeeklyProduct({ ...current, sku: 'LC-2' }, prior).category.price, null);
+  assert.equal(compareWeeklyProduct({ ...current, competitors: [rival('a', 18), rival('b', 28, { currency: 'USD' })] }, prior).category.price, null);
+  assert.equal(compareWeeklyProduct({ ...current, competitors: [rival('a', 18), rival('b', 28, { netContent: { amount: 200, unit: 'g' } })] }, prior).category.price, null);
+});
+
+test('unit prices can use explicitly declared net contents and ignore shipping weight', () => {
+  const structured = product => '<script type="application/ld+json">' + JSON.stringify({
+    '@type': 'Product', name: 'Sample', offers: { price: '12', priceCurrency: 'GBP' }, ...product,
+  }) + '</script>';
+  assert.deepEqual(readWeeklyProduct(structured({
+    additionalProperty: [{ name: 'Net weight', value: { value: '0.25', unitCode: 'KGM' } }],
+  }), new URL(listing)).netContent, { amount: 250, unit: 'g' });
+  assert.equal(readWeeklyProduct(structured({ weight: { value: 330, unitCode: 'GRM' } }), new URL(listing)).netContent, undefined);
+});
+
+test('catalog groups the same SKU across channels without attaching unrelated Arena history', () => {
+  const { arenaCatalogMatches, catalogItems } = require('../src/lib/product-hub.ts');
+  const alternative = 'https://www.amazon.co.uk/dp/B000123456';
+  const variant = listing + '?variant=blue';
+  const products = [
+    { name: 'Linen', sku: 'LC-1', url: listing },
+    { name: 'Linen', sku: 'LC-1', url: alternative },
+    { name: 'Linen', sku: 'LC-1', url: listing + '?utm_source=feed' },
+    { name: 'Linen blue', sku: 'LC-2', url: variant, imageUrl: 'https://shop.example.test/blue.png' },
+  ];
+  const brand = (id, market, products) => ({ id, selectable: true, tier: 'pro', details: { market, products } });
+  const arena = (id, product_link, updated_at = '2026-12-21') => ({ id, product_link, updated_at, platform: 'website' });
+  const brands = [brand('one', 'United Kingdom', products)];
+  const catalog = catalogItems(products);
+  assert.equal(catalog.length, 2);
+  assert.equal(catalog[0].urls.length, 3);
+  assert.equal(catalog[1].product.imageUrl, products[3].imageUrl);
+  const records = [arena('old', listing + '?utm_source=arena', '2026-12-01'), arena('new', alternative), arena('variant', variant),
+    arena('other', listing + '?variant=red')];
+  const grouped = arenaCatalogMatches(brands, records);
+  assert.deepEqual(grouped.linked[0].records.map(item => item.id), ['new', 'old']);
+  assert.equal(grouped.linked[1].records[0].id, 'variant');
+  assert.equal(grouped.unassigned[0][0].id, 'other');
+  const ambiguous = arenaCatalogMatches([...brands, brand('two', 'United Kingdom', [products[0]])], records);
+  assert.ok(ambiguous.unassigned.flat().some(item => item.id === 'old'));
+  const wrongCountry = arenaCatalogMatches([brand('three', 'United States', products)], [records[1]]);
+  assert.equal(wrongCountry.linked.length, 0);
+  const shared = catalogItems([products[0], { ...products[0], sku: 'LC-3' }]);
+  assert.equal(shared.length, 2);
+  assert.ok(shared.every(item => item.sharedListing && !item.urls.length));
+});
+
+test('weekly runner rechecks existing rival offers ahead of discovery within the same request cap', async t => {
+  const original = global.fetch;
+  const key = process.env.TAVILY_API_KEY;
+  process.env.TAVILY_API_KEY = 'isolated-test';
+  t.after(() => {
+    global.fetch = original;
+    if (key === undefined) delete process.env.TAVILY_API_KEY;
+    else process.env.TAVILY_API_KEY = key;
+  });
+  const own = readWeeklyProduct(html(), new URL(listing));
+  const known = ['https://rival.example.test/a', 'https://rival.example.test/b'];
+  const checked = [];
+  let searchCalls = 0;
+  global.fetch = async () => {
+    searchCalls++;
+    return Response.json({results: ['c', 'd', 'e', 'b'].map(id => ({url: 'https://rival.example.test/' + id}))});
+  };
+  const { collectWeeklyReport } = withMocks('../src/lib/weekly-competition-server.ts', {
+    './weekly-product-source': { observeWeeklyProduct: async url => {
+      checked.push(url);
+      return { ...own, url, name: url === listing ? 'Example Linen Cover' : 'Rival linen cover' };
+    } },
+  });
+  const previous = buildWeeklyReport('GB', own, known.map(url => ({ ...own, url })));
+  const report = await collectWeeklyReport({ product_url: listing, brand_name: 'Example', market: 'GB',
+    categories: ['Linen'], product: { sku: 'LC-1' }, previous_report: previous });
+  assert.equal(searchCalls, 1);
+  assert.equal(checked.length, 5);
+  assert.deepEqual(checked.slice(1, 3), known);
+  assert.deepEqual(report.competitors.slice(0, 2).map(item => item.url), known);
+});
+
+test('product history requires brand ownership and Pro access and includes stopped tracking', async () => {
+  const { catalogItems } = require('../src/lib/product-hub.ts');
+  const brandId = '22222222-2222-4222-8222-222222222222';
+  const products = [{ name: 'Linen', url: listing, sku: 'LC-1' }];
+  const [item] = catalogItems(products);
+  let owns = false;
+  let active = false;
+  let reads = 0;
+  const rows = Array.from({ length: 13 }, (_, index) => ({ week_start: `2026-12-${String(31 - index).padStart(2, '0')}`, product_url: listing, status: 'ready' }));
+  const query = {
+    select: () => query,
+    eq: (field, value) => { assert.deepEqual([field, value], ['brand_id', brandId]); return query; },
+    in: (field, value) => { assert.deepEqual([field, value], ['product_url', [listing]]); return query; },
+    order: () => query,
+    range: (start, end) => {
+      assert.equal(end - start, 12);
+      reads++;
+      return { data: start === 0 ? rows : rows.slice(-1) };
+    },
+  };
+  const admin = {
+    rpc: async (name, args) => {
+      assert.equal(name, 'compete_weekly_pro');
+      assert.deepEqual(args, { p_brand_id: brandId });
+      return { data: active };
+    },
+    from: name => {
+      assert.equal(name, 'compete_weekly_reports');
+      return query;
+    },
+  };
+  class AccessError extends Error {
+    constructor(message, status, code) { super(message); this.status = status; this.code = code; }
+  }
+  const { GET } = withMocks('../src/app/api/weekly-competition/route.ts', {
+    '@/src/lib/brand-workspace': require('../src/lib/brand-workspace.ts'),
+    '@/src/lib/server-access': { authenticatedClient: async () => ({ user: { id: 'owner' } }), adminClient: () => admin, AccessError },
+    '@/src/lib/brand-workspace-server': { ownedBrand: async (db, user, id) => {
+      assert.equal(db, admin);
+      assert.equal(user, 'owner');
+      assert.equal(id, brandId);
+      if (!owns) throw new AccessError('Brand not found.', 404, 'BRAND_NOT_FOUND');
+      return { details: { products } };
+    } },
+    '@/src/lib/product-hub': require('../src/lib/product-hub.ts'),
+    '@/src/lib/weekly-competition-server': { readWeeklyState: () => { throw new Error('History is independent of tracking settings.'); } },
+    '@/src/lib/weekly-competition': require('../src/lib/weekly-competition.ts'),
+    '@/src/lib/input-validation': require('../src/lib/input-validation.ts'),
+  });
+  const fetchHistory = (offset = '0') => GET(new Request('https://example.test/api/weekly-competition?' +
+    new URLSearchParams({ brandId, product: item.key, offset })));
+  assert.equal((await fetchHistory()).status, 404);
+  owns = true;
+  assert.equal((await fetchHistory()).status, 403);
+  assert.equal(reads, 0);
+  active = true;
+  const first = await (await fetchHistory()).json();
+  assert.equal(first.reports.length, 12);
+  assert.equal(first.next, 12);
+  const last = await (await fetchHistory('12')).json();
+  assert.deepEqual(last.reports, rows.slice(-1));
+  assert.equal(last.next, null);
+});
