@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { ExternalLink, ImageOff } from 'lucide-react';
 import type { BrandProduct } from '@/src/lib/brand-catalog';
 import { useBrandWorkspace } from './BrandWorkspaceProvider';
+import WeeklyCompetition from './WeeklyCompetition';
 
 function ProductCard({ product }: { product: BrandProduct }) {
   const [failedImage, setFailedImage] = useState(false);
@@ -35,7 +36,8 @@ function ProductCard({ product }: { product: BrandProduct }) {
 }
 
 export default function BrandProductCatalog({ standalone = false }: { standalone?: boolean }) {
-  const workspace = useBrandWorkspace()?.state;
+  const context = useBrandWorkspace();
+  const workspace = context?.state;
   const brand = workspace?.brands.find(item => item.id === workspace.selectedId && item.selectable);
   if (brand?.tier !== 'pro') return standalone ? <p className="text-sm text-zinc-400">Select a Pro brand to view its catalog.</p> : null;
   const products = brand.details.products ?? [];
@@ -45,6 +47,7 @@ export default function BrandProductCatalog({ standalone = false }: { standalone
         <h2 id="brand-catalog-title" className="text-xl font-bold text-white">Brand catalog</h2>
         <p className="break-words text-sm text-zinc-400">{brand.details.name} · {products.length} {products.length === 1 ? 'product' : 'products'}</p>
       </div>
+      {brand.status === 'active' && <WeeklyCompetition key={brand.id} brandId={brand.id} products={products} demo={context?.demo ?? false} />}
       {products.length ? (
         <ul className="grid grid-cols-1 gap-4 min-[450px]:grid-cols-2 lg:grid-cols-4">
           {products.map((product, index) => <ProductCard key={`${brand.id}:${index}:${product.imageUrl ?? ''}`} product={product} />)}

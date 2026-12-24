@@ -1,0 +1,83 @@
+export const WEEKLY_TRACKING_LIMIT = 20;
+
+export const WEEKLY_SECTIONS = [
+  { id: 'competitors', label: 'Competitor prices and availability' },
+  { id: 'changes', label: 'Changes since the last report' },
+  { id: 'reviews', label: 'Ratings, review counts and recurring themes' },
+  { id: 'actions', label: 'Priority actions' },
+] as const;
+
+export type WeeklySection = typeof WEEKLY_SECTIONS[number]['id'];
+export const DEFAULT_WEEKLY_SECTIONS = WEEKLY_SECTIONS.map(section => section.id);
+export type Availability = 'in stock' | 'out of stock' | 'limited' | 'preorder' | 'backorder';
+export type WeeklyObservation = {
+  name: string;
+  url: string;
+  price: number | null;
+  currency: string | null;
+  availability: Availability | null;
+  rating: number | null;
+  reviewCount: number | null;
+  themes: string[];
+};
+export type WeeklyChange = {
+  name: string;
+  price: { previous: number; current: number; currency: string } | null;
+  availability: { previous: Availability; current: Availability } | null;
+  reviewCount: number | null;
+};
+export type WeeklyReport = {
+  market: string;
+  observedAt: string;
+  previousAt: string | null;
+  product: WeeklyObservation;
+  competitors: WeeklyObservation[];
+  changes: WeeklyChange[];
+  actions: string[];
+};
+export type WeeklyReportEntry = {
+  product_url: string;
+  week_start: string;
+  status: 'running' | 'ready' | 'failed';
+  sections: WeeklySection[];
+  report: WeeklyReport | null;
+};
+export type WeeklyState = {
+  tracked: string[];
+  sections: WeeklySection[];
+  reports: WeeklyReportEntry[];
+  budgetFull: boolean;
+};
+export type WeeklySetting =
+  | { action: 'track'; productUrl: string; enabled: boolean }
+  | { action: 'template'; sections: WeeklySection[] };
+
+export function weeklySections(value: unknown): value is WeeklySection[] {
+  return Array.isArray(value) && value.length > 0 && value.length <= WEEKLY_SECTIONS.length &&
+    value.every(item => DEFAULT_WEEKLY_SECTIONS.includes(item)) && new Set(value).size === value.length;
+}
+
+export function buildWeeklyReport(market: string, product: WeeklyObservation, competitors: WeeklyObservation[], previous?: WeeklyReport | null): WeeklyReport {
+  const prior = previous?.market === market ? previous : null;
+  const priorListings = new Map(prior ? [prior.product, ...prior.competitors].map(item => [item.url, item]) : []);
+  const changes = [product, ...competitors].flatMap(item => {
+    const older = priorListings.get(item.url);
+    if (!older) return [];
+    const price = item.currency && item.currency === older.currency && item.price !== null && older.price !== null && item.price !== older.price
+      ? { previous: older.price, current: item.price, currency: item.currency } : null;
+    const availability = item.availability && older.availability && item.availability !== older.availability
+      ? { previous: older.availability, current: item.availability } : null;
+    const reviewCount = item.reviewCount !== null && older.reviewCount !== null && item.reviewCount !== older.reviewCount
+      ? item.reviewCount - older.reviewCount : null;
+    return price || availability || reviewCount !== null ? [{ name: item.name, price, availability, reviewCount }] : [];
+  });
+
+  const actions: string[] = [];
+  if (product.availability === 'out of stock') actions.push('Review replenishment for the tracked product.');
+  const price = product.price;
+  if (price !== null && product.currency && competitors.some(item => item.price !== null && item.currency === product.currency && item.price < price)) {
+    actions.push('Review your price and offer against lower-priced listings in the same currency.');
+  }
+  if (!competitors.length) actions.push('Review the product category and compare public offers when more listings are available.');
+  return { market, observedAt: new Date().toISOString(), previousAt: prior?.observedAt ?? null, product, competitors, changes, actions };
+}

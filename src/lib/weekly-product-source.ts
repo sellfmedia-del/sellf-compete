@@ -1,0 +1,162 @@
+import { lookup } from 'node:dns/promises';
+import { request } from 'node:https';
+import { BlockList, isIPv4 } from 'node:net';
+import { checkServerIdentity } from 'node:tls';
+import { publicUrl } from './input-validation';
+import type { Availability, WeeklyObservation } from './weekly-competition';
+
+const privateAddresses = new BlockList();
+for (const [network, bits] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16],
+  ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3],
+] as const) privateAddresses.addSubnet(network, bits, 'ipv4');
+
+const statuses: Record<string, Availability> = {
+  InStock: 'in stock', OutOfStock: 'out of stock', SoldOut: 'out of stock', LimitedAvailability: 'limited',
+  PreOrder: 'preorder', PreSale: 'preorder', BackOrder: 'backorder',
+};
+const reviewTopics = [
+  ['Packaging', /packag|ambalaj|paket/i],
+  ['Delivery', /deliver|shipping|kargo|teslimat/i],
+  ['Taste', /taste|flavou?r|lezzet|tadı/i],
+  ['Value', /price|value|fiyat|pahalı/i],
+  ['Quality', /quality|kalite/i],
+] as const;
+const responseLimit = 2_000_000;
+
+export function isPublicProductAddress(address: string) {
+  return isIPv4(address) && !privateAddresses.check(address, 'ipv4');
+}
+
+function fields(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function wholeNumber(value: unknown) {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  if (!/^\d+$/.test(String(value))) return null;
+  const number = Number(value);
+  return Number.isSafeInteger(number) ? number : null;
+}
+
+function productNodes(value: unknown, depth = 0): Record<string, unknown>[] {
+  if (depth > 5) return [];
+  if (Array.isArray(value)) return value.slice(0, 30).flatMap(item => productNodes(item, depth + 1));
+  const sample = fields(value);
+  const type = sample['@type'];
+  if (type === 'Product' || (Array.isArray(type) && type.includes('Product'))) return [sample];
+  return [sample['@graph'], sample.mainEntity, sample.hasVariant].flatMap(item => productNodes(item, depth + 1));
+}
+
+function sameListing(value: unknown, url: URL) {
+  try {
+    if (typeof value !== 'string') return false;
+    const link = new URL(value, url.href);
+    return link.hostname.replace(/^www\./, '') === url.hostname.replace(/^www\./, '') && link.pathname.replace(/\/$/, '') === url.pathname.replace(/\/$/, '');
+  } catch { return false; }
+}
+
+function selectedOffer(product: Record<string, unknown>, url: URL, sku?: string) {
+  const offers = Array.isArray(product.offers) ? product.offers.map(fields) : [fields(product.offers)];
+  if (offers.length === 1) return offers[0];
+  const productId = product.productID ?? product.productId;
+  return offers.find(offer => sku && String(fields(offer.itemOffered).sku ?? offer.sku ?? '') === sku) ??
+    offers.find(offer => {
+      if (typeof offer.url !== 'string' || !sameListing(offer.url, url)) return false;
+      const offerUrl = new URL(offer.url, url.href);
+      return url.search ? offerUrl.search === url.search :
+        typeof productId === 'string' && offerUrl.searchParams.get('vid') === productId;
+    }) ?? {};
+}
+
+export function readWeeklyProduct(html: string, url: URL, sku?: string): WeeklyObservation | null {
+  const scripts = html.matchAll(/<script\b[^>]*\btype\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script\s*>/gi);
+  const products: Record<string, unknown>[] = [];
+  for (const match of scripts) {
+    try { products.push(...productNodes(JSON.parse(match[1]))); }
+    catch { /* A malformed block has no verifiable product data. */ }
+  }
+  const exactSku = sku ? products.filter(item => String(item.sku ?? '') === sku) : [];
+  if (sku && !exactSku.length && products.some(item => item.sku)) return null;
+  const sameUrl = products.filter(item => sameListing(item.url ?? item['@id'], url) || sameListing(fields(item.offers).url, url));
+  const selected = exactSku[0] ?? (sameUrl.length === 1 ? sameUrl[0] : products.length === 1 ? products[0] : undefined);
+  if (!selected || typeof selected.name !== 'string' || !selected.name.trim()) return null;
+
+  const offers = selectedOffer(selected, url, sku);
+  const rawPrice = offers.price;
+  const amount = (typeof rawPrice === 'string' || typeof rawPrice === 'number') && /^\d{1,9}(?:\.\d{1,4})?$/.test(String(rawPrice)) ? Number(rawPrice) : null;
+  const currency = typeof offers.priceCurrency === 'string' && /^[A-Z]{3}$/.test(offers.priceCurrency) ? offers.priceCurrency : null;
+  const availabilityKey = typeof offers.availability === 'string' ? offers.availability.split('/').pop() ?? '' : '';
+  const availability = Object.hasOwn(statuses, availabilityKey) ? statuses[availabilityKey] : null;
+  const aggregate = fields(selected.aggregateRating);
+  const rating = Number(aggregate.ratingValue);
+  const bestRating = Number(aggregate.bestRating ?? 5);
+  const reviewCount = wholeNumber(aggregate.reviewCount ?? aggregate.ratingCount);
+  const texts = (Array.isArray(selected.review) ? selected.review : [selected.review]).slice(0, 30)
+    .map(review => fields(review).reviewBody).filter((text): text is string => typeof text === 'string');
+  const themes = reviewTopics.filter(([, pattern]) => texts.filter(text => pattern.test(text)).length >= 2).map(([label]) => label);
+
+  if (amount === null && availability === null && reviewCount === null && !(rating > 0 && rating <= 5 && bestRating === 5)) return null;
+  return {
+    name: selected.name.trim().slice(0, 200), url: url.href, price: currency ? amount : null, currency,
+    availability, rating: rating > 0 && rating <= 5 && bestRating === 5 ? rating : null, reviewCount, themes,
+  };
+}
+
+type DocumentResponse = { body: string } | { redirect: string } | null;
+
+function getDocument(url: URL, address: string, signal: AbortSignal): Promise<DocumentResponse> {
+  return new Promise(resolve => {
+    const source = request({
+      hostname: address, port: 443, servername: url.hostname, method: 'GET',
+      path: url.pathname + url.search, agent: false, signal,
+      checkServerIdentity: (_hostname, certificate) => checkServerIdentity(url.hostname, certificate),
+      headers: { Host: url.host, Accept: 'text/html,application/xhtml+xml', 'Accept-Encoding': 'identity', 'User-Agent': 'SellfCompete-Weekly/1.0' },
+    }, response => {
+      const status = response.statusCode ?? 0;
+      if ([301, 302, 303, 307, 308].includes(status) && response.headers.location) {
+        response.destroy();
+        resolve({ redirect: response.headers.location });
+        return;
+      }
+      if (status !== 200 || !/text\/html|application\/xhtml\+xml/i.test(response.headers['content-type'] ?? '')) {
+        response.destroy();
+        resolve(null);
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let length = 0;
+      response.on('data', (chunk: Buffer) => {
+        length += chunk.length;
+        if (length > responseLimit) {
+          resolve(null);
+          response.destroy();
+        } else chunks.push(chunk);
+      });
+      response.on('end', () => resolve({ body: Buffer.concat(chunks).toString('utf8') }));
+      response.on('error', () => resolve(null));
+    });
+    source.on('error', () => resolve(null));
+    source.end();
+  });
+}
+
+export async function observeWeeklyProduct(link: string, signal: AbortSignal, sku?: string): Promise<WeeklyObservation | null> {
+  try {
+    let next = link;
+    for (let redirects = 0; redirects <= 2; redirects++) {
+      const safe = publicUrl(next);
+      if (!safe) return null;
+      const url = new URL(safe);
+      if (url.protocol !== 'https:' || url.port) return null;
+      const addresses = await lookup(url.hostname, { family: 4, all: true });
+      if (signal.aborted || !addresses.length || addresses.some(item => !isPublicProductAddress(item.address))) return null;
+      const response = await getDocument(url, addresses[0].address, signal);
+      if (!response) return null;
+      if ('body' in response) return readWeeklyProduct(response.body, url, sku);
+      next = new URL(response.redirect, url).href;
+    }
+  } catch { /* Unreachable or unverified product pages are skipped. */ }
+  return null;
+}

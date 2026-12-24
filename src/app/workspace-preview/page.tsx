@@ -32,14 +32,24 @@ const exampleBrands: Brand[] = [
 export default async function WorkspacePreview({ searchParams }: { searchParams: Promise<{ setup?: string; view?: string }> }) {
   if (!previewIsReadOnly()) notFound();
   const { setup, view } = await searchParams;
-  const brands = setup === 'first' ? [] : exampleBrands;
-  const initial: BrandWorkspace = { brands, selectedId: brands[0]?.id ?? null, canStart: true, firstTier: 'essential' };
+  const weekly = view === 'weekly';
+  const brands = setup === 'first' ? [] : exampleBrands.map(brand => weekly && brand.tier === 'pro' ? {
+    ...brand,
+    details: { ...brand.details, products: [
+      { name: 'Northline linen cushion cover', sku: 'NL-100', url: 'https://northline.example/linen-cover' },
+      { name: 'Northline cotton throw', sku: 'NL-200', url: 'https://northline.example/cotton-throw' },
+    ] },
+  } : brand);
+  const selected = weekly ? brands.find(brand => brand.tier === 'pro') : brands[0];
+  const initial: BrandWorkspace = { brands, selectedId: selected?.id ?? null, canStart: true, firstTier: 'essential' };
   return (
     <BrandWorkspaceProvider demo initial={initial}>
       <div className="min-h-screen bg-[#0a0a0a] text-zinc-100">
         <Header />
         <main>
-          <p className="mx-auto max-w-5xl px-4 pt-5 text-sm text-zinc-400 sm:px-8">Preview with example brand data and simulated payments.</p>
+          <p className="mx-auto max-w-5xl px-4 pt-5 text-sm text-zinc-400 sm:px-8">
+            {weekly ? 'Preview with an example brand and simulated weekly reports.' : 'Preview with example brand data and simulated payments.'}
+          </p>
           <BrandWorkspacePanel>
             <div className="mx-auto max-w-5xl px-4 py-8 sm:px-8">{view === 'audit' ? <AuditMarketPreview /> : <BrandProductCatalog />}</div>
           </BrandWorkspacePanel>

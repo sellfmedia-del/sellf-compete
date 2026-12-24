@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "schedules": {
+    "weekly-competition": {
+      "path": "/api/cron/weekly-competition",
+      "requestMethod": "POST",
+      "schedule": "0 9 * * *",
+      "timezone": "Europe/Istanbul"
+    }
+  }
+}

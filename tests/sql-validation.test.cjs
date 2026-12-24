@@ -152,3 +152,92 @@ test('brand subscriptions are isolated, grant credits once, and leave the first 
   await assert.rejects(db.query('select * from public.compete_brands'), error => error.code === '42501');
   await assert.rejects(create(other, true, 'Unauthorized', 'pro', 'sub_primary'), error => error.code === '42501');
 });
+
+test('weekly reports enforce Pro ownership, 20 products and the shared retry budget without using Audit credits', async t => {
+  const db = await migratedFixture(t);
+  await db.exec(fs.readFileSync(path.join(__dirname, '../supabase/migrations/20261223114742_brand_workspaces.sql'), 'utf8'));
+  await db.exec(fs.readFileSync(path.join(__dirname, '../supabase/migrations/20261224122805_compete_weekly_competition.sql'), 'utf8'));
+  const brands = Array.from({ length: 4 }, (_, index) => 'aaaaaaaa-aaaa-4aaa-8aaa-' + String(index+1).padStart(12, '0'));
+  const [primary, second, third, essential] = brands;
+  const products = brand => Array.from({ length: 21 }, (_, index) => ({
+    name: 'Item ' + index, sku: 'SKU-' + index, url: 'https://brand.test/' + brand + '/item-' + index,
+  }));
+  for (let i = 0; i < brands.length; i++) {
+    const brand = brands[i];
+    const user = i === 3 ? other : owner;
+    const tier = i === 3 ? 'essential' : 'pro';
+    await db.query(`insert into compete_brands(id,user_id,is_primary,details,tier,billing_status,first_payment_at,paddle_subscription_id)
+      values($1,$2,$3,$4,$5,'active',now(),$6)`,
+      [brand,user,i === 0 || i === 3,{name:'Brand ' + i,market:'Türkiye',categories:['Home'],products:products(brand)},tier,'sub_weekly' + i]);
+  }
+  await db.query("update profiles set paddle_status='active',paddle_subscription_id='sub_weekly0' where id=$1", [owner]);
+  await db.query("update profiles set paddle_status='active',paddle_subscription_id='sub_weekly3' where id=$1", [other]);
+  await db.exec('set role authenticated');
+  await assert.rejects(db.query('select * from compete_weekly_budget'), error => error.code === '42501');
+  await assert.rejects(db.query('select * from compete_weekly_claim(now(),20)'), error => error.code === '42501');
+  await db.exec('reset role; set role service_role');
+  const configure = (user, brand, sections, url, enabled) => db.query(
+    'select compete_weekly_configure($1,$2,$3,$4,$5) as state', [user, brand, sections, url, enabled],
+  ).then(result => result.rows[0].state);
+  const stateOf = brand => db.query('select compete_weekly_state($1,$2) as state', [owner, brand]).then(result => result.rows[0].state);
+  const claim = (time, number = 20) => db.query('select * from compete_weekly_claim($1,$2)', [time,number]).then(result => result.rows);
+  const finish = (job, report) => db.query('select compete_weekly_finish($1,$2,$3,$4,$5) as status',
+    [job.brand_id,job.product_url,job.week_start,job.claim_id,report]).then(result => result.rows[0].status);
+  const allowed = job => db.query('select compete_weekly_run_allowed($1,$2,$3,$4) as allowed',
+    [job.brand_id,job.product_url,job.week_start,job.claim_id]).then(result=>result.rows[0].allowed);
+  const [first] = products(primary);
+  await assert.rejects(configure(other, primary, null, first.url, true), error => error.code === '42501');
+  await assert.rejects(configure(other, essential, null, products(essential)[0].url, true), error => error.code === '42501');
+  await assert.rejects(configure(owner, primary, null, products(second)[0].url, true), error => error.code === '22023');
+  await assert.rejects(configure(owner, primary, ['reviews','reviews'], null, null), error => error.code === '22023');
+  assert.deepEqual((await configure(owner, primary, ['reviews','changes'], null, null)).sections, ['reviews','changes']);
+  assert.notDeepEqual((await stateOf(second)).sections, ['reviews','changes']);
+
+  for (const brand of [primary, second, third]) {
+    for (const product of products(brand).slice(0, 20)) await configure(owner, brand, null, product.url, true);
+  }
+  assert.equal((await stateOf(primary)).tracked.length, 20);
+  await assert.rejects(configure(owner, primary, null, products(primary).at(-1).url, true), error => error.code === '23514');
+  assert.equal((await configure(owner, primary, null, first.url, true)).tracked.length, 20);
+
+  const monday = '2026-12-28T06:00:00Z';
+  const firstWave = await claim(monday);
+  assert.equal(firstWave.length, 20);
+  const job = firstWave.find(row => row.product_url === first.url);
+  assert.ok(job);
+  assert.deepEqual(job.sections, ['reviews','changes']);
+  assert.equal(await allowed(job), true);
+  const report = {market:'TR',observedAt:monday,product:{name:'Fixture'},competitors:[],changes:[],actions:[]};
+  assert.equal(await finish(job, report), 'ready');
+  assert.equal(await finish(job, report), null);
+  const paused = firstWave.find(row => row.product_url !== first.url);
+  await configure(owner, paused.brand_id, null, paused.product_url, false);
+  assert.equal(await allowed(paused), false);
+  assert.equal(await finish(paused, report), 'failed');
+  await configure(owner, paused.brand_id, null, paused.product_url, true);
+
+  const [secondWave, thirdWave] = await Promise.all([claim(monday),claim(monday)]);
+  assert.equal(secondWave.length + thirdWave.length, 40);
+  assert.equal(new Set([...firstWave,...secondWave,...thirdWave].map(row => row.brand_id + row.product_url)).size, 60);
+  assert.deepEqual(await claim('2026-12-29T06:00:00Z'), []);
+  assert.deepEqual((await db.query('select reserved_cents from compete_weekly_budget')).rows, [{reserved_cents:180}]);
+  assert.equal((await stateOf(primary)).reports.find(entry=>entry.product_url===first.url).status, 'ready');
+
+  await db.query("update compete_brands set billing_status='canceled' where id in ($1,$2)", [second,third]);
+  await assert.rejects(configure(owner, second, ['changes'], null, null), error => error.code === '42501');
+  const nextWeek = '2027-01-04T06:00:00Z';
+  const nextJobs = await claim(nextWeek);
+  const [failed] = nextJobs;
+  assert.ok(failed);
+  assert.equal(nextJobs.length, 20);
+  assert.ok(nextJobs.every(row => row.brand_id === primary));
+  assert.equal(nextJobs.find(row=>row.product_url===first.url).previous_report.market, 'TR');
+  assert.equal(await finish(failed, null), 'failed');
+  assert.deepEqual(await claim(nextWeek), []);
+  const retryJobs = await claim('2027-01-05T06:00:00Z');
+  assert.ok(retryJobs.some(row => row.product_url === failed.product_url));
+  assert.notEqual(retryJobs.find(row => row.product_url === failed.product_url).claim_id, failed.claim_id);
+  assert.equal(await finish(failed, report), null);
+  assert.deepEqual((await db.query('select credits from profiles where id in ($1,$2) order by credits', [owner,other])).rows, [{credits:1},{credits:2}]);
+  assert.equal((await db.query('select count(*)::int as total from credit_transactions')).rows[0].total, 0);
+});
