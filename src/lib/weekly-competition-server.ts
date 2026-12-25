@@ -44,7 +44,7 @@ export async function readWeeklyState(admin: SupabaseClient, userId: string, bra
 
 type Discovery = { url: string; raw: string };
 
-async function discoverCompetitors(query: string, market: AuditMarket, channels: string[], signal: AbortSignal): Promise<Discovery[]> {
+async function discoverCompetitors(query: string, market: AuditMarket, channels: string[], signal: AbortSignal, trendyolCategory = false): Promise<Discovery[]> {
   const key = process.env.TAVILY_API_KEY;
   if (!key) return [];
   try {
@@ -52,8 +52,10 @@ async function discoverCompetitors(query: string, market: AuditMarket, channels:
     const response = await fetch('https://api.tavily.com/search', {
       method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        query: [query, market.label, channels.join(', '), market.code === 'TR'
-          ? 'fiyat yorum en çok satan karşılaştırılabilir ürünler kategori sayfası' : 'comparable products bestselling price reviews'].join(' '),
+        query: trendyolCategory ? `${query} Trendyol ürünlerinin listelendiği resmi kategori sayfası` :
+          [query, market.label, channels.join(', '), market.code === 'TR'
+            ? 'fiyat yorum en çok satan karşılaştırılabilir ürünler kategori sayfası' : 'comparable products bestselling price reviews'].join(' '),
+        ...(trendyolCategory ? { include_domains:['trendyol.com'] } : {}),
         country: market.code === 'TR' ? 'turkey' : market.label.toLowerCase(),
         search_depth: 'basic', auto_parameters: false, include_answer: false, include_raw_content: 'markdown', max_results: 20,
       }),
@@ -92,26 +94,39 @@ async function trendyolDataset(input: Record<string, unknown>, cap: string, sign
   } catch { return []; }
 }
 
-function discoverTrendyolCategory(discovered: Discovery[], previous: WeeklyReport | null) {
-  const oldRank = previous?.competition?.ownOffers.flatMap(item => item.demand ?? [])
-    .find(item => item.kind === 'rank' && item.metric === 'bestselling' && publicUrl(item.url) && new URL(item.url).searchParams.get('sst') === 'BEST_SELLER');
-  if (oldRank) return trendyolCompetitionCategory(oldRank.url);
-  for (const result of discovered) {
-    const category = trendyolCompetitionCategory(result.url);
-    if (category) return category;
+function priorTrendyolCategory(previous: WeeklyReport | null) {
+  if (!previous?.competition) return undefined;
+  for (const offer of [...previous.competition.ownOffers, ...previous.competitors]) {
+    for (const item of offer.demand ?? []) {
+      const category = item.kind === 'rank' && item.metric === 'bestselling' && trendyolCompetitionCategory(item.url);
+      if (category && new URL(item.url).searchParams.get('sst') === 'BEST_SELLER') return category;
+    }
   }
+}
+
+export function rankTrendyolCategories(discovered: Discovery[], terms: string[], ownLinks: string[]) {
+  const owned = new Set(ownLinks.flatMap(url => trendyolCompetitionProductId(url) ?? []));
+  return discovered.flatMap(result => {
+    const url = trendyolCompetitionCategory(result.url);
+    if (!url) return [];
+    const matches = [...result.raw.matchAll(/\/(?:[a-z0-9-]+)\/([a-z0-9-]+)-p-(\d+)\b/gi)];
+    const productIds = new Set(matches.filter(([, slug]) => hasComparableProductName(slug.replaceAll('-', ' '), terms))
+      .map(([, , id]) => id));
+    const includesOwned = [...productIds].some(id => owned.has(id));
+    return productIds.size ? [{ url, includesOwned, listings:productIds.size }] : [];
+  }).sort((left, right) => Number(right.includesOwned) - Number(left.includesOwned) || right.listings - left.listings);
 }
 
 async function observeTrendyol(query: string, brand: string, known: string[], category: string | undefined, signal: AbortSignal, onDemand: boolean) {
   if (!category) return readTrendyolListings(await trendyolDataset({
     searchQueries:[query], startUrls:known.filter(isTrendyolProduct).slice(0, 5), maxResults:onDemand ? 16 : 10,
     includeReviews:true, maxReviewsPerProduct:onDemand ? 5 : 2, reviewSort:'newest',
-  }, onDemand ? '0.08' : '0.02', signal, onDemand ? '24' : '16'));
+  }, onDemand ? '0.063' : '0.02', signal, onDemand ? '24' : '16'));
 
   // Weekly maximum is $0.0298: one Tavily basic search ($0.008), listings ($0.0192) and reviews ($0.0026).
   const ranked = readTrendyolListings(await trendyolDataset({
     startUrls:[category], sort:'bestSeller', maxResults:onDemand ? 100 : 48,
-  }, onDemand ? '0.04' : '0.0192', signal, onDemand ? '17' : '12'), category);
+  }, onDemand ? '0.038' : '0.0192', signal, onDemand ? '17' : '12'), category);
   const comparable = ranked.filter(item => hasComparableProductName(item.name, query.split(' ')));
   const owned = comparable.filter(item => normalizedText(item.brand ?? '') === normalizedText(brand));
   const rivals = comparable.filter(item => !owned.includes(item));
@@ -152,8 +167,15 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
   const hasTrendyol = market.code === 'TR' && (channels.includes('Trendyol') || isTrendyolProduct(job.product_url));
   const target = observeWeeklyProduct(job.product_url, signal, job.product.sku);
 
-  const discovered = await discoverCompetitors(query, market, channels, signal);
-  const category = hasTrendyol ? discoverTrendyolCategory(discovered, previous) : undefined;
+  const priorCategory = hasTrendyol ? priorTrendyolCategory(previous) : undefined;
+  const needsCategory = hasTrendyol && !priorCategory;
+  const [primary, otherChannels] = await Promise.all([
+    discoverCompetitors(query, market, channels, signal, needsCategory),
+    onDemand && needsCategory && channels.some(channel => channel !== 'Trendyol')
+      ? discoverCompetitors(query, market, channels, signal) : Promise.resolve([]),
+  ]);
+  const discovered = [...primary, ...otherChannels];
+  const category = priorCategory ?? (needsCategory ? rankTrendyolCategories(primary, initialTerms, actorLinks)[0]?.url : undefined);
   const actor = hasTrendyol ? observeTrendyol(query, job.brand_name, actorLinks, category, signal, onDemand) : Promise.resolve([]);
   const raw = new Map(discovered.map(item => [canonicalUrl(item.url), item.raw]));
   const candidates = [...known, ...discovered.map(item => item.url)].filter((url, index, all) => !trendyolCompetitionCategory(url) &&

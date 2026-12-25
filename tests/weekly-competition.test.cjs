@@ -513,6 +513,21 @@ test('category sale ranks require the explicitly sorted Trendyol category and re
   assert.equal(hasComparableProductName('Karadut & Karamürver & Ahududu Özü', ['karadut','ozu']), false);
 });
 
+test('Trendyol discovery selects a linked category containing the tracked and comparable listings', () => {
+  const { rankTrendyolCategories } = require('../src/lib/weekly-competition-server.ts');
+  const store = 'https://www.trendyol.com';
+  const tracked = `${store}/zuhre-ana/karadut-ozu-670-gr-p-712245449`;
+  const general = `${store}/gida-ve-icecek-x-c103946`;
+  const exact = `${store}/gurme-ve-organik-urunler-x-c103996`;
+  const rival = `${store}/havran-kocaseyit/karadut-ozu-1350-g-p-198702202`;
+  const mixed = `${store}/another/karadut-ve-karamurver-ozu-p-121`;
+  const ranked = rankTrendyolCategories([
+    { url:general, raw:rival }, { url:exact, raw:`[Your product](${tracked}) [Rival](${rival}) [Repeat](${rival}) [Bundle](${mixed})` },
+    { url:`${store}/cakil-tasi-x-c103`,raw:mixed },
+  ], ['karadut','ozu'], [tracked]);
+  assert.deepEqual(ranked, [{ url:exact, includesOwned:true, listings:2 }, { url:general, includesOwned:false, listings:1 }]);
+});
+
 test('newcomers need release evidence and a real best-seller rank improvement in the same category', () => {
   const { buildCompetitionEvidence, selectCompetition } = require('../src/lib/competition-evidence.ts');
   const { own, rivals } = verifiedFixture();
