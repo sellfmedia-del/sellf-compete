@@ -1,63 +1,37 @@
-const fs = require('node:fs');
-const ts = require('typescript');
-
 async function main() {
   if (process.env.VERCEL_ENV !== 'preview') return;
-  const configured = { tavily: Boolean(process.env.TAVILY_API_KEY), apify: Boolean(process.env.APIFY_API_TOKEN) };
-  console.log('COMPETE_PILOT_SOURCES', JSON.stringify(configured));
-  if (!configured.tavily || !configured.apify) return;
-  require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(
-    fs.readFileSync(filename, 'utf8'),
-    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }
-  ).outputText, filename);
-  const { collectWeeklyReport } = require('../src/lib/weekly-competition-server.ts');
-  const own = 'https://www.trendyol.com/zuhre-ana/karadut-ozu-670-gr-p-712245449';
-  const pilot = {
-    product_url: own, brand_name: 'Zühre Ana', market: 'TR', categories: ['Meyve özleri'],
-    marketplaces: ['Trendyol','Hepsiburada','amazon.com.tr'],
-    product: { name: 'Zühre Ana Karadut Özü 670 g', sku: 'KARADUT-PREVIEW' }, alternateUrls: [own], previous_report: null
+  const tavily = process.env.TAVILY_API_KEY;
+  const apify = process.env.APIFY_API_TOKEN;
+  const queries = [
+    { query:'karadut özü Trendyol ürünlerinin listelendiği resmi kategori sayfası', include_domains:['trendyol.com'] },
+    { query:'Gurme ve Organik Ürünler Trendyol alışveriş kategori sayfası', include_domains:['trendyol.com'] },
+    { query:'karadut özü Trendyol ürün, fiyat, kategori, satış sıralaması', include_domains:['trendyol.com'] }
+  ];
+  const validate = async () => {
+    if (!apify) return console.log('COMPETE_DIAG_APIFY_KEY missing');
+    const response = await fetch('https://api.apify.com/v2/users/me', {
+      headers:{Authorization:'Bearer '+apify},redirect:'error',signal:AbortSignal.timeout(12000)
+    });
+    console.log('COMPETE_DIAG_APIFY_KEY', response.status);
   };
-  const originalFetch = global.fetch;
-  global.fetch = async (input, options) => {
-    const url = new URL(input);
-    const result = await originalFetch(input, options);
-    if (url.hostname === 'api.tavily.com') {
-      const body = await result.clone().json().catch(() => ({}));
-      const categoryLinks = (Array.isArray(body.results) ? body.results : []).flatMap(item => {
-        try {
-          const hit = new URL(item.url);
-          return hit.hostname === 'www.trendyol.com' && /-x-c\d+\/?$/.test(hit.pathname) ? [hit.pathname] : [];
-        } catch { return []; }
-      });
-      console.log('COMPETE_PILOT_TAVILY', JSON.stringify({ status:result.status, hits:Array.isArray(body.results) ? body.results.length : 0, categoryLinks }));
-    }
-    if (url.hostname === 'api.apify.com') {
-      const request = JSON.parse(options.body);
-      const body = await result.clone().json().catch(() => []);
-      console.log('COMPETE_PILOT_APIFY', JSON.stringify({
-        status:result.status, items:Array.isArray(body) ? body.length : 0,
-        mode:request.reviewsOnly ? (request.reviewRatings ? 'critical reviews' : 'recent reviews') : request.sort === 'bestSeller' ? 'category' : 'products',
-        cap:url.searchParams.get('maxTotalChargeUsd')
-      }));
-    }
-    return result;
+  const lookup = async (input, index) => {
+    if (!tavily) return;
+    const response = await fetch('https://api.tavily.com/search', {
+      method:'POST',headers:{Authorization:'Bearer '+tavily,'Content-Type':'application/json'},redirect:'error',
+      signal:AbortSignal.timeout(12000),
+      body:JSON.stringify({ search_depth:'basic',country:'turkey',auto_parameters:false,max_results:20,include_raw_content:'markdown',...input })
+    });
+    const data = await response.json().catch(() => ({}));
+    const hits = Array.isArray(data.results) ? data.results : [];
+    const paths = hits.flatMap(item => {
+      try { const u = new URL(item.url);return /-x-c\d+\/?$/.test(u.pathname) ? [u.pathname] : []; }
+      catch { return []; }
+    });
+    const linked = hits.flatMap(item => [...String(item.raw_content ?? '').slice(0,100000)
+      .matchAll(/(?:https:\/\/www\.trendyol\.com)?(\/[a-z0-9-]+-x-c\d+)\b/ig)].map(x=>x[1]));
+    console.log('COMPETE_DIAG_CATEGORY', JSON.stringify({ index,status:response.status,n:hits.length,paths,linked:[...new Set(linked)].slice(0,25) }));
   };
-  for (const manual of [false, true]) {
-    try {
-      const report = await collectWeeklyReport(pilot, manual);
-      console.log('COMPETE_PILOT_REPORT', JSON.stringify({
-        manual, verified:report.competition.coverage.verified, channels:report.competition.coverage.channelsWithOffers,
-        withPrice:report.competitors.filter(item => item.price != null).length,
-        withCampaign:report.competitors.filter(item => item.promotions?.length).length,
-        ownPositive:report.competition.productFeedback.topics.filter(topic=>topic.positive).length,
-        ownNegative:report.competition.productFeedback.topics.filter(topic=>topic.negative).length,
-        categoryPositive:report.competition.categoryFeedback.topics.filter(topic=>topic.positive).length,
-        categoryNegative:report.competition.categoryFeedback.topics.filter(topic=>topic.negative).length
-      }));
-    } catch (error) {
-      console.log('COMPETE_PILOT_REPORT', JSON.stringify({ manual, reason: error.name === 'CompetitionCoverageError' ? error.message : 'Unexpected source or runtime error' }));
-    }
-  }
+  await Promise.allSettled([validate(),...queries.map((query,i)=>lookup(query,i))]);
 }
 
-main().catch(() => { console.log('COMPETE_PILOT_REPORT', JSON.stringify({ reason:'Unexpected diagnostic error' })); });
+main().catch(() => { console.log('COMPETE_DIAG_RUNTIME_ERROR'); });
