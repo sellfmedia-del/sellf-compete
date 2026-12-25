@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { findAuditMarket, type AuditMarket } from './audit-markets';
 import { catalogItems } from './product-hub';
-import { buildCompetitionEvidence, hasComparableProductName, marketAcceptsListing, MIN_VERIFIED_RIVALS, normalizedText, packFromLabel, productChannel, productTerms, selectCompetition } from './competition-evidence';
+import { buildCompetitionEvidence, hasComparableProductName, hasReviewThemes, marketAcceptsListing, MIN_VERIFIED_RIVALS, normalizedText, packFromLabel, productChannel, productTerms, selectCompetition } from './competition-evidence';
 import { isTrendyolProduct, mergeMarketplaceObservations, readPublishedMarketplaceBlock, readTrendyolListings, trendyolCompetitionCategory, trendyolCompetitionProductId, trendyolCompetitionReviews } from './marketplace-competition-source';
 import type { BrandProduct } from './brand-catalog';
 import { canonicalUrl } from './arena-data';
@@ -160,6 +160,7 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
   const channels = job.marketplaces ?? [];
   const previous = job.previous_report?.market === market.code &&
     (!job.previous_report.sku || job.previous_report.sku === job.product.sku) ? job.previous_report : null;
+  if (onDemand && !previous?.competition) throw new CompetitionCoverageError('A verified weekly observation is needed before an on-demand comparison.');
   const known = [...(job.alternateUrls ?? []), ...(previous?.competition?.ownOffers.map(item => item.url) ?? []),
     ...(previous?.competitors.map(item => item.url) ?? [])]
     .flatMap(value => { const url = publicUrl(value); return url?.startsWith('https:') ? [url] : []; });
@@ -193,13 +194,13 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
   const ownedListing = merged.find(item => canonicalUrl(item.url) === canonicalUrl(job.product_url));
   const original = own && ownedListing ? mergeMarketplaceObservations([ownedListing, hydrate(own)])[0] : own ? hydrate(own) : ownedListing;
   const complete = (item: WeeklyObservation) => marketAcceptsListing(item.url, market.code, market.amazonHost) &&
-    item.price !== null && !!item.currency && !!item.availability && item.rating !== null && item.reviewCount !== null;
+    item.price !== null && !!item.currency && !!item.availability && item.rating !== null && item.reviewCount !== null && Array.isArray(item.promotions);
   const pack = original?.netContent ?? packFromLabel(job.product.name);
   const alternate = pack && merged.find(item => complete(item) && normalizedText(item.brand ?? '') === normalizedText(job.brand_name) &&
     item.netContent?.unit === pack.unit && item.netContent.amount === pack.amount && hasComparableProductName(item.name, initialTerms));
   const product = original && complete(original) ? original : alternate;
   if (!product) {
-    throw new CompetitionCoverageError('The product price, availability and customer rating could not all be verified.');
+    throw new CompetitionCoverageError('The product price, availability, customer ratings and public promotions could not all be verified.');
   }
   const found = selectCompetition(product, merged.filter(item => marketAcceptsListing(item.url, market.code, market.amazonHost)),
     job.brand_name, initialTerms, channels);
@@ -208,10 +209,16 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
   }
   const competition = buildCompetitionEvidence(found, previous);
   if (competition.productFeedback.sampled < 2 || competition.categoryFeedback.sampled < 5 ||
-    found.competitors.filter(item => item.feedback?.sampled).length < 3) {
-    throw new CompetitionCoverageError('The public sources did not provide enough rated reviews for the product and category comparison.');
+    found.competitors.filter(item => item.feedback?.sampled).length < MIN_VERIFIED_RIVALS ||
+    !hasReviewThemes(competition.productFeedback) || !hasReviewThemes(competition.categoryFeedback)) {
+    throw new CompetitionCoverageError('Positive and negative review themes could not both be verified for the product and category.');
   }
-  return { ...buildWeeklyReport(market.code, product, found.competitors, previous), sku: job.product.sku, competition };
+  const phase = competition.comparison?.ready ? 'report' : 'observation';
+  if (onDemand && phase !== 'report') {
+    if (competition.comparison?.unresolvedLaunches) throw new CompetitionCoverageError('Launch dates could not be verified for all fast-rising rivals.');
+    throw new CompetitionCoverageError(`A comparison needs verified price and demand history for your product and at least ${MIN_VERIFIED_RIVALS} rival products.`);
+  }
+  return { ...buildWeeklyReport(market.code, product, found.competitors, previous), sku: job.product.sku, phase, competition };
 }
 
 async function finishWeeklyJob(admin: SupabaseClient, job: WeeklyJob) {
@@ -224,7 +231,7 @@ async function finishWeeklyJob(admin: SupabaseClient, job: WeeklyJob) {
   }) : null;
   const { data, error } = await admin.rpc('compete_weekly_finish', { ...claim, p_report: report });
   if (error) throw new Error('Weekly report result could not be persisted.');
-  return data === 'ready';
+  return data === 'ready' && report?.phase === 'report';
 }
 
 export async function refreshWeeklyReports(admin: SupabaseClient) {

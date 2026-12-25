@@ -67,12 +67,13 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
   error: string; tracked: boolean; categoryLabel?: string;
 }) {
   const [selection, setSelection] = useState('');
-  const ready = entries.filter((entry): entry is WeeklyReportEntry & { report: WeeklyReport } => entry.status === 'ready' && !!entry.report);
+  const observations = entries.filter((entry): entry is WeeklyReportEntry & { report: WeeklyReport } => entry.status === 'ready' && !!entry.report);
+  const ready = observations.filter(entry => entry.report.phase !== 'observation');
   const reportKey = (entry: typeof ready[number]) => entry.id ?? (entry.report.observedAt + '|' + entry.product_url);
   const selected = ready.find(entry => reportKey(entry) === selection) ?? ready[0];
   const report = selected?.report;
   const latestAttempt = entries.find(entry => entry.source !== 'manual');
-  const previous = ready.find(entry => entry.report.observedAt === report?.previousAt && entry.product_url === selected?.product_url)?.report;
+  const previous = observations.find(entry => entry.report.observedAt === report?.previousAt && entry.product_url === selected?.product_url)?.report;
   const comparison = report && compareWeeklyProduct(report, previous);
   const showOffer = !!report?.competition || (selected?.sections.includes('competitors') ?? false);
   const showChanges = !!report?.competition || (selected?.sections.includes('changes') ?? false);
@@ -86,7 +87,7 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
         <div>
           <h2 id="weekly-product-title" className="text-xl font-bold">Competition reports</h2>
           {report && <p className="mt-1 text-sm text-zinc-400">{market?.label ?? report.market} · {selected?.source === 'manual' ? 'On demand' : 'Weekly'} · Observed {shortDate(report.observedAt)}</p>}
-          {report && !report.competition && <p className="mt-1 text-xs text-zinc-400">Archive · Earlier report format</p>}
+          {report && !report.phase && <p className="mt-1 text-xs text-zinc-400">Archive · Earlier report format</p>}
         </div>
         {ready.length > 0 && (
           <label className="block min-w-44 text-sm text-zinc-300">
@@ -100,6 +101,7 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
       </div>
       {latestAttempt?.status === 'running' && <p role="status" className="text-sm text-amber-200">Update in progress for the week of {shortDate(latestAttempt.week_start)}.</p>}
       {latestAttempt?.status === 'failed' && <p role="status" className="text-sm text-amber-200">A complete set of product and competitor evidence could not be verified for the week of {shortDate(latestAttempt.week_start)}.{report && ' The latest saved report is available below.'}</p>}
+      {latestAttempt?.report?.phase === 'observation' && <p role="status" className="text-sm text-amber-200">Verified observation saved on {shortDate(latestAttempt.report.observedAt)}. A report requires price and demand history for at least five rivals and launch evidence for fast-rising products.</p>}
       {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
       {isLoading && <p role="status" className="text-sm text-zinc-400">Loading weekly reports…</p>}
       {!report && !isLoading && !error && <p className={panel + ' text-sm text-zinc-400'}>{tracked ? 'Waiting for the first verified weekly report.' : 'Turn on weekly tracking to start building this product’s history.'}</p>}

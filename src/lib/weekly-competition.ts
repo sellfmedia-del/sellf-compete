@@ -41,6 +41,7 @@ export type WeeklyChange = {
 };
 export type WeeklyReport = {
   sku?: string;
+  phase?: 'observation' | 'report';
   competition?: CompetitionEvidence;
   market: string;
   observedAt: string;

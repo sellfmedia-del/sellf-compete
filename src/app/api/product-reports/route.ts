@@ -74,7 +74,7 @@ export async function POST(request: Request) {
       return null;
     });
     const { data: final, error: saveError } = await admin.rpc('compete_on_demand_finish', {
-      p_user_id: user.id, p_request_id: requestId, p_report: report,
+      p_user_id: user.id, p_request_id: requestId, p_report: report?.phase === 'report' ? report : null,
     });
     if (saveError) throw saveError;
     if (final === 'failed' && coverageFailure) throw new AccessError(coverageFailure + ' No credit was used for this run.', 422, 'REPORT_FAILED');

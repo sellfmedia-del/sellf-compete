@@ -103,8 +103,11 @@ export function readTrendyolListings(input: unknown, bestsellerCategory?: string
       availability:row.inStock === true ? 'in stock' as const : row.inStock === false ? 'out of stock' as const : null,
       rating:ratingOf(row.rating), reviewCount:written ?? countOf(row.ratingCount), reviewCountKind:written !== null ? 'reviews' as const : 'ratings' as const,
       netContent:packFromLabel(name), feedback, themes:feedback?.topics.map(topic => topic.topic) ?? [],
-      demand:uniqueDemand(demand), promotions:[...new Set(promotions)].slice(0, 6),
-      newRelease: Array.isArray(row.badges) && row.badges.some(label => /^(yeni urun|yeni sezon|new arrival|new release)$/.test(normalizedText(text(label)))) }];
+      demand:uniqueDemand(demand),
+      ...(promotions.length || (Array.isArray(row.promotions) && row.promotions.length === 0 && row.hasCoupon === false)
+        ? { promotions:[...new Set(promotions)].slice(0, 6) } : {}),
+      ...(Array.isArray(row.badges) && row.badges.some(label => /^(yeni urun|yeni sezon|new arrival|new release)$/.test(normalizedText(text(label))))
+        ? { newRelease:true } : {}) }];
   });
 }
 
@@ -135,7 +138,8 @@ export function readPublishedMarketplaceBlock(raw: string, item: WeeklyObservati
   });
   const promos = visible.map(line => line.replace(/^\*{1,2}|\*{1,2}$/g, ''))
     .filter(line => line.length < 100 && /^(sepette (?:%\d+|\d+\s*tl) indirim|\d+(?:[.,]\d+)?\s*tl kupon|[2-9] al [1-8] ode|kupon firsati|flash sale)\b/i.test(normalizedText(line)));
-  return { ...item, demand: uniqueDemand([...(item.demand ?? []), ...signals]), promotions: [...new Set([...(item.promotions ?? []), ...promos])].slice(0, 6) };
+  return { ...item, demand: uniqueDemand([...(item.demand ?? []), ...signals]),
+    ...(promos.length ? { promotions: [...new Set([...(item.promotions ?? []), ...promos])].slice(0, 6) } : {}) };
 }
 
 export function mergeMarketplaceObservations(list: WeeklyObservation[]): WeeklyObservation[] {
@@ -155,8 +159,8 @@ export function mergeMarketplaceObservations(list: WeeklyObservation[]): WeeklyO
       reviewCountKind: currentReviews ? current.reviewCountKind : item.reviewCountKind, netContent: current.netContent ?? item.netContent,
       feedback: (current.feedback?.sampled ?? 0) >= (item.feedback?.sampled ?? 0) ? current.feedback : item.feedback,
       demand: uniqueDemand([...(current.demand ?? []), ...(item.demand ?? [])]),
-      promotions: [...new Set([...(current.promotions ?? []), ...(item.promotions ?? [])])].slice(0, 6),
-      releasedAt: current.releasedAt ?? item.releasedAt, newRelease: current.newRelease || item.newRelease,
+      ...(current.promotions || item.promotions ? { promotions: [...new Set([...(current.promotions ?? []), ...(item.promotions ?? [])])].slice(0, 6) } : {}),
+      releasedAt: current.releasedAt ?? item.releasedAt, newRelease: current.newRelease === true || item.newRelease === true ? true : current.newRelease ?? item.newRelease,
     });
   }
   return [...merged.values()];

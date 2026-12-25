@@ -1,5 +1,6 @@
 import { canonicalUrl } from './arena-data';
-import { amazonMarketplace } from './input-validation';
+import { amazonMarketplace, publicUrl } from './input-validation';
+import { priceComparable } from './weekly-product-comparison';
 import type { WeeklyObservation, WeeklyReport } from './weekly-competition';
 
 export const MIN_VERIFIED_RIVALS = 5;
@@ -20,6 +21,8 @@ export type ReportCoverage = {
   relevant: number;
   verified: number;
 };
+type TrendListing = Pick<WeeklyObservation, 'name' | 'url' | 'demand' | 'releasedAt' | 'newRelease'>;
+type Newcomer = { name: string; url: string; before: number; after: number; scope: string; sales?: true; atLeast?: true };
 export type CompetitionEvidence = {
   coverage: ReportCoverage;
   ownOffers: WeeklyObservation[];
@@ -27,8 +30,10 @@ export type CompetitionEvidence = {
   productFeedback: Feedback;
   categoryFeedback: Feedback;
   brands: { name: string; count: number; channels: string[]; url: string }[];
-  newcomers: { name: string; url: string; before: number; after: number; scope: string }[];
+  newcomers: Newcomer[];
   trendAvailable: boolean;
+  trendListings?: TrendListing[];
+  comparison?: { matchedRivals: number; unresolvedLaunches: number; ready: boolean };
 };
 
 export const TR_CHANNELS: Record<string, string> = {
@@ -131,7 +136,13 @@ export function demandFromText(text: string, url: string): DemandEvidence | unde
 }
 
 export function hasMarketEvidence(item: WeeklyObservation) {
-  return item.demand?.some(evidence => evidence.kind === 'sales' || evidence.metric === 'bestselling') ?? false;
+  const channel = productChannel(item.url);
+  return channel !== 'Website' && (item.demand?.some(evidence => {
+    const source = publicUrl(evidence.url);
+    if (!source?.startsWith('https:') || productChannel(source) !== channel) return false;
+    if (evidence.kind === 'sales') return Number.isSafeInteger(evidence.units) && evidence.units > 0 && !!evidence.period.trim();
+    return evidence.metric === 'bestselling' && Number.isSafeInteger(evidence.position) && evidence.position > 0 && !!evidence.scope.trim();
+  }) ?? false);
 }
 
 const topics = [
@@ -174,6 +185,10 @@ export function combineFeedback(list: WeeklyObservation[]): Feedback {
       return positive || negative ? [{ topic, positive, negative }] : [];
     }),
   };
+}
+
+export function hasReviewThemes(feedback: Feedback) {
+  return feedback.topics.some(topic => topic.positive > 0) && feedback.topics.some(topic => topic.negative > 0);
 }
 
 function fullOffer(item: WeeklyObservation, currency: string | null) {
@@ -220,6 +235,7 @@ export function selectCompetition(main: WeeklyObservation, list: WeeklyObservati
   const competitors = [...new Set([...firstPerChannel.values(), ...matches])].slice(0, MAX_VERIFIED_RIVALS);
   return {
     competitors, ownOffers: [...owned.values()],
+    trendListings: matches.slice(0, 40).map(({ name, url, demand, releasedAt, newRelease }) => ({ name, url, demand, releasedAt, newRelease })),
     coverage: {
       selectedChannels: channels, channelsWithOffers: [...new Set([...competitors, ...owned.values()].map(item => productChannel(item.url)))],
       candidates: list.length, relevant, verified: competitors.length,
@@ -227,28 +243,58 @@ export function selectCompetition(main: WeeklyObservation, list: WeeklyObservati
   };
 }
 
+function compareDemand(item: TrendListing, prior: TrendListing | undefined) {
+  const movements: { change: Newcomer; fast: boolean }[] = [];
+  for (const evidence of item.demand ?? []) {
+    const source = canonicalUrl(evidence.url);
+    if (!source) continue;
+    for (const older of prior?.demand ?? []) {
+      if (canonicalUrl(older.url) !== source) continue;
+      if (evidence.kind === 'rank' && older.kind === 'rank' && evidence.metric === 'bestselling' && older.metric === 'bestselling' &&
+        normalizedText(older.scope) === normalizedText(evidence.scope)) {
+        movements.push({ change:{ name:item.name,url:item.url,before:older.position,after:evidence.position,scope:evidence.scope },
+          fast:older.position - evidence.position >= Math.max(5, older.position * 0.25) });
+      }
+      if (evidence.kind === 'sales' && older.kind === 'sales' && !older.atLeast && normalizedText(older.period) === normalizedText(evidence.period)) {
+        const fast = evidence.units - older.units >= Math.max(5, older.units * 0.25);
+        if (!evidence.atLeast || fast) movements.push({ change:{ name:item.name,url:item.url,before:older.units,after:evidence.units,
+          scope:evidence.period,sales:true,...(evidence.atLeast ? { atLeast:true } : {}) }, fast });
+      }
+    }
+  }
+  return movements;
+}
+
 export function buildCompetitionEvidence(current: ReturnType<typeof selectCompetition>, previous?: WeeklyReport | null): CompetitionEvidence {
-  const { competitors, ownOffers, coverage } = current;
+  const { competitors, ownOffers, coverage, trendListings } = current;
   const previousRivals = new Map(previous?.competitors.map(item => [canonicalUrl(item.url), item]));
+  const previousTrend = new Map((previous?.competition?.trendListings ?? previous?.competitors)?.map(item => [canonicalUrl(item.url), item]));
   const priorDate = previous ? Date.parse(previous.observedAt) : NaN;
-  const elapsed = Date.now() - priorDate;
-  const comparableWindow = elapsed >= 86_400_000 && elapsed <= 31 * 86_400_000 && !!previous?.competition;
-  const rankPairs = comparableWindow ? competitors.flatMap(item => {
-    const prior = previousRivals.get(canonicalUrl(item.url));
-    return (item.demand ?? []).flatMap(rank => {
-      if (rank.kind !== 'rank' || rank.metric !== 'bestselling') return [];
-      const old = prior?.demand?.find(candidate => candidate.kind === 'rank' &&
-        candidate.metric === 'bestselling' && normalizedText(candidate.scope) === normalizedText(rank.scope));
-      return old?.kind === 'rank' ? [{ item, before: old.position, after: rank.position, scope: rank.scope }] : [];
-    });
-  }) : [];
-  const trendAvailable = rankPairs.length > 0;
-  const newcomers = new Map<string, CompetitionEvidence['newcomers'][number]>();
-  for (const { item, before, after, scope } of rankPairs) {
-    const launch = Date.parse(item.releasedAt ?? '');
-    const recent = item.newRelease || (launch > 0 && Date.now() - launch >= 0 && Date.now() - launch <= 60 * 86_400_000);
-    if (recent && before - after >= Math.max(5, before * 0.25) && !newcomers.has(item.url)) {
-      newcomers.set(item.url, { name: item.name, url: item.url, before, after, scope });
+  const now = Date.now();
+  const elapsed = now - priorDate;
+  const comparableWindow = elapsed > 0 && elapsed <= 31 * 86_400_000 && !!previous?.competition;
+  const newcomers: Newcomer[] = [];
+  let trendAvailable = false;
+  let unresolvedLaunches = 0;
+  const comparablePrices = new Set(competitors.filter(item => priceComparable(item, previousRivals.get(canonicalUrl(item.url))))
+    .map(item => canonicalUrl(item.url)));
+  let matchedRivals = 0;
+  const tracked = ownOffers[0];
+  const trackedPrice = comparableWindow && canonicalUrl(tracked.url) === canonicalUrl(previous?.product.url) && priceComparable(tracked, previous?.product);
+  if (comparableWindow) {
+    for (const item of trendListings) {
+      const key = canonicalUrl(item.url);
+      const signals = compareDemand(item, previousTrend.get(key));
+      if (signals.length) {
+        trendAvailable = true;
+        if (comparablePrices.has(key)) matchedRivals++;
+      }
+      const fast = signals.find(signal => signal.fast);
+      if (!fast) continue;
+      const launch = Date.parse(item.releasedAt ?? '');
+      const recent = Number.isFinite(launch) && launch <= now ? now - launch <= 60 * 86_400_000 : item.newRelease;
+      if (recent === true) newcomers.push(fast.change);
+      if (recent === undefined) unresolvedLaunches++;
     }
   }
   const brands = new Map<string, { name: string; count: number; channels: string[]; url: string }>();
@@ -263,6 +309,7 @@ export function buildCompetitionEvidence(current: ReturnType<typeof selectCompet
   return {
     coverage, ownOffers, previousOwnOffers: previous?.competition?.ownOffers ?? (previous ? [previous.product] : undefined),
     productFeedback: combineFeedback(ownOffers), categoryFeedback: combineFeedback(competitors),
-    brands: [...brands.values()].sort((a, b) => b.count - a.count), newcomers: [...newcomers.values()], trendAvailable,
+    brands: [...brands.values()].sort((a, b) => b.count - a.count), newcomers, trendAvailable, trendListings,
+    comparison: { matchedRivals, unresolvedLaunches, ready: trackedPrice && matchedRivals >= MIN_VERIFIED_RIVALS && unresolvedLaunches === 0 },
   };
 }

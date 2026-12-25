@@ -91,11 +91,11 @@ export default function CompetitionEvidencePanel({ evidence, rivals }: { evidenc
       {evidence.newcomers.length ? <ul className="divide-y divide-zinc-800">
         {evidence.newcomers.map(item => <li className="flex flex-wrap justify-between gap-2 py-2 text-sm" key={item.url}>
           <ProductSource url={item.url}>{item.name}</ProductSource>
-          <span>#{item.before} → #{item.after} · {item.scope}</span>
+          <span>{item.sales ? `${item.before} → ${item.atLeast ? 'at least ' : ''}${item.after} sold` : `#${item.before} → #${item.after}`} · {item.scope}</span>
         </li>)}
       </ul> : <p className="text-sm text-zinc-400">{evidence.trendAvailable
-        ? 'No recently launched product met the measured best-seller rank improvement threshold.'
-        : 'The baseline is saved. A later comparable bestseller-rank observation is needed to verify fast risers.'}</p>}
+        ? 'No verified newcomer met the measured demand growth threshold.'
+        : 'A comparable demand observation is needed to verify fast risers.'}</p>}
     </section>
     <div className="grid gap-4 lg:grid-cols-2">
       <section className={panel + ' space-y-3'}>

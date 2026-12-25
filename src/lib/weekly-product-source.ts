@@ -146,7 +146,7 @@ export function readWeeklyProduct(html: string, url: URL, sku?: string): WeeklyO
     ...(date && Number.isFinite(Date.parse(date)) ? { releasedAt: date } : {}),
     ...(feedback.sampled ? { feedback } : {}),
     ...(demand.length ? { demand } : {}),
-    promotions,
+    ...(promotions.length ? { promotions } : {}),
     ...(reviewCount !== null ? { reviewCountKind: textReviewCount !== null ? 'reviews' as const : 'ratings' as const } : {}),
     name: selected.name.trim().slice(0, 200), url: url.href, price: currency ? amount : null, currency,
     availability, rating: rating > 0 && rating <= 5 && bestRating === 5 ? rating : null, reviewCount, themes,

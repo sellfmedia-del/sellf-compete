@@ -40,6 +40,7 @@ function weeklyStatus(entries: WeeklyReportEntry[], tracked: boolean) {
   const latest = entries.find(entry => entry.source !== 'manual');
   if (latest?.status === 'failed') return 'Latest update incomplete';
   if (latest?.status === 'running') return 'Update in progress';
+  if (latest?.report?.phase === 'observation') return 'Observation saved · comparison pending';
   if (tracked && !entries.some(entry => entry.source !== 'manual' && entry.status === 'ready')) return 'Waiting for first update';
   return tracked ? 'Weekly tracking on' : 'Weekly tracking off';
 }
@@ -102,6 +103,7 @@ function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack
       reviewCount: (target.reviewCount ?? 0) + 2,
     }, previous?.competitors ?? [], previous);
     if (previous?.competition) {
+      report.phase = 'report';
       report.competition = {
         ...previous.competition, previousOwnOffers: previous.competition.ownOffers,
         ownOffers: previous.competition.ownOffers.map(offer => offer.url === report.product.url ? report.product : offer),
@@ -254,7 +256,7 @@ function BrandProducts({ brand, brands, productKey, base, demo, arena, groups }:
         {catalog.length > 0 ? <ul className="grid gap-4 min-[520px]:grid-cols-2 lg:grid-cols-3" aria-label="Brand products">
           {catalog.map(item => {
             const entries = reports(item);
-            const ready = entries.find(entry => entry.status === 'ready' && entry.report &&
+            const ready = entries.find(entry => entry.status === 'ready' && entry.report && entry.report.phase !== 'observation' &&
               (!entry.report.sku || entry.report.sku === item.product.sku))?.report;
             const record = records(item)[0];
             const arenaProduct = record?.latest_data?.my_product;

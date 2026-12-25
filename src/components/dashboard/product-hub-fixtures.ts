@@ -38,10 +38,10 @@ function sampleReport(current: WeeklyObservation, competitors: WeeklyObservation
 const previous = { ...sampleReport(own, rivals.map((item, index) => ({
   ...item, price: (item.price ?? 0) + 1,
   demand: index === 2 ? [{ kind: 'rank', position: 22, scope: 'Linen cushion covers', metric: 'bestselling', url: item.url }] : item.demand,
-}))), observedAt: priorDate };
+}))), observedAt: priorDate, phase:'observation' as const };
 const report = {
   ...sampleReport({ ...own, price: 26, rating: 4.7, reviewCount: 92 }, rivals, previous),
-  observedAt: currentDate,
+  observedAt: currentDate, phase:'report' as const,
 };
 
 export function previewWeekly(brand: Brand): WeeklyState {

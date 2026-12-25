@@ -25,7 +25,7 @@ test('weekly observations report only published structured fields for the intend
   const url = new URL(listing);
   const item = readWeeklyProduct(html(),url,'LC-1');
   assert.deepEqual(item, {
-    name:'Linen cover',url:listing,price:24.5,currency:'GBP',availability:'in stock',rating:4.7,reviewCount:42,reviewCountKind:'reviews',themes:['Packaging'],promotions:[],
+    name:'Linen cover',url:listing,price:24.5,currency:'GBP',availability:'in stock',rating:4.7,reviewCount:42,reviewCountKind:'reviews',themes:['Packaging'],
   });
   assert.equal(readWeeklyProduct(html(),url,'other-sku'),null);
   assert.equal(readWeeklyProduct('A category page with £24.50',url),null);
@@ -79,7 +79,7 @@ function verifiedFixture() {
   const sample = readWeeklyProduct(html(), new URL(listing));
   const { feedbackFromReviews } = require('../src/lib/competition-evidence.ts');
   const feedback = feedbackFromReviews([{ text: 'Good packaging and quality', rating: 5 }, { text: 'Poor delivery and damaged packaging', rating: 1 }]);
-  const own = { ...sample, name: 'Example linen cover', brand: 'Example', feedback };
+  const own = { ...sample, name: 'Example linen cover', brand: 'Example', feedback, promotions: [] };
   const rivals = Array.from({ length: 5 }, (_, index) => {
     const url = `https://www.amazon.co.uk/dp/B00000000${index + 1}`;
     return { ...own, name: `Brand ${index + 1} linen cover`, url, brand: `Brand ${index + 1}`,
@@ -123,9 +123,10 @@ test('a weekly batch skips stopped watches and makes at most one basic search fo
     reports.push(args.p_report);
     return {data:args.p_report ? 'ready' : 'failed'};
   }};
-  assert.deepEqual(await refreshWeeklyReports(admin),{attempted:2,ready:1,incomplete:1,persistErrors:0});
+  assert.deepEqual(await refreshWeeklyReports(admin),{attempted:2,ready:0,incomplete:2,persistErrors:0});
   assert.equal(calls,1);
   assert.equal(reports.find(Boolean).competitors.length,5);
+  assert.equal(reports.find(Boolean).phase,'observation');
 });
 
 test('the scheduled worker cannot start in Preview, without its secret or before activation', async t => {
@@ -350,9 +351,9 @@ test('on-demand API only starts a claimed tracked report and verifies the existi
         return { data: { state: status, job: { product_url: listing } } };
       }
       assert.equal(name, 'compete_on_demand_finish');
-      assert.equal(args.p_report, report);
+      assert.equal(args.p_report, report?.phase === 'report' ? report : null);
       assert.equal(args.p_request_id, requestId);
-      return { data: report ? 'ready' : 'failed' };
+      return { data: args.p_report ? 'ready' : 'failed' };
     },
   };
   class AccessError extends Error {
@@ -392,9 +393,11 @@ test('on-demand API only starts a claimed tracked report and verifies the existi
   assert.equal(calls, 0);
   status = 'claimed';
   assert.equal((await post('run')).status, 422);
-  report = { product: { name: 'Linen' } };
+  report = { product: { name: 'Linen' }, phase:'observation' };
+  assert.equal((await post('run')).status, 422);
+  report = { product: { name: 'Linen' }, phase:'report' };
   assert.equal((await post('run')).status, 200);
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
 
   const checkout = await post('checkout');
   assert.equal(checkout.status, 200);
@@ -445,14 +448,59 @@ test('a fifth candidate without sales evidence cannot produce a chargeable repor
   });
   const { own, rivals } = verifiedFixture();
   rivals[4].demand = [];
+  const { buildCompetitionEvidence, selectCompetition } = require('../src/lib/competition-evidence.ts');
+  const previous = { ...buildWeeklyReport('GB', own, rivals),
+    competition:buildCompetitionEvidence(selectCompetition(own,rivals,'Example',['linen','cover'],['amazon.co.uk'])),
+    observedAt:new Date(Date.now() - 86_400_000).toISOString() };
   global.fetch = async () => Response.json({ results: rivals.map(item => ({ url: item.url })) });
   const { collectWeeklyReport } = withMocks('../src/lib/weekly-competition-server.ts', {
     './weekly-product-source': { observeWeeklyProduct: async url => url === listing ? own : rivals.find(item => item.url === url) },
   });
   await assert.rejects(collectWeeklyReport({
     product_url: listing, brand_name: 'Example', market: 'GB', marketplaces: ['amazon.co.uk'],
-    product: { name: own.name, sku: 'LC-1' },
+    product: { name: own.name, sku: 'LC-1' }, previous_report:previous,
   }, true), /Only 4 of 5 required rivals/);
+});
+
+test('a report needs measured history, verified promotion coverage and both review polarities', async t => {
+  const initial = global.fetch;
+  const key = process.env.TAVILY_API_KEY;
+  process.env.TAVILY_API_KEY = 'fixture';
+  t.after(() => {
+    global.fetch = initial;
+    if (key === undefined) delete process.env.TAVILY_API_KEY;
+    else process.env.TAVILY_API_KEY = key;
+  });
+  const { own, rivals } = verifiedFixture();
+  const { collectWeeklyReport } = withMocks('../src/lib/weekly-competition-server.ts', {
+    './weekly-product-source': { observeWeeklyProduct: async url => url === listing ? own : rivals.find(item => item.url === url) },
+  });
+  global.fetch = async () => Response.json({results:rivals.map(({url}) => ({url}))});
+  const job = {product_url:listing, brand_name:'Example', market:'GB', marketplaces:['amazon.co.uk'],
+    product:{name:own.name,sku:'LC-1'}, previous_report:null};
+  await assert.rejects(collectWeeklyReport(job, true), /verified weekly observation/);
+  const observation = await collectWeeklyReport(job);
+  assert.equal(observation.phase, 'observation');
+  assert.equal(observation.competition.brands.length, 5);
+  observation.observedAt = new Date(Date.now() - 86_400_000).toISOString();
+  const followUp = { ...job, previous_report:structuredClone(observation) };
+  own.price = 25;
+  const complete = await collectWeeklyReport(followUp, true);
+  assert.equal(complete.phase, 'report');
+  assert.equal(complete.competition.comparison.ready, true);
+  assert.equal(complete.competition.comparison.matchedRivals, 5);
+  assert.deepEqual(complete.changes[0].price, {previous:24.5,current:25,currency:'GBP'});
+  const originalScope = rivals[4].demand[0].scope;
+  rivals[4].demand[0].scope = 'Different category';
+  await assert.rejects(collectWeeklyReport(followUp, true), /history for your product and at least 5 rival products/);
+  rivals[4].demand[0].scope = originalScope;
+
+  const firstFeedback = own.feedback;
+  own.feedback = { sampled:8, positive:8, negative:0, topics:[{topic:'Packaging',positive:8,negative:0}] };
+  await assert.rejects(collectWeeklyReport(followUp, true), /Positive and negative review themes/);
+  own.feedback = firstFeedback;
+  delete rivals[4].promotions;
+  await assert.rejects(collectWeeklyReport(followUp, true), /Only 4 of 5 required rivals/);
 });
 
 test('weekly Trendyol and web discovery fit one scheduled reservation', async t => {
@@ -487,6 +535,43 @@ test('weekly Trendyol and web discovery fit one scheduled reservation', async t 
   assert.ok(Number(actor.searchParams.get('maxTotalChargeUsd')) + 0.008 < 0.03);
 });
 
+test('the scheduled category path keeps 20 products and one retry each under the shared budget ceiling', async t => {
+  const previous = { fetch:global.fetch, tavily:process.env.TAVILY_API_KEY, actor:process.env.APIFY_API_TOKEN };
+  process.env.TAVILY_API_KEY = 'fixture';
+  process.env.APIFY_API_TOKEN = 'fixture';
+  t.after(() => {
+    global.fetch = previous.fetch;
+    for (const [key, old] of [['TAVILY_API_KEY', previous.tavily], ['APIFY_API_TOKEN', previous.actor]]) {
+      if (old === undefined) delete process.env[key];
+      else process.env[key] = old;
+    }
+  });
+  const category = 'https://www.trendyol.com/gurme-ve-organik-urunler-x-c103996';
+  const own = 'https://www.trendyol.com/example/karadut-ozu-670-gr-p-123';
+  const caps = [];
+  global.fetch = async (input, options) => {
+    const url = new URL(input);
+    const body = JSON.parse(options.body);
+    if (url.hostname === 'api.tavily.com') {
+      caps.push(0.008);
+      return Response.json({results:[{url:category,raw_content:`[Karadut Özü](${own})`}]});
+    }
+    assert.equal(url.hostname,'api.apify.com');
+    caps.push(Number(url.searchParams.get('maxTotalChargeUsd')));
+    return Response.json(body.reviewsOnly ? [] : [{ recordType:'product', storefront:'TR', sourceType:'categoryUrl',
+      sourceInput:category, isSponsored:false, productId:'123', name:'Karadut Özü 670 gr', brand:'Example', url:own,
+      categoryName:'Gurme', position:1, currency:'TRY', price:350, rating:4.7, reviewCount:24, inStock:true,
+      hasCoupon:false, promotions:[] }]);
+  };
+  const { collectWeeklyReport } = withMocks('../src/lib/weekly-competition-server.ts', {
+    './weekly-product-source': { observeWeeklyProduct: async () => null },
+  });
+  await assert.rejects(collectWeeklyReport({product_url:own,brand_name:'Example',market:'TR',marketplaces:['Trendyol'],
+    product:{name:'Example Karadut Özü 670 gr',sku:'K-1'},previous_report:null}), /Only 0 of 5 required rivals/);
+  assert.deepEqual(caps.sort(), [0.0013,0.0013,0.008,0.0192]);
+  assert.ok(caps.reduce((a,b) => a+b,0) * 20 * 2 <= 2);
+});
+
 test('category sale ranks require the explicitly sorted Trendyol category and reviews join on the product ID', () => {
   const { demandFromText, hasComparableProductName } = require('../src/lib/competition-evidence.ts');
   const { readTrendyolListings } = require('../src/lib/marketplace-competition-source.ts');
@@ -506,6 +591,10 @@ test('category sale ranks require the explicitly sorted Trendyol category and re
   assert.equal(output[0].reviewCountKind,'ratings');
   assert.deepEqual(readTrendyolListings([row])[0].demand,[]);
   assert.deepEqual(readTrendyolListings([{...row, sourceType:'search'}], category)[0].demand,[]);
+  const { mergeMarketplaceObservations } = require('../src/lib/marketplace-competition-source.ts');
+  const [unknown] = readTrendyolListings([{...row,promotions:undefined}], category);
+  assert.equal(mergeMarketplaceObservations([unknown,{...unknown}])[0].promotions,undefined);
+  assert.deepEqual(readTrendyolListings([{...row,promotions:[],hasCoupon:false}], category)[0].promotions,[]);
   assert.deepEqual(demandFromText('3 günde 1,2B+ ürün satıldı!',url), {
     kind:'sales', units:1200, period:'Past 3 days', atLeast:true, url,
   });
@@ -543,6 +632,9 @@ test('newcomers need release evidence and a real best-seller rank improvement in
   assert.equal(result.coverage.verified, 5);
   assert.equal(result.newcomers.length, 1);
   assert.deepEqual(result.newcomers[0], { name:current[0].name, url:current[0].url, before:24, after:4, scope:'Linen covers' });
+  const uncertain = buildCompetitionEvidence(selection([{ ...current[0], newRelease:undefined }, ...current.slice(1)]), previous);
+  assert.equal(uncertain.comparison.ready, false);
+  assert.equal(uncertain.comparison.unresolvedLaunches, 1);
 });
 
 test('Trendyol accepts two adjacent sales-rank lines with category scope on the product page', () => {
