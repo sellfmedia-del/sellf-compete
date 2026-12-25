@@ -1,3 +1,4 @@
+import type { CompetitionEvidence, DemandEvidence, Feedback } from './competition-evidence';
 import { canonicalUrl } from './arena-data';
 import { priceComparable } from './weekly-product-comparison';
 
@@ -16,11 +17,20 @@ export type Availability = 'in stock' | 'out of stock' | 'limited' | 'preorder' 
 export type WeeklyObservation = {
   name: string;
   url: string;
+  collectedAt?: string;
+  brand?: string;
+  gtin?: string;
+  demand?: DemandEvidence[];
+  feedback?: Feedback;
+  releasedAt?: string;
+  newRelease?: boolean;
+  promotions?: string[];
   price: number | null;
   currency: string | null;
   availability: Availability | null;
   rating: number | null;
   reviewCount: number | null;
+  reviewCountKind?: 'reviews' | 'ratings';
   themes: string[];
   netContent?: { amount: number; unit: 'g' | 'ml' | 'item' };
 };
@@ -32,6 +42,8 @@ export type WeeklyChange = {
 };
 export type WeeklyReport = {
   sku?: string;
+  phase?: 'observation' | 'report';
+  competition?: CompetitionEvidence;
   market: string;
   observedAt: string;
   previousAt: string | null;
@@ -64,7 +76,21 @@ export function weeklySections(value: unknown): value is WeeklySection[] {
     value.every(item => DEFAULT_WEEKLY_SECTIONS.includes(item)) && new Set(value).size === value.length;
 }
 
-export function buildWeeklyReport(market: string, product: WeeklyObservation, competitors: WeeklyObservation[], previous?: WeeklyReport | null): WeeklyReport {
+const competitionCalendar = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Europe/Istanbul', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+
+export function competitionDay(timestamp: number) {
+  return Number.isFinite(timestamp) ? competitionCalendar.format(timestamp) : null;
+}
+
+export function isPriorCompetitionPeriod(previousAt: string, currentAt: number) {
+  const previous = Date.parse(previousAt);
+  const elapsed = currentAt - previous;
+  return elapsed > 0 && elapsed <= 31 * 86_400_000 && competitionDay(previous) !== competitionDay(currentAt);
+}
+
+export function buildWeeklyReport(market: string, product: WeeklyObservation, competitors: WeeklyObservation[], previous?: WeeklyReport | null, observedAt = new Date()): WeeklyReport {
   const prior = previous?.market === market ? previous : null;
   const priorListings = new Map(prior ? [prior.product, ...prior.competitors].map(item => [canonicalUrl(item.url), item]) : []);
   const changes = [product, ...competitors].flatMap(item => {
@@ -74,7 +100,7 @@ export function buildWeeklyReport(market: string, product: WeeklyObservation, co
       ? { previous: older.price, current: item.price, currency: item.currency } : null;
     const availability = item.availability && older.availability && item.availability !== older.availability
       ? { previous: older.availability, current: item.availability } : null;
-    const reviewCount = item.reviewCount !== null && older.reviewCount !== null && item.reviewCount !== older.reviewCount
+    const reviewCount = item.reviewCountKind === older.reviewCountKind && item.reviewCount !== null && older.reviewCount !== null && item.reviewCount !== older.reviewCount
       ? item.reviewCount - older.reviewCount : null;
     return price || availability || reviewCount !== null ? [{ name: item.name, price, availability, reviewCount }] : [];
   });
@@ -82,9 +108,12 @@ export function buildWeeklyReport(market: string, product: WeeklyObservation, co
   const actions: string[] = [];
   if (product.availability === 'out of stock') actions.push('Review replenishment for the tracked product.');
   const price = product.price;
-  if (price !== null && product.currency && competitors.some(item => item.price !== null && item.currency === product.currency && item.price < price)) {
-    actions.push('Review your price and offer against lower-priced listings in the same currency.');
+  const pack = product.netContent;
+  if (price !== null && product.currency && pack && competitors.some(item => item.price !== null &&
+    item.currency === product.currency && item.netContent?.unit === pack.unit &&
+    item.price / item.netContent.amount < price / pack.amount)) {
+    actions.push('Review your unit price and offer against lower-priced comparable packs in the same currency.');
   }
   if (!competitors.length) actions.push('Review the product category and compare public offers when more listings are available.');
-  return { market, observedAt: new Date().toISOString(), previousAt: prior?.observedAt ?? null, product, competitors, changes, actions };
+  return { market, observedAt: observedAt.toISOString(), previousAt: prior?.observedAt ?? null, product, competitors, changes, actions };
 }

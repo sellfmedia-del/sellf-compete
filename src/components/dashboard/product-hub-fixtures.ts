@@ -1,3 +1,4 @@
+import { buildCompetitionEvidence, feedbackFromReviews, selectCompetition } from '@/src/lib/competition-evidence';
 import { buildWeeklyReport, DEFAULT_WEEKLY_SECTIONS, type WeeklyObservation, type WeeklyState } from '@/src/lib/weekly-competition';
 import type { Brand } from '@/src/lib/brand-workspace';
 import type { ArenaSnapshot, ProductObservation } from '@/src/lib/arena-data';
@@ -6,23 +7,41 @@ import type { UserProduct } from '@/src/hooks/useMyProducts';
 const firstUrl = 'https://northline.example/linen-cover';
 const priorDate = '2026-12-14T06:00:00Z';
 const currentDate = '2026-12-21T06:00:00Z';
+const feedback = feedbackFromReviews([
+  { text: 'Good quality and neatly packaged.', rating: 5 },
+  { text: 'Arrived quickly and feels durable.', rating: 5 },
+  { text: 'Value was good for the price.', rating: 4 },
+  { text: 'Packaging was torn on delivery.', rating: 2 },
+  { text: 'The size did not fit the insert.', rating: 1 },
+]);
 const own: WeeklyObservation = {
-  name: 'Northline linen cushion cover', url: firstUrl, price: 28, currency: 'GBP', availability: 'in stock', rating: 4.6, reviewCount: 81, themes: ['Packaging'],
+  name: 'Northline linen cushion cover', brand: 'Northline', url: firstUrl, price: 28, currency: 'GBP',
+  availability: 'in stock', rating: 4.6, reviewCount: 81, themes: ['Packaging'], promotions: [], feedback,
+  netContent: { amount: 1, unit: 'item' },
 };
-const rivalA: WeeklyObservation = {
-  ...own, name: 'Fieldstone linen cushion cover', url: 'https://fieldstone.example/linen-cover', price: 25, reviewCount: 64, themes: ['Delivery'],
-};
-const rivalB: WeeklyObservation = {
-  ...own, name: 'Marsh & Mill linen cover', url: 'https://marshandmill.example/linen-cover', price: 29, reviewCount: 48, themes: [],
-};
-const previous = { ...buildWeeklyReport('GB', own, [rivalA, rivalB]), observedAt: priorDate };
+const ownOffer = { ...own, url: 'https://www.amazon.co.uk/dp/B000000006', price: 29 };
+const brands = ['Fieldstone', 'Marsh & Mill', 'Wren Home', 'Cedar & Loom', 'Fenwick Linen'];
+const rivals = brands.map((brand, index): WeeklyObservation => {
+  const url = `https://www.amazon.co.uk/dp/B00000000${index + 1}`;
+  return {
+    ...own, name: `${brand} linen cushion cover`, brand, url, price: 25 + index,
+    promotions: index === 2 ? ['10% public coupon'] : [],
+    demand: [{ kind: 'rank', position: 8 + index, scope: 'Linen cushion covers', metric: 'bestselling', url }],
+    newRelease: index === 2, reviewCount: 35 + index,
+  };
+});
+const [rivalA, rivalB] = rivals;
+function sampleReport(current: WeeklyObservation, competitors: WeeklyObservation[], prior?: ReturnType<typeof buildWeeklyReport>) {
+  const matches = selectCompetition(current, [ownOffer, ...competitors], 'Northline', ['linen', 'cushion', 'cover'], ['amazon.co.uk']);
+  return { ...buildWeeklyReport('GB', current, matches.competitors, prior), competition: buildCompetitionEvidence(matches, prior) };
+}
+const previous = { ...sampleReport(own, rivals.map((item, index) => ({
+  ...item, price: (item.price ?? 0) + 1,
+  demand: index === 2 ? [{ kind: 'rank', position: 22, scope: 'Linen cushion covers', metric: 'bestselling', url: item.url }] : item.demand,
+}))), observedAt: priorDate, phase:'observation' as const };
 const report = {
-  ...buildWeeklyReport('GB', { ...own, price: 26, rating: 4.7, reviewCount: 92 }, [
-    { ...rivalA, price: 24, reviewCount: 70 },
-    { ...rivalB, price: 27, availability: 'out of stock' },
-    { ...rivalB, name: 'Wren Home linen cover', url: 'https://wren.example/linen-cover', price: 23, reviewCount: 12 },
-  ], previous),
-  observedAt: currentDate,
+  ...sampleReport({ ...own, price: 26, rating: 4.7, reviewCount: 92 }, rivals, previous),
+  observedAt: currentDate, phase:'report' as const,
 };
 
 export function previewWeekly(brand: Brand): WeeklyState {

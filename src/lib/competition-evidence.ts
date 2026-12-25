@@ -1,0 +1,312 @@
+import { canonicalUrl } from './arena-data';
+import { amazonMarketplace, publicUrl } from './input-validation';
+import { priceComparable } from './weekly-product-comparison';
+import { isPriorCompetitionPeriod, type WeeklyObservation, type WeeklyReport } from './weekly-competition';
+
+export const MIN_VERIFIED_RIVALS = 5;
+export const MAX_VERIFIED_RIVALS = 8;
+
+export type DemandEvidence =
+  | { kind: 'rank'; position: number; scope: string; metric: 'bestselling' | 'favorited' | 'reviewed'; url: string }
+  | { kind: 'sales'; units: number; period: string; atLeast: boolean; url: string };
+export type Feedback = {
+  sampled: number; positive: number; negative: number;
+  focusedLowRatings?: boolean;
+  topics: { topic: string; positive: number; negative: number }[];
+};
+export type ReportCoverage = {
+  selectedChannels: string[];
+  channelsWithOffers: string[];
+  candidates: number;
+  relevant: number;
+  verified: number;
+};
+type TrendListing = Pick<WeeklyObservation, 'name' | 'url' | 'demand' | 'releasedAt' | 'newRelease'>;
+type Newcomer = { name: string; url: string; before: number; after: number; scope: string; sales?: true; atLeast?: true };
+export type CompetitionEvidence = {
+  coverage: ReportCoverage;
+  ownOffers: WeeklyObservation[];
+  previousOwnOffers?: WeeklyObservation[];
+  productFeedback: Feedback;
+  categoryFeedback: Feedback;
+  brands: { name: string; count: number; channels: string[]; url: string }[];
+  newcomers: Newcomer[];
+  trendAvailable: boolean;
+  trendListings?: TrendListing[];
+  comparison?: { matchedRivals: number; unresolvedLaunches: number; ready: boolean };
+};
+
+export const TR_CHANNELS: Record<string, string> = {
+  'trendyol.com': 'Trendyol', 'hepsiburada.com': 'Hepsiburada', 'n11.com': 'n11',
+  'pazarama.com': 'Pazarama', 'boyner.com.tr': 'Boyner',
+};
+
+export function normalizedText(text: string) {
+  return text.toLocaleLowerCase('tr').normalize('NFD').replace(/\p{M}/gu, '').replaceAll('ı', 'i')
+    .replace(/\bblack mulberry\b/g, 'karadut').replace(/\bextract\b/g, 'ozu');
+}
+
+export function productChannel(url: string) {
+  const host = new URL(url).hostname.replace(/^www\./, '');
+  const amazon = amazonMarketplace(url);
+  return amazon ?? TR_CHANNELS[host] ?? (host === 'walmart.com' ? 'Walmart Marketplace' : host === 'allegro.pl' ? 'Allegro' : 'Website');
+}
+
+export function marketAcceptsListing(url: string, market: string, amazonHost?: string) {
+  const host = new URL(url).hostname.replace(/^www\./, '');
+  const amazon = amazonMarketplace(url);
+  if (amazon) return amazon === amazonHost;
+  if (TR_CHANNELS[host]) return market === 'TR';
+  if (host === 'walmart.com') return market === 'US';
+  if (host === 'allegro.pl') return market === 'PL';
+  return true;
+}
+
+const stopwords = new Set('dogal naturel natural saf pure organik organic yogun katkısız katkisiz ev yapimi yerli soguk sikim konsantre konsantresi gr kg gram ml lt litre cc adet paket pack pcs ve and with for set'.split(' '));
+
+export function productTerms(name: string, brand = '') {
+  let clean = normalizedText(name);
+  const brandName = normalizedText(brand).trim();
+  if (brandName && clean.includes(brandName)) clean = clean.replace(brandName, ' ');
+  return [...new Set((clean.match(/[a-z]+[a-z0-9]*/g) ?? []).filter(term => term.length > 1 && !stopwords.has(term)))];
+}
+
+export function hasComparableProductName(name: string, terms: string[]) {
+  const words = productTerms(name);
+  const available = new Set(words);
+  const conflictingForms = ['pekmez', 'surup', 'syrup', 'macun', 'toz', 'powder', 'kurusu', 'candy', 'recel'];
+  if (terms.length === 2 && terms[1] === 'ozu') {
+    if (words[words.indexOf(terms[0]) + 1] !== 'ozu') return false;
+    if (/\d\s*(?:kg|g|gr|gram|ml|l)\b[^+]*\+\s*[^+]*\d\s*(?:kg|g|gr|gram|ml|l)\b/i.test(name)) return false;
+  }
+  return terms.length > 0 && terms.every(term => available.has(term)) &&
+    !conflictingForms.some(form => available.has(form) && !terms.includes(form));
+}
+
+export function packFromLabel(name: string): WeeklyObservation['netContent'] {
+  const label = normalizedText(name);
+  const measures = [...label.matchAll(/\b(\d{1,5}(?:[.,]\d{1,2})?)\s*(kg|gr|gram|g|ml|cc|lt|litre|l)\b/g)];
+  if (measures.length !== 1 || /\b(?:[2-9]\d*|1\d+)\s*(?:adet|li\b|paket|pack|x\b)/.test(label)) return undefined;
+  const [, value, raw] = measures[0];
+  const amount = Number(value.replace(',', '.')) * (['kg', 'lt', 'litre', 'l'].includes(raw) ? 1000 : 1);
+  if (!Number.isFinite(amount) || amount <= 0) return undefined;
+  return { amount, unit: ['kg', 'gr', 'gram', 'g'].includes(raw) ? 'g' : 'ml' };
+}
+
+function publicInteger(value: string) {
+  const number = Number(value.replace(/[.,\s]/g, ''));
+  return Number.isSafeInteger(number) && number > 0 ? number : null;
+}
+
+// Input is product-scoped publisher text. Generic card order, stock, reviews and favorites are not sales counts.
+export function demandFromText(text: string, url: string): DemandEvidence | undefined {
+  if (productChannel(url) === 'Website') return undefined;
+  const clean = normalizedText(text).replace(/\s+/g, ' ').trim();
+  const ranked = clean.match(/^(en cok satan(?:lar)?|en cok satilan(?:lar)?|en cok favorilenen|en cok degerlendirilen)\s+([^#]{3,85}?)\s*#\s*(\d{1,6})\b/i);
+  if (ranked && !/^(urun|marka|satici|bu|tamamen)\b/.test(ranked[2].trim())) {
+    const position = publicInteger(ranked[3]);
+    if (position) return { kind: 'rank', position, scope: ranked[2].trim(), metric: ranked[1].includes('favori') ? 'favorited' : ranked[1].includes('deger') ? 'reviewed' : 'bestselling', url };
+  }
+  const enRank = clean.match(/^(?:best sellers rank:?\s*)?#\s*([\d,]+)\s+in\s+([^#()]{3,95}?)(?:\s*\(|$)/i);
+  if (enRank && amazonMarketplace(url)) {
+    const position = publicInteger(enRank[1]);
+    if (position) return { kind: 'rank', position, scope: enRank[2].trim(), metric: 'bestselling', url };
+  }
+  const english = clean.match(/^([\d,.]+)([kKmM])?\s*(\+)?\s+bought in (?:the )?past (month|week)\b/);
+  const turkish = clean.match(/^son\s+(\d{1,3})\s+gunde\s+([\d.]+)\s*(\+)?\s*(?:adet\s+)?(?:satildi|satin alindi)\b/);
+  const trendyol = productChannel(url) === 'Trendyol' && clean.match(/^(?:son )?(\d{1,3}) gunde ([\d.]+(?:,\d{1,2})?)\s*(b|bin)?\s*(\+)?\s+urun satildi[!.]?$/);
+  if (trendyol) {
+    const [, days, count, thousands, lowerBound] = trendyol;
+    const units = thousands ? Number(count.replaceAll('.', '').replace(',', '.')) * 1000 : publicInteger(count);
+    if (units && Number.isSafeInteger(units) && Number(days) > 0) return {
+      kind: 'sales', units, period: `Past ${days} days`, atLeast: !!lowerBound, url,
+    };
+  }
+  if (english) {
+    const factor = english[2] === 'k' ? 1000 : english[2] === 'm' ? 1_000_000 : 1;
+    const units = factor === 1 ? publicInteger(english[1]) : Number(english[1].replace(',', '')) * factor;
+    if (units && Number.isSafeInteger(units)) return {
+      kind: 'sales', units, period: english[4] === 'month' ? 'Past month' : 'Past week', atLeast: !!english[3], url,
+    };
+  }
+  if (turkish) {
+    const units = publicInteger(turkish[2]);
+    if (units && Number(turkish[1]) > 0) return { kind: 'sales', units, period: `Past ${turkish[1]} days`, atLeast: !!turkish[3], url };
+  }
+}
+
+export function hasMarketEvidence(item: WeeklyObservation) {
+  const channel = productChannel(item.url);
+  return channel !== 'Website' && (item.demand?.some(evidence => {
+    const source = publicUrl(evidence.url);
+    if (!source?.startsWith('https:') || productChannel(source) !== channel) return false;
+    if (evidence.kind === 'sales') return Number.isSafeInteger(evidence.units) && evidence.units > 0 && !!evidence.period.trim();
+    return evidence.metric === 'bestselling' && Number.isSafeInteger(evidence.position) && evidence.position > 0 && !!evidence.scope.trim();
+  }) ?? false);
+}
+
+const topics = [
+  ['Taste and texture', /taste|flavo[u]?r|texture|lezzet|tat|tad[ıi]|k[ıi]vam/iu],
+  ['Packaging', /packag|ambalaj|paket|s[ıi]z[ıi]nt[ıi]|kavanoz|k[ıi]r[ıi]lm[ıi][şs]|d[öo]k[üu]l/iu],
+  ['Delivery', /deliver|shipping|kargo|teslim(?:at| edildi)|sipari[şs].{0,30}gelmedi/iu],
+  ['Value and price', /price|value|fiyat|pahal[ıi]|ucuz/iu],
+  ['Quality and performance', /quality|kalite|performans|etki|dayan[ıi]k|bozuk/iu],
+  ['Authenticity', /authentic|counterfeit|or[iı]jinal|orjinal|sahte/iu],
+  ['Children’s acceptance', /(?:[çc]ocuk|k[ıi]z[ıi]m|o[ğg]lum).{0,36}(?:sev|be[ğg]en|i[çc]m|yem|kullan)|(?:child|kids?).{0,24}(?:lik|lov|eat|drink)/iu],
+  ['Size and quantity', /size|miktar|kucuk|k[üu][çc][üu]k|boyut|gramaj/iu],
+  ['Ingredients', /ingredient|i[çc]erik|şeker|seker|katk[ıi]/iu],
+] as const;
+
+export function feedbackFromReviews(reviews: { text: string; rating: number }[]): Feedback {
+  const valid = [...new Map(reviews.filter(row => row.text.trim().length >= 6 && Number.isFinite(row.rating) && row.rating >= 1 && row.rating <= 5)
+    .map(row => [normalizedText(row.text).trim(), row])).values()].slice(0, 40);
+  const positive = valid.filter(row => row.rating >= 4);
+  const negative = valid.filter(row => row.rating <= 2);
+  return {
+    sampled: valid.length, positive: positive.length, negative: negative.length,
+    topics: topics.map(([topic, pattern]) => ({
+      topic, positive: positive.filter(review => pattern.test(review.text)).length,
+      negative: negative.filter(review => pattern.test(review.text)).length,
+    })).filter(topic => topic.positive || topic.negative),
+  };
+}
+
+export function combineFeedback(list: WeeklyObservation[]): Feedback {
+  const sampled = list.map(item => item.feedback).filter((item): item is Feedback => !!item?.sampled);
+  return {
+    sampled: sampled.reduce((n, item) => n + item.sampled, 0),
+    positive: sampled.reduce((n, item) => n + item.positive, 0),
+    negative: sampled.reduce((n, item) => n + item.negative, 0),
+    ...(sampled.some(item => item.focusedLowRatings) ? { focusedLowRatings:true } : {}),
+    topics: topics.flatMap(([topic]) => {
+      const counts = sampled.flatMap(item => item.topics.filter(value => value.topic === topic));
+      const positive = counts.reduce((n, value) => n + value.positive, 0);
+      const negative = counts.reduce((n, value) => n + value.negative, 0);
+      return positive || negative ? [{ topic, positive, negative }] : [];
+    }),
+  };
+}
+
+export function hasReviewThemes(feedback: Feedback) {
+  return feedback.topics.some(topic => topic.positive > 0) && feedback.topics.some(topic => topic.negative > 0);
+}
+
+function fullOffer(item: WeeklyObservation, currency: string | null) {
+  return item.price !== null && item.currency === currency && !!currency && !!item.availability && item.rating !== null &&
+    item.reviewCount !== null && Array.isArray(item.promotions);
+}
+
+function sameVariant(main: WeeklyObservation, item: WeeklyObservation, terms: string[], brand: string) {
+  if (item.gtin && main.gtin && item.gtin === main.gtin) return true;
+  const owner = normalizedText(brand);
+  if (!owner || normalizedText(item.brand ?? '') !== owner || !main.netContent || !item.netContent) return false;
+  return main.netContent.amount === item.netContent.amount && main.netContent.unit === item.netContent.unit &&
+    hasComparableProductName(item.name, terms);
+}
+
+export function selectCompetition(main: WeeklyObservation, list: WeeklyObservation[], brand: string, terms: string[], channels: string[]) {
+  const owned = new Map<string, WeeklyObservation>([[productChannel(main.url), main]]);
+  const selected = new Map<string, WeeklyObservation>();
+  let relevant = 0;
+  for (const item of list) {
+    if (canonicalUrl(item.url) === canonicalUrl(main.url)) continue;
+    const channel = productChannel(item.url);
+    if (channel !== 'Website' && channels.length && !channels.includes(channel)) continue;
+    if (!item.brand || !hasComparableProductName(item.name, terms)) continue;
+    if (sameVariant(main, item, terms, brand)) {
+      if (!owned.has(channel) && fullOffer(item, main.currency)) owned.set(channel, item);
+      continue;
+    }
+    const itemBrand = normalizedText(item.brand);
+    if (itemBrand === normalizedText(brand) || itemBrand === normalizedText(main.brand ?? brand)) continue;
+    if (main.netContent && item.netContent && main.netContent.unit !== item.netContent.unit &&
+      [main.netContent.unit, item.netContent.unit].includes('item')) continue;
+    relevant++;
+    if (!fullOffer(item, main.currency) || !hasMarketEvidence(item)) continue;
+    const identity = [itemBrand, productTerms(item.name, item.brand).sort().join(' ')].join('|');
+    if (!selected.has(identity) && ![...selected.values()].some(old => old.gtin && item.gtin === old.gtin)) selected.set(identity, item);
+  }
+  const matches = [...selected.values()];
+  const firstPerChannel = new Map<string, WeeklyObservation>();
+  for (const item of matches) {
+    const channel = productChannel(item.url);
+    if (!firstPerChannel.has(channel)) firstPerChannel.set(channel, item);
+  }
+  const competitors = [...new Set([...firstPerChannel.values(), ...matches])].slice(0, MAX_VERIFIED_RIVALS);
+  return {
+    competitors, ownOffers: [...owned.values()],
+    trendListings: matches.slice(0, 40).map(({ name, url, demand, releasedAt, newRelease }) => ({ name, url, demand, releasedAt, newRelease })),
+    coverage: {
+      selectedChannels: channels, channelsWithOffers: [...new Set([...competitors, ...owned.values()].map(item => productChannel(item.url)))],
+      candidates: list.length, relevant, verified: competitors.length,
+    },
+  };
+}
+
+function compareDemand(item: TrendListing, prior: TrendListing | undefined) {
+  const movements: { change: Newcomer; fast: boolean }[] = [];
+  for (const evidence of item.demand ?? []) {
+    const source = canonicalUrl(evidence.url);
+    if (!source) continue;
+    for (const older of prior?.demand ?? []) {
+      if (canonicalUrl(older.url) !== source) continue;
+      if (evidence.kind === 'rank' && older.kind === 'rank' && evidence.metric === 'bestselling' && older.metric === 'bestselling' &&
+        normalizedText(older.scope) === normalizedText(evidence.scope)) {
+        movements.push({ change:{ name:item.name,url:item.url,before:older.position,after:evidence.position,scope:evidence.scope },
+          fast:older.position - evidence.position >= Math.max(5, older.position * 0.25) });
+      }
+      if (evidence.kind === 'sales' && older.kind === 'sales' && !older.atLeast && normalizedText(older.period) === normalizedText(evidence.period)) {
+        const fast = evidence.units - older.units >= Math.max(5, older.units * 0.25);
+        if (!evidence.atLeast || fast) movements.push({ change:{ name:item.name,url:item.url,before:older.units,after:evidence.units,
+          scope:evidence.period,sales:true,...(evidence.atLeast ? { atLeast:true } : {}) }, fast });
+      }
+    }
+  }
+  return movements;
+}
+
+export function buildCompetitionEvidence(current: ReturnType<typeof selectCompetition>, previous?: WeeklyReport | null, now = Date.now()): CompetitionEvidence {
+  const { competitors, ownOffers, coverage, trendListings } = current;
+  const comparableWindow = !!previous?.competition && isPriorCompetitionPeriod(previous.observedAt, now);
+  const previousRivals = new Map(previous?.competitors.map(item => [canonicalUrl(item.url), item]));
+  const previousTrend = new Map((previous?.competition?.trendListings ?? previous?.competitors)?.map(item => [canonicalUrl(item.url), item]));
+  const newcomers: Newcomer[] = [];
+  let trendAvailable = false;
+  let unresolvedLaunches = 0;
+  const comparablePrices = new Set(competitors.filter(item => priceComparable(item, previousRivals.get(canonicalUrl(item.url))))
+    .map(item => canonicalUrl(item.url)));
+  let matchedRivals = 0;
+  const tracked = ownOffers[0];
+  const trackedPrice = comparableWindow && canonicalUrl(tracked.url) === canonicalUrl(previous?.product.url) && priceComparable(tracked, previous?.product);
+  if (comparableWindow) {
+    for (const item of trendListings) {
+      const key = canonicalUrl(item.url);
+      const signals = compareDemand(item, previousTrend.get(key));
+      if (signals.length) {
+        trendAvailable = true;
+        if (comparablePrices.has(key)) matchedRivals++;
+      }
+      const fast = signals.find(signal => signal.fast);
+      if (!fast) continue;
+      const launch = Date.parse(item.releasedAt ?? '');
+      const recent = Number.isFinite(launch) && launch <= now ? now - launch <= 60 * 86_400_000 : item.newRelease;
+      if (recent === true) newcomers.push(fast.change);
+      if (recent === undefined) unresolvedLaunches++;
+    }
+  }
+  const brands = new Map<string, { name: string; count: number; channels: string[]; url: string }>();
+  for (const item of competitors) {
+    if (!item.brand) continue;
+    const key = normalizedText(item.brand);
+    const record = brands.get(key) ?? { name: item.brand, count: 0, channels: [], url: item.url };
+    record.count++;
+    record.channels = [...new Set([...record.channels, productChannel(item.url)])];
+    brands.set(key, record);
+  }
+  return {
+    coverage, ownOffers, previousOwnOffers: comparableWindow ? previous.competition?.ownOffers : undefined,
+    productFeedback: combineFeedback(ownOffers), categoryFeedback: combineFeedback(competitors),
+    brands: [...brands.values()].sort((a, b) => b.count - a.count), newcomers, trendAvailable, trendListings,
+    comparison: { matchedRivals, unresolvedLaunches, ready: trackedPrice && matchedRivals >= MIN_VERIFIED_RIVALS && unresolvedLaunches === 0 },
+  };
+}

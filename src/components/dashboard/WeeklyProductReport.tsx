@@ -1,33 +1,13 @@
 'use client';
 
 import { useState } from 'react';
-import { ArrowUpRight } from 'lucide-react';
+import CompetitionEvidencePanel, { DemandAndPromotion } from './CompetitionEvidencePanel';
+import { button, field, money, panel, ProductSource, shortDate } from './competition-report-ui';
 import { findAuditMarket } from '@/src/lib/audit-markets';
-import { publicUrl } from '@/src/lib/input-validation';
 import { compareWeeklyProduct, priceComparable } from '@/src/lib/weekly-product-comparison';
 import type { WeeklyObservation, WeeklyReport, WeeklyReportEntry } from '@/src/lib/weekly-competition';
 
-export const panel = 'rounded-2xl border border-zinc-800 bg-zinc-900/50 p-4 sm:p-6';
-export const button = 'inline-flex items-center justify-center rounded-lg border border-zinc-700 px-3 py-2 text-sm font-semibold text-white hover:border-orange-400 disabled:opacity-50';
-export const field = 'w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white';
-
-export function money(price: number | null | undefined, currency: string | null | undefined) {
-  if (price == null || !currency) return 'Unavailable';
-  return new Intl.NumberFormat('en', { style: 'currency', currency, maximumFractionDigits: 4 }).format(price);
-}
-
-export function shortDate(value: string) {
-  const date = new Date(value);
-  return Number.isFinite(date.getTime()) ? date.toLocaleDateString('en', { dateStyle: 'medium', timeZone: 'UTC' }) : 'Date unavailable';
-}
-
-export function ProductSource({ url, children }: { url: string; children: React.ReactNode }) {
-  const href = publicUrl(url);
-  return href
-    ? <a href={href} target="_blank" rel="noreferrer" className="inline-flex min-w-0 items-center gap-1 break-words text-orange-300 underline hover:text-orange-200">
-      <span className="min-w-0 break-words">{children}</span><ArrowUpRight size={15} className="shrink-0" aria-hidden="true" />
-    </a> : <span>{children}</span>;
-}
+export { button, field, money, panel, ProductSource, shortDate } from './competition-report-ui';
 
 function timedDate(value: string) {
   return `${shortDate(value)} ${value.slice(11, 16)} UTC`;
@@ -52,6 +32,7 @@ function Offer({ item, before, showChanges, showOffer, showReviews, note }: {
     <div className="space-y-3 py-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm font-semibold">
         <ProductSource url={item.url}>{item.name}</ProductSource>
+        {item.brand && <span className="text-xs font-normal text-zinc-300">{item.brand}</span>}
         {note && <span className="text-xs font-normal text-amber-200">{note}</span>}
       </div>
       <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
@@ -67,7 +48,7 @@ function Offer({ item, before, showChanges, showOffer, showReviews, note }: {
         </>}
         {showReviews && <>
           <div><dt className="text-xs text-zinc-400">Rating</dt><dd><MeasuredValue before={old?.rating} now={item.rating} suffix="/5" /></dd></div>
-          <div><dt className="text-xs text-zinc-400">Published reviews or ratings</dt><dd><MeasuredValue before={old?.reviewCount} now={item.reviewCount} /></dd></div>
+          <div><dt className="text-xs text-zinc-400">{item.reviewCountKind === 'reviews' ? 'Written reviews' : item.reviewCountKind === 'ratings' ? 'Ratings' : 'Published reviews or ratings'}</dt><dd><MeasuredValue before={old?.reviewCountKind === item.reviewCountKind ? old?.reviewCount : null} now={item.reviewCount} /></dd></div>
         </>}
       </dl>
       {showOffer && pack && (
@@ -76,6 +57,7 @@ function Offer({ item, before, showChanges, showOffer, showReviews, note }: {
         </p>
       )}
       {showReviews && item.themes.length > 0 && <p className="text-xs text-zinc-400">Recurring feedback · {item.themes.join(', ')}</p>}
+      <DemandAndPromotion item={item} prior={old} />
     </div>
   );
 }
@@ -85,16 +67,17 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
   error: string; tracked: boolean; categoryLabel?: string;
 }) {
   const [selection, setSelection] = useState('');
-  const ready = entries.filter((entry): entry is WeeklyReportEntry & { report: WeeklyReport } => entry.status === 'ready' && !!entry.report);
+  const observations = entries.filter((entry): entry is WeeklyReportEntry & { report: WeeklyReport } => entry.status === 'ready' && !!entry.report);
+  const ready = observations.filter(entry => entry.report.phase !== 'observation');
   const reportKey = (entry: typeof ready[number]) => entry.id ?? (entry.report.observedAt + '|' + entry.product_url);
   const selected = ready.find(entry => reportKey(entry) === selection) ?? ready[0];
   const report = selected?.report;
   const latestAttempt = entries.find(entry => entry.source !== 'manual');
-  const previous = ready.find(entry => entry.report.observedAt === report?.previousAt && entry.product_url === selected?.product_url)?.report;
+  const previous = observations.find(entry => entry.report.observedAt === report?.previousAt && entry.product_url === selected?.product_url)?.report;
   const comparison = report && compareWeeklyProduct(report, previous);
-  const showOffer = selected?.sections.includes('competitors') ?? false;
-  const showChanges = selected?.sections.includes('changes') ?? false;
-  const showReviews = selected?.sections.includes('reviews') ?? false;
+  const showOffer = !!report?.competition || (selected?.sections.includes('competitors') ?? false);
+  const showChanges = !!report?.competition || (selected?.sections.includes('changes') ?? false);
+  const showReviews = !!report?.competition || (selected?.sections.includes('reviews') ?? false);
   const showActions = selected?.sections.includes('actions') ?? false;
   const market = findAuditMarket(report?.market);
 
@@ -104,6 +87,7 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
         <div>
           <h2 id="weekly-product-title" className="text-xl font-bold">Competition reports</h2>
           {report && <p className="mt-1 text-sm text-zinc-400">{market?.label ?? report.market} · {selected?.source === 'manual' ? 'On demand' : 'Weekly'} · Observed {shortDate(report.observedAt)}</p>}
+          {report && !report.phase && <p className="mt-1 text-xs text-zinc-400">Archive · Earlier report format</p>}
         </div>
         {ready.length > 0 && (
           <label className="block min-w-44 text-sm text-zinc-300">
@@ -116,7 +100,8 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
         )}
       </div>
       {latestAttempt?.status === 'running' && <p role="status" className="text-sm text-amber-200">Update in progress for the week of {shortDate(latestAttempt.week_start)}.</p>}
-      {latestAttempt?.status === 'failed' && <p role="status" className="text-sm text-amber-200">The product could not be verified for the week of {shortDate(latestAttempt.week_start)}.{report && ' The last verified report is available below.'}</p>}
+      {latestAttempt?.status === 'failed' && <p role="status" className="text-sm text-amber-200">A complete set of product and competitor evidence could not be verified for the week of {shortDate(latestAttempt.week_start)}.{report && ' The latest saved report is available below.'}</p>}
+      {latestAttempt?.report?.phase === 'observation' && <p role="status" className="text-sm text-amber-200">Verified observation saved on {shortDate(latestAttempt.report.observedAt)}. A report requires price and demand history for at least five rivals and launch evidence for fast-rising products.</p>}
       {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
       {isLoading && <p role="status" className="text-sm text-zinc-400">Loading weekly reports…</p>}
       {!report && !isLoading && !error && <p className={panel + ' text-sm text-zinc-400'}>{tracked ? 'Waiting for the first verified weekly report.' : 'Turn on weekly tracking to start building this product’s history.'}</p>}
@@ -150,7 +135,7 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
                     `${before.availability} → ${item.availability}`);
                   if (showReviews && item.rating !== null && before.rating !== null && item.rating !== before.rating) signals.push(
                     `Rating ${before.rating} → ${item.rating}`);
-                  if (showReviews && item.reviewCount !== null && before.reviewCount !== null && item.reviewCount !== before.reviewCount) signals.push(
+                  if (showReviews && item.reviewCountKind === before.reviewCountKind && item.reviewCount !== null && before.reviewCount !== null && item.reviewCount !== before.reviewCount) signals.push(
                     `Published reviews or ratings ${before.reviewCount} → ${item.reviewCount}`);
                   return signals.length ? [{ item, signals }] : [];
                 });
@@ -201,6 +186,7 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
               {!comparison.category.price && !comparison.category.stock && <p className="text-sm text-zinc-400">A category comparison needs at least two rival listings with the same metric verified in both reports.</p>}
             </section>
           )}
+          {report.competition && <CompetitionEvidencePanel evidence={report.competition} rivals={report.competitors} />}
           {showActions && (
             <section className={panel + ' space-y-2'}>
               <h3 className="font-bold">Priority actions</h3>

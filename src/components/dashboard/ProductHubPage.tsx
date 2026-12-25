@@ -11,6 +11,7 @@ import RunProductReport from './RunProductReport';
 import { previewArena, previewWeekly } from './product-hub-fixtures';
 import { useMyProducts, type UserProduct } from '@/src/hooks/useMyProducts';
 import { arenaCatalogMatches, catalogItems, type CatalogItem } from '@/src/lib/product-hub';
+import { MIN_VERIFIED_RIVALS } from '@/src/lib/competition-evidence';
 import type { Brand } from '@/src/lib/brand-workspace';
 import { buildWeeklyReport, DEFAULT_WEEKLY_SECTIONS, WEEKLY_SECTIONS, WEEKLY_TRACKING_LIMIT, type WeeklyReportEntry, type WeeklySection, type WeeklySetting, type WeeklyState } from '@/src/lib/weekly-competition';
 
@@ -39,6 +40,7 @@ function weeklyStatus(entries: WeeklyReportEntry[], tracked: boolean) {
   const latest = entries.find(entry => entry.source !== 'manual');
   if (latest?.status === 'failed') return 'Latest update incomplete';
   if (latest?.status === 'running') return 'Update in progress';
+  if (latest?.report?.phase === 'observation') return 'Observation saved · comparison pending';
   if (tracked && !entries.some(entry => entry.source !== 'manual' && entry.status === 'ready')) return 'Waiting for first update';
   return tracked ? 'Weekly tracking on' : 'Weekly tracking off';
 }
@@ -100,6 +102,13 @@ function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack
       ...target, price: target.price === null ? null : Math.max(1, target.price - 1),
       reviewCount: (target.reviewCount ?? 0) + 2,
     }, previous?.competitors ?? [], previous);
+    if (previous?.competition) {
+      report.phase = 'report';
+      report.competition = {
+        ...previous.competition, previousOwnOffers: previous.competition.ownOffers,
+        ownOffers: previous.competition.ownOffers.map(offer => offer.url === report.product.url ? report.product : offer),
+      };
+    }
     const manual: WeeklyReportEntry = {
       source: 'manual', id: crypto.randomUUID(), product_url: previous?.product.url ?? item.product.url,
       week_start: report.observedAt.slice(0, 10), status: 'ready', sections, report,
@@ -122,7 +131,7 @@ function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack
       <div className="space-y-1 sm:text-right">
         {canRead && <p className="text-sm text-zinc-300">{weeklyStatus(reports, isTracked)}</p>}
         {canRead && <button type="button" className={button} disabled={!canTrack || tracking} onClick={setTracking}>{isTracked ? 'Stop weekly tracking' : 'Start weekly tracking'}</button>}
-        {canRead && isTracked && <RunProductReport brandId={brand.id} productKey={item.key} demo={demo} onSaved={reportSaved} />}
+        {canRead && isTracked && <RunProductReport brandId={brand.id} productKey={item.key} demo={demo} demoReady={reports.some(entry => (entry.report?.competition?.coverage.verified ?? 0) >= MIN_VERIFIED_RIVALS)} onSaved={reportSaved} />}
       </div>
     </div>
     <nav className="flex flex-wrap gap-2" aria-label="Product reports">
@@ -247,7 +256,7 @@ function BrandProducts({ brand, brands, productKey, base, demo, arena, groups }:
         {catalog.length > 0 ? <ul className="grid gap-4 min-[520px]:grid-cols-2 lg:grid-cols-3" aria-label="Brand products">
           {catalog.map(item => {
             const entries = reports(item);
-            const ready = entries.find(entry => entry.status === 'ready' && entry.report &&
+            const ready = entries.find(entry => entry.status === 'ready' && entry.report && entry.report.phase !== 'observation' &&
               (!entry.report.sku || entry.report.sku === item.product.sku))?.report;
             const record = records(item)[0];
             const arenaProduct = record?.latest_data?.my_product;

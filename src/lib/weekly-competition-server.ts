@@ -1,17 +1,22 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { findAuditMarket, type AuditMarket } from './audit-markets';
+import { catalogItems } from './product-hub';
+import { buildCompetitionEvidence, hasComparableProductName, hasReviewThemes, marketAcceptsListing, MIN_VERIFIED_RIVALS, normalizedText, packFromLabel, productChannel, productTerms, selectCompetition } from './competition-evidence';
+import { isTrendyolProduct, mergeMarketplaceObservations, readPublishedMarketplaceBlock, readTrendyolListings, trendyolCompetitionCategory, trendyolCompetitionProductId, trendyolCompetitionReviews } from './marketplace-competition-source';
 import type { BrandProduct } from './brand-catalog';
 import { canonicalUrl } from './arena-data';
-import { amazonMarketplace, publicUrl } from './input-validation';
+import { publicUrl } from './input-validation';
 import { AccessError } from './server-access';
 import { observeWeeklyProduct } from './weekly-product-source';
-import { buildWeeklyReport, type WeeklyObservation, type WeeklyReport, type WeeklySetting, type WeeklyState } from './weekly-competition';
+import { buildWeeklyReport, competitionDay, isPriorCompetitionPeriod, type WeeklyObservation, type WeeklyReport, type WeeklySetting, type WeeklyState } from './weekly-competition';
 
 export type CompetitionTarget = {
   product_url: string;
   brand_name: string;
   market: string;
   categories: string[];
+  marketplaces?: string[];
+  alternateUrls?: string[];
   product: BrandProduct;
   previous_report: WeeklyReport | null;
 };
@@ -37,21 +42,22 @@ export async function readWeeklyState(admin: SupabaseClient, userId: string, bra
   return data as WeeklyState;
 }
 
-async function discoverCompetitors(job: CompetitionTarget, market: AuditMarket, product: WeeklyObservation, signal: AbortSignal): Promise<string[]> {
+type Discovery = { url: string; raw: string };
+
+async function discoverCompetitors(query: string, market: AuditMarket, channels: string[], signal: AbortSignal, trendyolCategory = false): Promise<Discovery[]> {
   const key = process.env.TAVILY_API_KEY;
   if (!key) return [];
-  const ownUrl = new URL(product.url);
-  const marketplace = amazonMarketplace(product.url);
-  const label = product.name.replace(job.brand_name, '').trim();
-  const category = job.categories.slice(0, 3).join(', ');
   try {
-    // A single basic search costs one Tavily API credit. Disable options that can change the charge.
+    // A single Basic search, including raw page text. Explicitly prevent dynamic credit upgrades.
     const response = await fetch('https://api.tavily.com/search', {
       method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        query: [label, category, market.label, marketplace, 'comparable products for sale'].filter(Boolean).join(' '),
+        query: trendyolCategory ? `${query} Trendyol ürünlerinin listelendiği resmi kategori sayfası` :
+          [query, market.label, channels.join(', '), market.code === 'TR'
+            ? 'fiyat yorum en çok satan karşılaştırılabilir ürünler kategori sayfası' : 'comparable products bestselling price reviews'].join(' '),
+        ...(trendyolCategory ? { include_domains:['trendyol.com'] } : {}),
         country: market.code === 'TR' ? 'turkey' : market.label.toLowerCase(),
-        search_depth: 'basic', auto_parameters: false, include_answer: false, include_raw_content: false, max_results: 8,
+        search_depth: 'basic', auto_parameters: false, include_answer: false, include_raw_content: 'markdown', max_results: 20,
       }),
       redirect: 'error',
       signal,
@@ -59,64 +65,200 @@ async function discoverCompetitors(job: CompetitionTarget, market: AuditMarket, 
     if (!response.ok) return [];
     const { results } = await response.json();
     if (!Array.isArray(results)) return [];
-    const links = new Set<string>();
-    for (const item of results) {
-      const valid = publicUrl(item?.url);
-      if (!valid) continue;
-      const candidate = new URL(valid);
-      if (candidate.protocol !== 'https:') continue;
-      if (canonicalUrl(valid) === canonicalUrl(product.url)) continue;
-      const host = amazonMarketplace(valid);
-      if (host && host !== market.amazonHost) continue;
-      if (!marketplace && candidate.hostname.replace(/^www\./, '') === ownUrl.hostname.replace(/^www\./, '')) continue;
-      links.add(valid);
-    }
-    return [...links].slice(0, 4);
+    return results.slice(0, 20).flatMap(item => {
+      const url = publicUrl(item?.url);
+      if (!url?.startsWith('https:') || !marketAcceptsListing(url, market.code, market.amazonHost)) return [];
+      const channel = productChannel(url);
+      if (channels.length && channel !== 'Website' && !channels.includes(channel)) return [];
+      return [{ url, raw: typeof item?.raw_content === 'string' ? item.raw_content.slice(0, 100_000) : '' }];
+    });
   } catch { return []; }
 }
 
-export async function collectWeeklyReport(job: CompetitionTarget): Promise<WeeklyReport | null> {
+async function trendyolDataset(input: Record<string, unknown>, cap: string, signal: AbortSignal, timeout: string) {
+  const key = process.env.APIFY_API_TOKEN;
+  if (!key) return [];
+  const endpoint = 'https://api.apify.com/v2/acts/scrapersdelight~trendyol-scraper/run-sync-get-dataset-items?' +
+    new URLSearchParams({ maxTotalChargeUsd: cap, timeout, restartOnError: 'false', forcePermissionLevel: 'LIMITED_PERMISSIONS' });
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        storefronts:['TR'], maxConcurrency:4, includeSponsored:false, includeRawData:false,
+        proxyConfiguration:{ useApifyProxy:false }, ...input,
+      }),
+      signal, redirect: 'error',
+    });
+    return response.ok ? await response.json() : [];
+  } catch { return []; }
+}
+
+function priorTrendyolCategory(previous: WeeklyReport | null) {
+  if (!previous?.competition) return undefined;
+  for (const offer of [...previous.competition.ownOffers, ...previous.competitors]) {
+    for (const item of offer.demand ?? []) {
+      const category = item.kind === 'rank' && item.metric === 'bestselling' && trendyolCompetitionCategory(item.url);
+      if (category && new URL(item.url).searchParams.get('sst') === 'BEST_SELLER') return category;
+    }
+  }
+}
+
+export function rankTrendyolCategories(discovered: Discovery[], terms: string[], ownLinks: string[]) {
+  const owned = new Set(ownLinks.flatMap(url => trendyolCompetitionProductId(url) ?? []));
+  return discovered.flatMap(result => {
+    const url = trendyolCompetitionCategory(result.url);
+    if (!url) return [];
+    const matches = [...result.raw.matchAll(/\/(?:[a-z0-9-]+)\/([a-z0-9-]+)-p-(\d+)\b/gi)];
+    const productIds = new Set(matches.filter(([, slug]) => hasComparableProductName(slug.replaceAll('-', ' '), terms))
+      .map(([, , id]) => id));
+    const includesOwned = [...productIds].some(id => owned.has(id));
+    return productIds.size ? [{ url, includesOwned, listings:productIds.size }] : [];
+  }).sort((left, right) => Number(right.includesOwned) - Number(left.includesOwned) || right.listings - left.listings);
+}
+
+async function observeTrendyol(query: string, brand: string, known: string[], category: string | undefined, signal: AbortSignal, onDemand: boolean) {
+  if (!category) return readTrendyolListings(await trendyolDataset({
+    searchQueries:[query], startUrls:known.filter(isTrendyolProduct).slice(0, 5), maxResults:onDemand ? 16 : 10,
+    includeReviews:true, maxReviewsPerProduct:onDemand ? 5 : 2, reviewSort:'newest',
+  }, onDemand ? '0.063' : '0.02', signal, onDemand ? '24' : '16'));
+
+  // Weekly maximum is $0.0298: one Tavily basic search ($0.008), listings ($0.0192) and reviews ($0.0026).
+  const ranked = readTrendyolListings(await trendyolDataset({
+    startUrls:[category], sort:'bestSeller', maxResults:onDemand ? 100 : 48,
+  }, onDemand ? '0.038' : '0.0192', signal, onDemand ? '17' : '12'), category);
+  const comparable = ranked.filter(item => hasComparableProductName(item.name, query.split(' ')));
+  const owned = comparable.filter(item => normalizedText(item.brand ?? '') === normalizedText(brand));
+  const rivals = comparable.filter(item => !owned.includes(item));
+  const ids = [...new Set([...owned.slice(0, 1), ...rivals.slice(0, onDemand ? 8 : 5)]
+    .flatMap(item => trendyolCompetitionProductId(item.url) ?? []))];
+  if (!ids.length) return ranked;
+  const reviewInput = { productIds:ids, reviewsOnly:true, includeReviews:true, maxResults:ids.length, reviewSort:'newest' };
+  const [recent, lowRated] = await Promise.all([
+    trendyolDataset({ ...reviewInput, maxReviewsPerProduct:onDemand ? 5 : 1 }, onDemand ? '0.015' : '0.0013', signal, onDemand ? '14' : '10'),
+    trendyolDataset({ ...reviewInput, maxReviewsPerProduct:onDemand ? 3 : 1, reviewRatings:['1', '2'] }, onDemand ? '0.01' : '0.0013', signal, onDemand ? '14' : '10'),
+  ]);
+  const lowRatings = trendyolCompetitionReviews(lowRated);
+  const reviews = trendyolCompetitionReviews([...(Array.isArray(recent) ? recent : []), ...(Array.isArray(lowRated) ? lowRated : [])]);
+  return ranked.map(item => {
+    const id = trendyolCompetitionProductId(item.url) ?? '';
+    const feedback = reviews.get(id);
+    if (feedback && lowRatings.get(id)?.negative) feedback.focusedLowRatings = true;
+    return feedback ? { ...item, feedback, themes:feedback.topics.map(topic => topic.topic) } : item;
+  });
+}
+
+export class CompetitionCoverageError extends Error {}
+
+export async function collectWeeklyReport(job: CompetitionTarget, onDemand = false): Promise<WeeklyReport> {
   const market = findAuditMarket(job.market);
-  if (!market) return null;
-  const signal = AbortSignal.timeout(18_000);
-  const product = await observeWeeklyProduct(job.product_url, signal, job.product.sku);
-  if (!product) return null;
-  const ownAmazon = amazonMarketplace(product.url);
-  if (ownAmazon && ownAmazon !== market.amazonHost) return null;
+  if (!market) throw new CompetitionCoverageError('The product market could not be verified.');
+  const startedAt = new Date();
+  const signal = AbortSignal.timeout(onDemand ? 35_000 : 26_000);
+  const initialTerms = productTerms(job.product.name, job.brand_name).slice(0, 5);
+  if (!initialTerms.length) throw new CompetitionCoverageError('A product name specific enough to identify direct competitors is required.');
+  const query = initialTerms.join(' ');
+  const channels = job.marketplaces ?? [];
   const previous = job.previous_report?.market === market.code &&
     (!job.previous_report.sku || job.previous_report.sku === job.product.sku) ? job.previous_report : null;
-  const known = previous?.competitors.map(item => publicUrl(item.url)).filter((url): url is string => !!url) ?? [];
-  const discovered = await discoverCompetitors(job, market, product, signal);
-  const candidates = [...known, ...discovered]
-    .filter((url, index, candidates) => candidates.findIndex(candidate => canonicalUrl(candidate) === canonicalUrl(url)) === index)
-    .slice(0, 4);
-  const observations = await Promise.all(candidates.map(url => observeWeeklyProduct(url, signal)));
-  const unique = new Set([canonicalUrl(product.url)]);
-  const competitors = observations.filter((item): item is WeeklyObservation => {
-    if (!item || (item.currency && product.currency && item.currency !== product.currency)) return false;
-    const host = amazonMarketplace(item.url);
-    const canonical = canonicalUrl(item.url);
-    if ((host && host !== market.amazonHost) || unique.has(canonical) || item.name.toLowerCase().includes(job.brand_name.toLowerCase())) return false;
-    unique.add(canonical);
-    return true;
-  }).slice(0, 3);
-  return { ...buildWeeklyReport(market.code, product, competitors, previous), sku: job.product.sku };
+  if (onDemand && !previous?.competition) throw new CompetitionCoverageError('A verified weekly observation is needed before an on-demand comparison.');
+  if (onDemand && previous && !isPriorCompetitionPeriod(previous.observedAt, startedAt.getTime())) {
+    throw new CompetitionCoverageError('A verified observation from a different day in the past 31 days is needed for comparison.');
+  }
+  const known = [...(job.alternateUrls ?? []), ...(previous?.competition?.ownOffers.map(item => item.url) ?? []),
+    ...(previous?.competitors.map(item => item.url) ?? [])]
+    .flatMap(value => { const url = publicUrl(value); return url?.startsWith('https:') ? [url] : []; });
+  const actorLinks = [job.product_url, ...known.filter(url => canonicalUrl(url) !== canonicalUrl(job.product_url))];
+  const hasTrendyol = market.code === 'TR' && (channels.includes('Trendyol') || isTrendyolProduct(job.product_url));
+  const target = observeWeeklyProduct(job.product_url, signal, job.product.sku);
+
+  const priorCategory = hasTrendyol ? priorTrendyolCategory(previous) : undefined;
+  const needsCategory = hasTrendyol && !priorCategory;
+  const [primary, otherChannels] = await Promise.all([
+    discoverCompetitors(query, market, channels, signal, needsCategory),
+    onDemand && needsCategory && channels.some(channel => channel !== 'Trendyol')
+      ? discoverCompetitors(query, market, channels, signal) : Promise.resolve([]),
+  ]);
+  const discovered = [...primary, ...otherChannels];
+  const category = priorCategory ?? (needsCategory ? rankTrendyolCategories(primary, initialTerms, actorLinks)[0]?.url : undefined);
+  const actor = hasTrendyol ? observeTrendyol(query, job.brand_name, actorLinks, category, signal, onDemand) : Promise.resolve([]);
+  const raw = new Map(discovered.map(item => [canonicalUrl(item.url), item.raw]));
+  const candidates = [...known, ...discovered.map(item => item.url)].filter((url, index, all) => !trendyolCompetitionCategory(url) &&
+    canonicalUrl(url) !== canonicalUrl(job.product_url) && all.findIndex(item => canonicalUrl(item) === canonicalUrl(url)) === index &&
+    marketAcceptsListing(url, market.code, market.amazonHost)).slice(0, 16);
+  const publicOffers = Promise.all(candidates.map(url => observeWeeklyProduct(url, signal)));
+  const [own, direct, trendyol] = await Promise.all([target, publicOffers, actor]);
+  const hydrate = (item: WeeklyObservation) => {
+    const found = raw.get(canonicalUrl(item.url));
+    return found ? readPublishedMarketplaceBlock(found, item) : item;
+  };
+  const preferred = new Set(known.map(canonicalUrl));
+  const currentDay = competitionDay(startedAt.getTime());
+  const currentTrendyol = trendyol.filter(item => item.collectedAt && competitionDay(Date.parse(item.collectedAt)) === currentDay);
+  const merged = mergeMarketplaceObservations([...currentTrendyol, ...direct.filter((item): item is WeeklyObservation => item !== null)].map(hydrate))
+    .sort((left, right) => Number(preferred.has(canonicalUrl(right.url))) - Number(preferred.has(canonicalUrl(left.url))));
+  const ownedListing = merged.find(item => canonicalUrl(item.url) === canonicalUrl(job.product_url));
+  const original = own && ownedListing ? mergeMarketplaceObservations([ownedListing, hydrate(own)])[0] : own ? hydrate(own) : ownedListing;
+  const complete = (item: WeeklyObservation) => marketAcceptsListing(item.url, market.code, market.amazonHost) &&
+    item.price !== null && !!item.currency && !!item.availability && item.rating !== null && item.reviewCount !== null && Array.isArray(item.promotions);
+  const pack = original?.netContent ?? packFromLabel(job.product.name);
+  const alternate = pack && merged.find(item => complete(item) && normalizedText(item.brand ?? '') === normalizedText(job.brand_name) &&
+    item.netContent?.unit === pack.unit && item.netContent.amount === pack.amount && hasComparableProductName(item.name, initialTerms));
+  const product = original && complete(original) ? original : alternate;
+  if (!product) {
+    throw new CompetitionCoverageError('The product price, availability, customer ratings and public promotions could not all be verified.');
+  }
+  const found = selectCompetition(product, merged.filter(item => marketAcceptsListing(item.url, market.code, market.amazonHost)),
+    job.brand_name, initialTerms, channels);
+  if (found.competitors.length < MIN_VERIFIED_RIVALS) {
+    throw new CompetitionCoverageError(`Only ${found.competitors.length} of ${MIN_VERIFIED_RIVALS} required rivals had verifiable sales or a published sales rank and complete offer data.`);
+  }
+  const observedAt = product.collectedAt ? new Date(product.collectedAt) : startedAt;
+  const baseline = previous && isPriorCompetitionPeriod(previous.observedAt, observedAt.getTime()) ? previous : null;
+  const competition = buildCompetitionEvidence(found, baseline, observedAt.getTime());
+  if (competition.productFeedback.sampled < 2 || competition.categoryFeedback.sampled < 5 ||
+    found.competitors.filter(item => item.feedback?.sampled).length < MIN_VERIFIED_RIVALS ||
+    !hasReviewThemes(competition.productFeedback) || !hasReviewThemes(competition.categoryFeedback)) {
+    throw new CompetitionCoverageError('Positive and negative review themes could not both be verified for the product and category.');
+  }
+  const phase = competition.comparison?.ready ? 'report' : 'observation';
+  if (onDemand && phase !== 'report') {
+    if (competition.comparison?.unresolvedLaunches) throw new CompetitionCoverageError('Launch dates could not be verified for all fast-rising rivals.');
+    throw new CompetitionCoverageError(`A comparison needs verified price and demand history for your product and at least ${MIN_VERIFIED_RIVALS} rival products.`);
+  }
+  return { ...buildWeeklyReport(market.code, product, found.competitors, baseline, observedAt), sku: job.product.sku, phase, competition };
 }
 
 async function finishWeeklyJob(admin: SupabaseClient, job: WeeklyJob) {
   const claim = { p_brand_id: job.brand_id, p_url: job.product_url, p_week: job.week_start, p_claim: job.claim_id };
   const eligibility = await admin.rpc('compete_weekly_run_allowed', claim);
   if (eligibility.error) throw new Error('Weekly eligibility could not be confirmed.');
-  const report = eligibility.data === true ? await collectWeeklyReport(job).catch(() => null) : null;
+  const report = eligibility.data === true ? await collectWeeklyReport(job).catch(cause => {
+    console.warn('Weekly competition evidence unavailable', { reason: cause instanceof CompetitionCoverageError ? cause.message : 'Source request failed' });
+    return null;
+  }) : null;
   const { data, error } = await admin.rpc('compete_weekly_finish', { ...claim, p_report: report });
   if (error) throw new Error('Weekly report result could not be persisted.');
-  return data === 'ready';
+  return data === 'ready' && report?.phase === 'report';
 }
 
 export async function refreshWeeklyReports(admin: SupabaseClient) {
   const { data, error } = await admin.rpc('compete_weekly_claim', { p_now: new Date().toISOString(), p_limit: 20 });
   if (error || !Array.isArray(data)) throw new Error('Weekly report jobs could not be reserved.');
   const jobs = data as WeeklyJob[];
+  if (!jobs.length) return { attempted: 0, ready: 0, incomplete: 0, persistErrors: 0 };
+  const { data: brands, error: brandsError } = await admin.from('compete_brands').select('id,details')
+    .in('id', [...new Set(jobs.map(job => job.brand_id))]);
+  if (brandsError) throw new Error('Weekly report channels could not be loaded.');
+  const catalogByBrand = new Map((brands ?? []).map(brand => [brand.id, {
+    channels: brand.details?.marketplaces as string[] | undefined,
+    entries: catalogItems(Array.isArray(brand.details?.products) ? brand.details.products : []),
+  }]));
+  for (const job of jobs) {
+    const catalog = catalogByBrand.get(job.brand_id);
+    job.marketplaces = catalog?.channels;
+    job.alternateUrls = catalog?.entries.find(item => item.urls.includes(job.product_url))?.urls;
+  }
   let ready = 0;
   let persistErrors = 0;
   for (let offset = 0; offset < jobs.length; offset += 5) {
