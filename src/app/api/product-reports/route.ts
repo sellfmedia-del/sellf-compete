@@ -7,7 +7,7 @@ import { paddleClient } from '@/src/lib/paddle-subscription';
 import { CREDIT_PRICE_ID } from '@/src/lib/payment-policy';
 import { catalogItems } from '@/src/lib/product-hub';
 import { AccessError, adminClient, authenticatedClient } from '@/src/lib/server-access';
-import { collectWeeklyReport, type CompetitionTarget } from '@/src/lib/weekly-competition-server';
+import { collectWeeklyReport, CompetitionCoverageError, type CompetitionTarget } from '@/src/lib/weekly-competition-server';
 
 export const maxDuration = 45;
 
@@ -66,11 +66,18 @@ export async function POST(request: Request) {
     if (error) throw error;
     const claim = data as { state: State; job?: CompetitionTarget };
     if (claim.state !== 'claimed' || !claim.job) return runOutcome(claim.state);
-    const report = await collectWeeklyReport(claim.job).catch(() => null);
+    let coverageFailure = '';
+    const report = await collectWeeklyReport({
+      ...claim.job, marketplaces: brand.details.marketplaces, alternateUrls: item.urls,
+    }, true).catch(cause => {
+      if (cause instanceof CompetitionCoverageError) coverageFailure = cause.message;
+      return null;
+    });
     const { data: final, error: saveError } = await admin.rpc('compete_on_demand_finish', {
       p_user_id: user.id, p_request_id: requestId, p_report: report,
     });
     if (saveError) throw saveError;
+    if (final === 'failed' && coverageFailure) throw new AccessError(coverageFailure + ' No credit was used for this run.', 422, 'REPORT_FAILED');
     return runOutcome(final as State);
   } catch (cause) {
     const error = cause instanceof AccessError ? cause : new AccessError(

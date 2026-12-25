@@ -12,8 +12,8 @@ function delay(ms: number) {
   return new Promise<void>(resolve => window.setTimeout(resolve, ms));
 }
 
-export default function RunProductReport({ brandId, productKey, demo, onSaved }: {
-  brandId: string; productKey: string; demo: boolean; onSaved: () => void;
+export default function RunProductReport({ brandId, productKey, demo, demoReady, onSaved }: {
+  brandId: string; productKey: string; demo: boolean; demoReady?: boolean; onSaved: () => void;
 }) {
   const [intent, setIntent] = useState<Intent | null>(null);
   const [status, setStatus] = useState<Status>('idle');
@@ -51,6 +51,10 @@ export default function RunProductReport({ brandId, productKey, demo, onSaved }:
   async function run(next: Intent) {
     if (busy.current) return;
     if (demo) {
+      if (!demoReady) {
+        setFeedback({ error: true, message: 'Preview could not verify the five required rivals. No credit was used for this run.' });
+        return;
+      }
       if (!demoCredit) { setStatus('purchase'); return; }
       setDemoCredit(0);
       onSaved();

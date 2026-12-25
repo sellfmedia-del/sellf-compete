@@ -25,7 +25,7 @@ test('weekly observations report only published structured fields for the intend
   const url = new URL(listing);
   const item = readWeeklyProduct(html(),url,'LC-1');
   assert.deepEqual(item, {
-    name:'Linen cover',url:listing,price:24.5,currency:'GBP',availability:'in stock',rating:4.7,reviewCount:42,themes:['Packaging'],
+    name:'Linen cover',url:listing,price:24.5,currency:'GBP',availability:'in stock',rating:4.7,reviewCount:42,reviewCountKind:'reviews',themes:['Packaging'],promotions:[],
   });
   assert.equal(readWeeklyProduct(html(),url,'other-sku'),null);
   assert.equal(readWeeklyProduct('A category page with £24.50',url),null);
@@ -75,6 +75,19 @@ function withMocks(relative, mocks) {
   return mod.exports;
 }
 
+function verifiedFixture() {
+  const sample = readWeeklyProduct(html(), new URL(listing));
+  const { feedbackFromReviews } = require('../src/lib/competition-evidence.ts');
+  const feedback = feedbackFromReviews([{ text: 'Good packaging and quality', rating: 5 }, { text: 'Poor delivery and damaged packaging', rating: 1 }]);
+  const own = { ...sample, name: 'Example linen cover', brand: 'Example', feedback };
+  const rivals = Array.from({ length: 5 }, (_, index) => {
+    const url = `https://www.amazon.co.uk/dp/B00000000${index + 1}`;
+    return { ...own, name: `Brand ${index + 1} linen cover`, url, brand: `Brand ${index + 1}`,
+      demand: [{ kind: 'rank', metric: 'bestselling', position: index + 4, url, scope: 'Linen covers' }] };
+  });
+  return { own, rivals };
+}
+
 test('a weekly batch skips stopped watches and makes at most one basic search for each eligible reservation', async t => {
   const original = global.fetch;
   const key = process.env.TAVILY_API_KEY;
@@ -84,25 +97,26 @@ test('a weekly batch skips stopped watches and makes at most one basic search fo
     if (key === undefined) delete process.env.TAVILY_API_KEY;
     else process.env.TAVILY_API_KEY = key;
   });
-  const sample = readWeeklyProduct(html(),new URL(listing));
+  const { own, rivals } = verifiedFixture();
   let calls = 0;
   global.fetch = async (url, options) => {
     assert.equal(url,'https://api.tavily.com/search');
     const input = JSON.parse(options.body);
     assert.equal(input.search_depth,'basic');
     assert.equal(input.auto_parameters,false);
-    assert.equal(input.include_raw_content,false);
+    assert.equal(input.include_raw_content,'markdown');
     assert.equal(input.country,'united kingdom');
     calls++;
-    return Response.json({ results: [{url:'https://rival.example.test/linen'}] });
+    return Response.json({ results: rivals.map(({ url }) => ({ url })) });
   };
   const { refreshWeeklyReports } = withMocks('../src/lib/weekly-competition-server.ts', {
-    './weekly-product-source': { observeWeeklyProduct: async url => ({...sample,url,name:url === listing ? 'Linen cover' : 'Competitor linen cover'}) },
+    './weekly-product-source': { observeWeeklyProduct: async url => (url === listing ? own : rivals.find(item => item.url === url) ?? null) },
   });
   const job={brand_id:'brand',product_url:listing,week_start:'2026-12-28',claim_id:'confirmed',brand_name:'Example',market:'GB',
     categories:['Linen'],product:{name:'Linen cover',sku:'LC-1'},previous_report:null};
   const reports=[];
-  const admin={rpc:async (name,args)=>{
+  const admin={from: () => ({ select: () => ({ in: async () => ({ data: [{ id: 'brand', details: { marketplaces: ['amazon.co.uk'] } }] }) }) }),
+    rpc:async (name,args)=>{
     if (name==='compete_weekly_claim') return {data:[job,{...job,claim_id:'stopped'}]};
     if (name==='compete_weekly_run_allowed') return {data:args.p_claim==='confirmed'};
     assert.equal(name,'compete_weekly_finish');
@@ -111,7 +125,7 @@ test('a weekly batch skips stopped watches and makes at most one basic search fo
   }};
   assert.deepEqual(await refreshWeeklyReports(admin),{attempted:2,ready:1,incomplete:1,persistErrors:0});
   assert.equal(calls,1);
-  assert.equal(reports.find(Boolean).competitors.length,1);
+  assert.equal(reports.find(Boolean).competitors.length,5);
 });
 
 test('the scheduled worker cannot start in Preview, without its secret or before activation', async t => {
@@ -213,27 +227,27 @@ test('weekly runner rechecks existing rival offers ahead of discovery within the
     if (key === undefined) delete process.env.TAVILY_API_KEY;
     else process.env.TAVILY_API_KEY = key;
   });
-  const own = readWeeklyProduct(html(), new URL(listing));
-  const known = ['https://rival.example.test/a', 'https://rival.example.test/b'];
+  const { own, rivals } = verifiedFixture();
+  const known = rivals.slice(0, 2);
   const checked = [];
   let searchCalls = 0;
   global.fetch = async () => {
     searchCalls++;
-    return Response.json({results: ['c', 'd', 'e', 'b'].map(id => ({url: 'https://rival.example.test/' + id}))});
+    return Response.json({ results: [...rivals.slice(2), known[1]].map(({ url }) => ({ url })) });
   };
   const { collectWeeklyReport } = withMocks('../src/lib/weekly-competition-server.ts', {
     './weekly-product-source': { observeWeeklyProduct: async url => {
       checked.push(url);
-      return { ...own, url, name: url === listing ? 'Example Linen Cover' : 'Rival linen cover' };
+      return url === listing ? own : rivals.find(item => item.url === url) ?? null;
     } },
   });
-  const previous = buildWeeklyReport('GB', own, known.map(url => ({ ...own, url })));
+  const previous = buildWeeklyReport('GB', own, known);
   const report = await collectWeeklyReport({ product_url: listing, brand_name: 'Example', market: 'GB',
-    categories: ['Linen'], product: { sku: 'LC-1' }, previous_report: previous });
+    categories: ['Linen'], product: { name: own.name, sku: 'LC-1' }, previous_report: previous });
   assert.equal(searchCalls, 1);
-  assert.equal(checked.length, 5);
-  assert.deepEqual(checked.slice(1, 3), known);
-  assert.deepEqual(report.competitors.slice(0, 2).map(item => item.url), known);
+  assert.equal(checked.length, 6);
+  assert.deepEqual(checked.slice(1, 3), known.map(item => item.url));
+  assert.deepEqual(report.competitors.slice(0, 2).map(item => item.url), known.map(item => item.url));
 });
 
 test('product history requires brand ownership and Pro access and includes stopped tracking', async () => {
@@ -389,4 +403,127 @@ test('on-demand API only starts a claimed tracked report and verifies the existi
   assert.ok(verifiesCheckout(config.customData, 'credit', new Date().toISOString(), 'test-report-checkout'));
   priceAmount = '191';
   assert.equal((await post('checkout')).status, 503);
+});
+
+test('rival qualification rejects unrelated products, unsupported rank and duplicate offers', () => {
+  const { selectCompetition, demandFromText, productTerms } = require('../src/lib/competition-evidence.ts');
+  const { own: base } = verifiedFixture();
+  const own = { ...base, name: 'Zühre Ana Karadut Özü 670 gr', brand: 'Zühre Ana', currency: 'TRY',
+    netContent: { amount: 670, unit: 'g' }, gtin: '1234567890123' };
+  const rival = (id, name, brand, label) => {
+    const url = `https://www.trendyol.com/${brand.toLowerCase().replaceAll(' ', '-')}/test-p-${id}`;
+    const evidence = demandFromText(label, url);
+    return { ...own, gtin: undefined, name, brand, url, demand: evidence ? [evidence] : [] };
+  };
+  const valid = rival(5, 'Example Karadut Özü 640 gr', 'Example', 'En Çok Satan Meyve Özleri #5');
+  const duplicate = { ...valid, url: 'https://www.hepsiburada.com/example-karadut-ozu-p-HBCV000040002' };
+  const cake = rival(6, 'Tereyağlı Beypazarı Kurusu', 'Bakery', 'En Çok Satan Atıştırmalıklar #4');
+  const favorite = rival(7, 'Other Karadut Özü', 'Other', 'En Çok Favorilenen Meyve Özleri #2');
+  const queryRank = rival(8, 'Other Karadut Özü', 'Other', 'En Çok Satan 5. Ürün');
+  const stock = rival(9, 'Third Karadut Özü', 'Third', 'Stokta 100 adetten fazla');
+  const sales = rival(10, 'Fourth Karadut Özü', 'Fourth', 'Son 30 günde 100+ adet satıldı');
+  const alternate = { ...own, url: 'https://www.trendyol.com/zuhre-ana/product-p-123', price: 315 };
+  const chosen = selectCompetition(own, [cake, favorite, queryRank, stock, valid, duplicate, sales, alternate],
+    own.brand, productTerms(own.name, own.brand), ['Trendyol', 'Hepsiburada']);
+  assert.deepEqual(chosen.competitors.map(item => item.name), [valid.name, sales.name]);
+  assert.equal(chosen.ownOffers.length, 2);
+  assert.deepEqual(sales.demand[0], { kind:'sales', units:100, period:'Past 30 days', atLeast:true, url:sales.url });
+  assert.ok(!chosen.coverage.channelsWithOffers.includes('Hepsiburada'));
+});
+
+test('a fifth candidate without sales evidence cannot produce a chargeable report', async t => {
+  const previousFetch = global.fetch;
+  const key = process.env.TAVILY_API_KEY;
+  const apify = process.env.APIFY_API_TOKEN;
+  process.env.TAVILY_API_KEY = 'fixture';
+  delete process.env.APIFY_API_TOKEN;
+  t.after(() => {
+    global.fetch = previousFetch;
+    if (key === undefined) delete process.env.TAVILY_API_KEY;
+    else process.env.TAVILY_API_KEY = key;
+    if (apify !== undefined) process.env.APIFY_API_TOKEN = apify;
+  });
+  const { own, rivals } = verifiedFixture();
+  rivals[4].demand = [];
+  global.fetch = async () => Response.json({ results: rivals.map(item => ({ url: item.url })) });
+  const { collectWeeklyReport } = withMocks('../src/lib/weekly-competition-server.ts', {
+    './weekly-product-source': { observeWeeklyProduct: async url => url === listing ? own : rivals.find(item => item.url === url) },
+  });
+  await assert.rejects(collectWeeklyReport({
+    product_url: listing, brand_name: 'Example', market: 'GB', marketplaces: ['amazon.co.uk'],
+    product: { name: own.name, sku: 'LC-1' },
+  }, true), /Only 4 of 5 required rivals/);
+});
+
+test('Trendyol records keep product-scoped coupons and correctly attach written review scores', () => {
+  const { readTrendyolCompetition, readPublishedMarketplaceBlock } = require('../src/lib/marketplace-competition-source.ts');
+  const url = 'https://www.trendyol.com/example/karadut-ozu-p-123';
+  const [item] = readTrendyolCompetition([
+    { type:'product', id:'123', url, title:'Example Karadut Özü 350 gr', brand:{ name:'Example' },
+      pricing:{ current_price:190, currency:'TRY', price:{ original_price:250, coupon_applicable_price:170 } },
+      availability:{in_stock:true}, metrics:{ rating:{ average_rating:4.4, comment_count:35, total_count:62 } },
+      promotions:{ has_collectable_coupon:true, items:[{ name:'Sepette %15 indirim' }] },
+      badges:{ tags:[{ display_name:'En Çok Satan Meyve Özleri #5' }, { display_name:'Yeni Ürün' }] } },
+    { type:'review', parent_product:{ id:'123' }, rating:5, comment:'Paketleme ve ürün lezzeti çok iyi' },
+    { type:'review', parent_product:{ id:'123' }, rating:1, comment:'Kargo ve ambalaj hasarlı geldi' },
+    { type:'review', parent_product:{ id:'124' }, rating:1, comment:'Yanlış ürün, paketi kötü' },
+  ]);
+  assert.equal(item.feedback.sampled, 2);
+  assert.equal(item.feedback.negative, 1);
+  assert.equal(item.reviewCount, 35);
+  assert.equal(item.reviewCountKind, 'reviews');
+  assert.equal(item.demand[0].position, 5);
+  assert.equal(item.newRelease, true);
+  assert.ok(item.promotions.includes('Collectable coupon price: 170 TRY'));
+  const next = readPublishedMarketplaceBlock('# Another listing\nSon 30 günde 2.000+ adet satıldı', item);
+  assert.equal(next.demand.length, 1);
+});
+
+test('weekly Trendyol and web discovery fit one scheduled reservation', async t => {
+  const previous = { fetch:global.fetch, tavily:process.env.TAVILY_API_KEY, actor:process.env.APIFY_API_TOKEN };
+  process.env.TAVILY_API_KEY = 'fixture';
+  process.env.APIFY_API_TOKEN = 'fixture';
+  t.after(() => {
+    global.fetch = previous.fetch;
+    for (const [key, old] of [['TAVILY_API_KEY', previous.tavily], ['APIFY_API_TOKEN', previous.actor]]) {
+      if (old === undefined) delete process.env[key];
+      else process.env[key] = old;
+    }
+  });
+  const calls = [];
+  global.fetch = async (url, options) => {
+    calls.push([new URL(url), JSON.parse(options.body)]);
+    return Response.json(url.startsWith('https://api.apify.com') ? [] : { results: [] });
+  };
+  const { collectWeeklyReport } = withMocks('../src/lib/weekly-competition-server.ts', {
+    './weekly-product-source': { observeWeeklyProduct: async () => ({ ...verifiedFixture().own, currency:'TRY' }) },
+  });
+  await assert.rejects(collectWeeklyReport({
+    product_url: listing, brand_name: 'Example', market: 'TR', marketplaces: ['Trendyol'],
+    product: { name:'Example Karadut Özü 670 gr', sku:'K-1' },
+  }), /Only 0 of 5 required rivals/);
+  assert.deepEqual(calls.map(([url]) => url.hostname).sort(), ['api.apify.com', 'api.tavily.com']);
+  const [actor] = calls.find(([url]) => url.hostname === 'api.apify.com');
+  const [, search] = calls.find(([url]) => url.hostname === 'api.tavily.com');
+  assert.equal(actor.searchParams.get('maxTotalChargeUsd'), '0.02');
+  assert.equal(search.search_depth, 'basic');
+  assert.equal(search.auto_parameters, false);
+  assert.ok(Number(actor.searchParams.get('maxTotalChargeUsd')) + 0.008 < 0.03);
+});
+
+test('newcomers need release evidence and a real best-seller rank improvement in the same category', () => {
+  const { buildCompetitionEvidence, selectCompetition } = require('../src/lib/competition-evidence.ts');
+  const { own, rivals } = verifiedFixture();
+  const current = rivals.map((item, index) => ({ ...item, newRelease: index < 3 }));
+  const prior = rivals.map((item, index) => ({
+    ...item, demand: [{ ...item.demand[0], position: index === 0 ? 24 : index === 1 ? 22 : index === 2 ? 7 : 25,
+      scope: index === 1 ? 'Different category' : item.demand[0].scope }],
+  }));
+  const selection = list => selectCompetition(own, list, 'Example', ['linen','cover'], ['amazon.co.uk']);
+  const previous = { ...buildWeeklyReport('GB', own, prior), competition: buildCompetitionEvidence(selection(prior)),
+    observedAt: new Date(Date.now() - 7 * 86_400_000).toISOString() };
+  const result = buildCompetitionEvidence(selection(current), previous);
+  assert.equal(result.coverage.verified, 5);
+  assert.equal(result.newcomers.length, 1);
+  assert.deepEqual(result.newcomers[0], { name:current[0].name, url:current[0].url, before:24, after:4, scope:'Linen covers' });
 });

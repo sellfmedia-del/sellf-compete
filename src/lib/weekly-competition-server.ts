@@ -1,8 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { findAuditMarket, type AuditMarket } from './audit-markets';
+import { catalogItems } from './product-hub';
+import { buildCompetitionEvidence, marketAcceptsListing, MIN_VERIFIED_RIVALS, productChannel, productTerms, selectCompetition } from './competition-evidence';
+import { isTrendyolProduct, mergeMarketplaceObservations, readPublishedMarketplaceBlock, readTrendyolCompetition } from './marketplace-competition-source';
 import type { BrandProduct } from './brand-catalog';
 import { canonicalUrl } from './arena-data';
-import { amazonMarketplace, publicUrl } from './input-validation';
+import { publicUrl } from './input-validation';
 import { AccessError } from './server-access';
 import { observeWeeklyProduct } from './weekly-product-source';
 import { buildWeeklyReport, type WeeklyObservation, type WeeklyReport, type WeeklySetting, type WeeklyState } from './weekly-competition';
@@ -12,6 +15,8 @@ export type CompetitionTarget = {
   brand_name: string;
   market: string;
   categories: string[];
+  marketplaces?: string[];
+  alternateUrls?: string[];
   product: BrandProduct;
   previous_report: WeeklyReport | null;
 };
@@ -37,21 +42,20 @@ export async function readWeeklyState(admin: SupabaseClient, userId: string, bra
   return data as WeeklyState;
 }
 
-async function discoverCompetitors(job: CompetitionTarget, market: AuditMarket, product: WeeklyObservation, signal: AbortSignal): Promise<string[]> {
+type Discovery = { url: string; raw: string };
+
+async function discoverCompetitors(query: string, market: AuditMarket, channels: string[], signal: AbortSignal): Promise<Discovery[]> {
   const key = process.env.TAVILY_API_KEY;
   if (!key) return [];
-  const ownUrl = new URL(product.url);
-  const marketplace = amazonMarketplace(product.url);
-  const label = product.name.replace(job.brand_name, '').trim();
-  const category = job.categories.slice(0, 3).join(', ');
   try {
-    // A single basic search costs one Tavily API credit. Disable options that can change the charge.
+    // A single Basic search, including raw page text. Explicitly prevent dynamic credit upgrades.
     const response = await fetch('https://api.tavily.com/search', {
       method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        query: [label, category, market.label, marketplace, 'comparable products for sale'].filter(Boolean).join(' '),
+        query: [query, market.label, channels.join(', '), market.code === 'TR'
+          ? 'fiyat yorum en çok satan karşılaştırılabilir ürünler' : 'comparable products bestselling price reviews'].join(' '),
         country: market.code === 'TR' ? 'turkey' : market.label.toLowerCase(),
-        search_depth: 'basic', auto_parameters: false, include_answer: false, include_raw_content: false, max_results: 8,
+        search_depth: 'basic', auto_parameters: false, include_answer: false, include_raw_content: 'markdown', max_results: 20,
       }),
       redirect: 'error',
       signal,
@@ -59,55 +63,103 @@ async function discoverCompetitors(job: CompetitionTarget, market: AuditMarket, 
     if (!response.ok) return [];
     const { results } = await response.json();
     if (!Array.isArray(results)) return [];
-    const links = new Set<string>();
-    for (const item of results) {
-      const valid = publicUrl(item?.url);
-      if (!valid) continue;
-      const candidate = new URL(valid);
-      if (candidate.protocol !== 'https:') continue;
-      if (canonicalUrl(valid) === canonicalUrl(product.url)) continue;
-      const host = amazonMarketplace(valid);
-      if (host && host !== market.amazonHost) continue;
-      if (!marketplace && candidate.hostname.replace(/^www\./, '') === ownUrl.hostname.replace(/^www\./, '')) continue;
-      links.add(valid);
-    }
-    return [...links].slice(0, 4);
+    return results.slice(0, 20).flatMap(item => {
+      const url = publicUrl(item?.url);
+      if (!url?.startsWith('https:') || !marketAcceptsListing(url, market.code, market.amazonHost)) return [];
+      const channel = productChannel(url);
+      if (channels.length && channel !== 'Website' && !channels.includes(channel)) return [];
+      return [{ url, raw: typeof item?.raw_content === 'string' ? item.raw_content.slice(0, 100_000) : '' }];
+    });
   } catch { return []; }
 }
 
-export async function collectWeeklyReport(job: CompetitionTarget): Promise<WeeklyReport | null> {
+async function observeTrendyol(query: string, known: string[], signal: AbortSignal, onDemand: boolean) {
+  const key = process.env.APIFY_API_TOKEN;
+  if (!key) return [];
+  // Historical scheduler reservation is $0.03 per attempt. Basic Tavily $0.008 + Actor $0.02 fits.
+  // The charge cap is enforced by Apify and applies even if a request is interrupted.
+  const cap = onDemand ? '0.08' : '0.02';
+  const timeout = onDemand ? '26' : '18';
+  const endpoint = 'https://api.apify.com/v2/acts/fatihtahta~trendyol-scraper/run-sync-get-dataset-items?' +
+    new URLSearchParams({ maxTotalChargeUsd: cap, timeout, restartOnError: 'false', forcePermissionLevel: 'LIMITED_PERMISSIONS' });
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        queries: [query], startUrls: known.filter(isTrendyolProduct).slice(0, 5), limit: onDemand ? 15 : 10,
+        getReviews: true, maxReviews: onDemand ? 5 : 2, reviewSort: 'newest', enrich_data: false, getQna: false,
+      }),
+      signal, redirect: 'error',
+    });
+    if (!response.ok) return [];
+    return readTrendyolCompetition(await response.json());
+  } catch { return []; }
+}
+
+export class CompetitionCoverageError extends Error {}
+
+export async function collectWeeklyReport(job: CompetitionTarget, onDemand = false): Promise<WeeklyReport> {
   const market = findAuditMarket(job.market);
-  if (!market) return null;
-  const signal = AbortSignal.timeout(18_000);
-  const product = await observeWeeklyProduct(job.product_url, signal, job.product.sku);
-  if (!product) return null;
-  const ownAmazon = amazonMarketplace(product.url);
-  if (ownAmazon && ownAmazon !== market.amazonHost) return null;
+  if (!market) throw new CompetitionCoverageError('The product market could not be verified.');
+  const signal = AbortSignal.timeout(onDemand ? 35_000 : 26_000);
+  const initialTerms = productTerms(job.product.name, job.brand_name).slice(0, 5);
+  if (!initialTerms.length) throw new CompetitionCoverageError('A product name specific enough to identify direct competitors is required.');
+  const query = initialTerms.join(' ');
+  const channels = job.marketplaces ?? [];
   const previous = job.previous_report?.market === market.code &&
     (!job.previous_report.sku || job.previous_report.sku === job.product.sku) ? job.previous_report : null;
-  const known = previous?.competitors.map(item => publicUrl(item.url)).filter((url): url is string => !!url) ?? [];
-  const discovered = await discoverCompetitors(job, market, product, signal);
-  const candidates = [...known, ...discovered]
-    .filter((url, index, candidates) => candidates.findIndex(candidate => canonicalUrl(candidate) === canonicalUrl(url)) === index)
-    .slice(0, 4);
-  const observations = await Promise.all(candidates.map(url => observeWeeklyProduct(url, signal)));
-  const unique = new Set([canonicalUrl(product.url)]);
-  const competitors = observations.filter((item): item is WeeklyObservation => {
-    if (!item || (item.currency && product.currency && item.currency !== product.currency)) return false;
-    const host = amazonMarketplace(item.url);
-    const canonical = canonicalUrl(item.url);
-    if ((host && host !== market.amazonHost) || unique.has(canonical) || item.name.toLowerCase().includes(job.brand_name.toLowerCase())) return false;
-    unique.add(canonical);
-    return true;
-  }).slice(0, 3);
-  return { ...buildWeeklyReport(market.code, product, competitors, previous), sku: job.product.sku };
+  const known = [...(job.alternateUrls ?? []), ...(previous?.competition?.ownOffers.map(item => item.url) ?? []),
+    ...(previous?.competitors.map(item => item.url) ?? [])]
+    .flatMap(value => { const url = publicUrl(value); return url?.startsWith('https:') ? [url] : []; });
+  const actorLinks = [job.product_url, ...known.filter(url => canonicalUrl(url) !== canonicalUrl(job.product_url))];
+  const hasTrendyol = market.code === 'TR' && (channels.includes('Trendyol') || isTrendyolProduct(job.product_url));
+  const actor = hasTrendyol ? observeTrendyol(query, actorLinks, signal, onDemand) : Promise.resolve([]);
+  const target = observeWeeklyProduct(job.product_url, signal, job.product.sku);
+
+  const discovered = await discoverCompetitors(query, market, channels, signal);
+  const raw = new Map(discovered.map(item => [canonicalUrl(item.url), item.raw]));
+  const candidates = [...known, ...discovered.map(item => item.url)].filter((url, index, all) =>
+    canonicalUrl(url) !== canonicalUrl(job.product_url) && all.findIndex(item => canonicalUrl(item) === canonicalUrl(url)) === index &&
+    marketAcceptsListing(url, market.code, market.amazonHost)).slice(0, 16);
+  const publicOffers = Promise.all(candidates.map(url => observeWeeklyProduct(url, signal)));
+  const [own, direct, trendyol] = await Promise.all([target, publicOffers, actor]);
+  const hydrate = (item: WeeklyObservation) => {
+    const found = raw.get(canonicalUrl(item.url));
+    return found ? readPublishedMarketplaceBlock(found, item) : item;
+  };
+  const preferred = new Set(known.map(canonicalUrl));
+  const merged = mergeMarketplaceObservations([...trendyol, ...direct.filter((item): item is WeeklyObservation => item !== null)].map(hydrate))
+    .sort((left, right) => Number(preferred.has(canonicalUrl(right.url))) - Number(preferred.has(canonicalUrl(left.url))));
+  const ownedListing = merged.find(item => canonicalUrl(item.url) === canonicalUrl(job.product_url));
+  const product = own && ownedListing ? mergeMarketplaceObservations([ownedListing, hydrate(own)])[0]
+    : own ? hydrate(own) : ownedListing;
+  if (!product || !marketAcceptsListing(product.url, market.code, market.amazonHost) ||
+    product.price === null || !product.currency || !product.availability || product.rating === null || product.reviewCount === null) {
+    throw new CompetitionCoverageError('The product price, availability and customer rating could not all be verified.');
+  }
+  const terms = productTerms(product.name, product.brand || job.brand_name).slice(0, 5);
+  const found = selectCompetition(product, merged.filter(item => marketAcceptsListing(item.url, market.code, market.amazonHost)),
+    job.brand_name, terms, channels);
+  if (found.competitors.length < MIN_VERIFIED_RIVALS) {
+    throw new CompetitionCoverageError(`Only ${found.competitors.length} of ${MIN_VERIFIED_RIVALS} required rivals had verifiable sales or a published sales rank and complete offer data.`);
+  }
+  const competition = buildCompetitionEvidence(found, previous);
+  if (competition.productFeedback.sampled < 2 || competition.categoryFeedback.sampled < 5 ||
+    found.competitors.filter(item => item.feedback?.sampled).length < 3) {
+    throw new CompetitionCoverageError('The public sources did not provide enough rated reviews for the product and category comparison.');
+  }
+  return { ...buildWeeklyReport(market.code, product, found.competitors, previous), sku: job.product.sku, competition };
 }
 
 async function finishWeeklyJob(admin: SupabaseClient, job: WeeklyJob) {
   const claim = { p_brand_id: job.brand_id, p_url: job.product_url, p_week: job.week_start, p_claim: job.claim_id };
   const eligibility = await admin.rpc('compete_weekly_run_allowed', claim);
   if (eligibility.error) throw new Error('Weekly eligibility could not be confirmed.');
-  const report = eligibility.data === true ? await collectWeeklyReport(job).catch(() => null) : null;
+  const report = eligibility.data === true ? await collectWeeklyReport(job).catch(cause => {
+    console.warn('Weekly competition evidence unavailable', { reason: cause instanceof CompetitionCoverageError ? cause.message : 'Source request failed' });
+    return null;
+  }) : null;
   const { data, error } = await admin.rpc('compete_weekly_finish', { ...claim, p_report: report });
   if (error) throw new Error('Weekly report result could not be persisted.');
   return data === 'ready';
@@ -117,6 +169,19 @@ export async function refreshWeeklyReports(admin: SupabaseClient) {
   const { data, error } = await admin.rpc('compete_weekly_claim', { p_now: new Date().toISOString(), p_limit: 20 });
   if (error || !Array.isArray(data)) throw new Error('Weekly report jobs could not be reserved.');
   const jobs = data as WeeklyJob[];
+  if (!jobs.length) return { attempted: 0, ready: 0, incomplete: 0, persistErrors: 0 };
+  const { data: brands, error: brandsError } = await admin.from('compete_brands').select('id,details')
+    .in('id', [...new Set(jobs.map(job => job.brand_id))]);
+  if (brandsError) throw new Error('Weekly report channels could not be loaded.');
+  const catalogByBrand = new Map((brands ?? []).map(brand => [brand.id, {
+    channels: brand.details?.marketplaces as string[] | undefined,
+    entries: catalogItems(Array.isArray(brand.details?.products) ? brand.details.products : []),
+  }]));
+  for (const job of jobs) {
+    const catalog = catalogByBrand.get(job.brand_id);
+    job.marketplaces = catalog?.channels;
+    job.alternateUrls = catalog?.entries.find(item => item.urls.includes(job.product_url))?.urls;
+  }
   let ready = 0;
   let persistErrors = 0;
   for (let offset = 0; offset < jobs.length; offset += 5) {

@@ -2,6 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { request } from 'node:https';
 import { BlockList, isIPv4 } from 'node:net';
 import { checkServerIdentity } from 'node:tls';
+import { demandFromText, feedbackFromReviews, packFromLabel } from './competition-evidence';
 import { publicUrl } from './input-validation';
 import type { Availability, WeeklyObservation } from './weekly-competition';
 
@@ -96,7 +97,8 @@ export function readWeeklyProduct(html: string, url: URL, sku?: string): WeeklyO
   const exactSku = sku ? products.filter(item => String(item.sku ?? '') === sku) : [];
   if (sku && !exactSku.length && products.some(item => item.sku)) return null;
   const sameUrl = products.filter(item => sameListing(item.url ?? item['@id'], url) || sameListing(fields(item.offers).url, url));
-  const selected = exactSku[0] ?? (sameUrl.length === 1 ? sameUrl[0] : products.length === 1 ? products[0] : undefined);
+  const selected = exactSku[0] ?? (sameUrl.length === 1 ? sameUrl[0] : products.length === 1 &&
+    (!products[0].url || sameListing(products[0].url, url)) ? products[0] : undefined);
   if (!selected || typeof selected.name !== 'string' || !selected.name.trim()) return null;
 
   const offers = selectedOffer(selected, url, sku);
@@ -108,15 +110,44 @@ export function readWeeklyProduct(html: string, url: URL, sku?: string): WeeklyO
   const aggregate = fields(selected.aggregateRating);
   const rating = Number(aggregate.ratingValue);
   const bestRating = Number(aggregate.bestRating ?? 5);
-  const reviewCount = wholeNumber(aggregate.reviewCount ?? aggregate.ratingCount);
-  const texts = (Array.isArray(selected.review) ? selected.review : [selected.review]).slice(0, 30)
-    .map(review => fields(review).reviewBody).filter((text): text is string => typeof text === 'string');
+  const textReviewCount = wholeNumber(aggregate.reviewCount);
+  const reviewCount = textReviewCount ?? wholeNumber(aggregate.ratingCount);
+  const reviews = (Array.isArray(selected.review) ? selected.review : [selected.review]).slice(0, 30).map(fields);
+  const texts = reviews.map(review => review.reviewBody).filter((text): text is string => typeof text === 'string');
+  const feedback = feedbackFromReviews(reviews.flatMap(review => {
+    const rating = fields(review.reviewRating);
+    return typeof review.reviewBody === 'string' && Number(rating.bestRating ?? 5) === 5
+      ? [{ text: review.reviewBody, rating: Number(rating.ratingValue) }] : [];
+  }));
   const themes = reviewTopics.filter(([, pattern]) => texts.filter(text => pattern.test(text)).length >= 2).map(([label]) => label);
 
   if (amount === null && availability === null && reviewCount === null && !(rating > 0 && rating <= 5 && bestRating === 5)) return null;
-  const netContent = declaredNetContent(selected);
+  const netContent = declaredNetContent(selected) ?? packFromLabel(selected.name);
+  const brand = typeof selected.brand === 'string' ? selected.brand : fields(selected.brand).name;
+  const gtin = String(selected.gtin ?? selected.gtin13 ?? selected.gtin14 ?? selected.gtin12 ?? selected.gtin8 ?? '');
+  const date = typeof selected.releaseDate === 'string' ? selected.releaseDate : null;
+  const demand = (Array.isArray(selected.additionalProperty) ? selected.additionalProperty : []).map(fields)
+    .flatMap(property => {
+      if (!/^(sales rank|bestseller rank|category sales rank|sales volume|sold in period)$/i.test(String(property.name ?? '')) ||
+        typeof property.value !== 'string') return [];
+      const evidence = demandFromText(property.value, url.href);
+      return evidence ? [evidence] : [];
+    });
+  const specs = (Array.isArray(offers.priceSpecification) ? offers.priceSpecification : [offers.priceSpecification]).map(fields);
+  const promotions = specs.flatMap(spec => {
+    const old = Number(spec.price);
+    return /StrikethroughPrice$/i.test(String(spec.priceType)) && currency && spec.priceCurrency === currency &&
+      amount !== null && Number.isFinite(old) && old > amount ? [`Published list price: ${old} ${currency}`] : [];
+  });
   return {
     ...(netContent ? { netContent } : {}),
+    ...(typeof brand === 'string' && brand.trim() ? { brand: brand.trim().slice(0, 120) } : {}),
+    ...(/^(?:\d{8}|\d{12,14})$/.test(gtin) ? { gtin } : {}),
+    ...(date && Number.isFinite(Date.parse(date)) ? { releasedAt: date } : {}),
+    ...(feedback.sampled ? { feedback } : {}),
+    ...(demand.length ? { demand } : {}),
+    promotions,
+    ...(reviewCount !== null ? { reviewCountKind: textReviewCount !== null ? 'reviews' as const : 'ratings' as const } : {}),
     name: selected.name.trim().slice(0, 200), url: url.href, price: currency ? amount : null, currency,
     availability, rating: rating > 0 && rating <= 5 && bestRating === 5 ? rating : null, reviewCount, themes,
   };
