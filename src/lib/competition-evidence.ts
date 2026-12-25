@@ -91,7 +91,7 @@ function publicInteger(value: string) {
 export function demandFromText(text: string, url: string): DemandEvidence | undefined {
   if (productChannel(url) === 'Website') return undefined;
   const clean = normalizedText(text).replace(/\s+/g, ' ').trim();
-  const ranked = clean.match(/^(en cok satan(?:lar)?|en cok favorilenen|en cok degerlendirilen)\s+([^#]{3,85}?)\s*#\s*(\d{1,6})\b/i);
+  const ranked = clean.match(/^(en cok satan(?:lar)?|en cok satilan(?:lar)?|en cok favorilenen|en cok degerlendirilen)\s+([^#]{3,85}?)\s*#\s*(\d{1,6})\b/i);
   if (ranked && !/^(urun|marka|satici|bu|tamamen)\b/.test(ranked[2].trim())) {
     const position = publicInteger(ranked[3]);
     if (position) return { kind: 'rank', position, scope: ranked[2].trim(), metric: ranked[1].includes('favori') ? 'favorited' : ranked[1].includes('deger') ? 'reviewed' : 'bestselling', url };

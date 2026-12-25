@@ -109,8 +109,12 @@ export function readPublishedMarketplaceBlock(raw: string, item: WeeklyObservati
     .map(line => line.replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1'));
   const end = block.findIndex((line, index) => index > 4 && /^(#{1,4}\s*)?(benzer urunler|onerilen urunler|other sellers|similar products|diger saticilar|one cikan ozellikler)\b/i.test(normalizedText(line)));
   const visible = end > 0 ? block.slice(0, end) : block;
-  const signals = visible.flatMap(line => {
-    const evidence = demandFromText(line.replace(/^\*{1,2}|\*{1,2}$/g, ''), item.url);
+  const signals = visible.flatMap((line, index) => {
+    const label = line.replace(/^\*{1,2}|\*{1,2}$/g, '');
+    const category = visible[index - 1]?.match(/^(.{3,85}) kategorisinde$/i)?.[1];
+    const splitRank = label.match(/^(En Çok (?:Satılan|Satan|Favorilenen|Değerlendirilen))\s*(#\s*\d{1,6})$/i);
+    // Trendyol prints the category and the scoped rank on successive lines beside the product heading.
+    const evidence = demandFromText(category && splitRank ? `${splitRank[1]} ${category} ${splitRank[2]}` : label, item.url);
     return evidence ? [evidence] : [];
   });
   const promos = visible.map(line => line.replace(/^\*{1,2}|\*{1,2}$/g, ''))

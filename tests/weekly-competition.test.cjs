@@ -527,3 +527,18 @@ test('newcomers need release evidence and a real best-seller rank improvement in
   assert.equal(result.newcomers.length, 1);
   assert.deepEqual(result.newcomers[0], { name:current[0].name, url:current[0].url, before:24, after:4, scope:'Linen covers' });
 });
+
+test('Trendyol accepts two adjacent sales-rank lines with category scope on the product page', () => {
+  const { readPublishedMarketplaceBlock } = require('../src/lib/marketplace-competition-source.ts');
+  const { hasMarketEvidence } = require('../src/lib/competition-evidence.ts');
+  const url = 'https://www.trendyol.com/ravla/karadut-ozu-340g-p-229422487';
+  const item = { name:'Ravla Karadut Özü - 340g', url, demand:[], promotions:[] };
+  const heading = '# Ravla Karadut Özü - 340g';
+  const withScope = signal => ['Gurme ve Organik Ürünler kategorisinde', signal, heading, '400 TL', 'Sepete Ekle'].join('\n');
+  const verified = readPublishedMarketplaceBlock(withScope('En Çok Satılan #5'), item);
+  assert.deepEqual(verified.demand, [
+    { kind:'rank', metric:'bestselling', position:5, scope:'gurme ve organik urunler', url },
+  ]);
+  assert.equal(hasMarketEvidence(readPublishedMarketplaceBlock(withScope('En Çok Favorilenen #7'), item)), false);
+  assert.equal(hasMarketEvidence(readPublishedMarketplaceBlock('En Çok Satılan #5\n' + heading, item)), false);
+});
