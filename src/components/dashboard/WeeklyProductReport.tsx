@@ -86,6 +86,7 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
         <div>
           <h2 id="weekly-product-title" className="text-xl font-bold">Competition reports</h2>
           {report && <p className="mt-1 text-sm text-zinc-400">{market?.label ?? report.market} · {selected?.source === 'manual' ? 'On demand' : 'Weekly'} · Observed {shortDate(report.observedAt)}</p>}
+          {report && !report.competition && <p className="mt-1 text-xs text-zinc-400">Archive · Earlier report format</p>}
         </div>
         {ready.length > 0 && (
           <label className="block min-w-44 text-sm text-zinc-300">
@@ -98,7 +99,7 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
         )}
       </div>
       {latestAttempt?.status === 'running' && <p role="status" className="text-sm text-amber-200">Update in progress for the week of {shortDate(latestAttempt.week_start)}.</p>}
-      {latestAttempt?.status === 'failed' && <p role="status" className="text-sm text-amber-200">A complete set of product and competitor evidence could not be verified for the week of {shortDate(latestAttempt.week_start)}.{report && ' The last verified report is available below.'}</p>}
+      {latestAttempt?.status === 'failed' && <p role="status" className="text-sm text-amber-200">A complete set of product and competitor evidence could not be verified for the week of {shortDate(latestAttempt.week_start)}.{report && ' The latest saved report is available below.'}</p>}
       {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
       {isLoading && <p role="status" className="text-sm text-zinc-400">Loading weekly reports…</p>}
       {!report && !isLoading && !error && <p className={panel + ' text-sm text-zinc-400'}>{tracked ? 'Waiting for the first verified weekly report.' : 'Turn on weekly tracking to start building this product’s history.'}</p>}
