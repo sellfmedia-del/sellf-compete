@@ -99,7 +99,10 @@ export function readTrendyolListings(input: unknown, bestsellerCategory?: string
     if (price !== null && regular !== null && regular > price) promotions.push(`Published list price: ${regular} TRY`);
     const feedback = reviews.get(id);
     const written = countOf(row.reviewCount);
+    const collectedAt = typeof row.scrapedAt === 'string' && Number.isFinite(Date.parse(row.scrapedAt))
+      ? new Date(row.scrapedAt).toISOString() : undefined;
     return [{ url:link, name, brand, gtin:codes(row.barcode), price, currency:'TRY',
+      ...(collectedAt ? { collectedAt } : {}),
       availability:row.inStock === true ? 'in stock' as const : row.inStock === false ? 'out of stock' as const : null,
       rating:ratingOf(row.rating), reviewCount:written ?? countOf(row.ratingCount), reviewCountKind:written !== null ? 'reviews' as const : 'ratings' as const,
       netContent:packFromLabel(name), feedback, themes:feedback?.topics.map(topic => topic.topic) ?? [],

@@ -339,6 +339,9 @@ test('on-demand API only starts a claimed tracked report and verifies the existi
   let calls = 0;
   let priceAmount = '190';
   let report = null;
+  let latest;
+  let baseline;
+  const historyOffsets = [];
   const admin = {
     from: table => {
       assert.equal(table, 'compete_weekly_settings');
@@ -348,7 +351,13 @@ test('on-demand API only starts a claimed tracked report and verifies the existi
       if (name === 'compete_weekly_pro') return { data: true };
       if (name === 'compete_on_demand_request') {
         assert.deepEqual(args, { p_user_id: own, p_brand_id: brand, p_url: listing, p_sku: item.product.sku, p_request_id: requestId });
-        return { data: { state: status, job: { product_url: listing } } };
+        return { data: { state: status, job: { product_url: listing, product: item.product, previous_report: latest } } };
+      }
+      if (name === 'compete_product_report_history') {
+        assert.deepEqual(args.p_urls, [listing]);
+        historyOffsets.push(args.p_offset);
+        const observations = args.p_offset === 0 ? [latest, { ...baseline, sku: 'unrelated-sku' }] : [baseline];
+        return { data: { reports: observations.map(report => ({ report, status: 'ready' })), next: args.p_offset === 0 ? 12 : null } };
       }
       assert.equal(name, 'compete_on_demand_finish');
       assert.equal(args.p_report, report?.phase === 'report' ? report : null);
@@ -370,12 +379,14 @@ test('on-demand API only starts a claimed tracked report and verifies the existi
     '@/src/lib/product-hub': require('../src/lib/product-hub.ts'),
     '@/src/lib/payment-policy': require('../src/lib/payment-policy.ts'),
     '@/src/lib/input-validation': require('../src/lib/input-validation.ts'),
+    '@/src/lib/weekly-competition': require('../src/lib/weekly-competition.ts'),
     '@/src/lib/paddle-subscription': { paddleClient: () => ({ prices: { get: async priceId => {
       assert.equal(priceId, CREDIT_PRICE_ID);
       return { id: priceId, status: 'active', billingCycle: null, unitPrice: { amount: priceAmount, currencyCode: 'USD' } };
     } } }) },
     '@/src/lib/weekly-competition-server': { collectWeeklyReport: async job => {
       assert.equal(job.product_url, listing);
+      if (latest) assert.equal(job.previous_report, baseline);
       calls++;
       return report;
     } },
@@ -398,6 +409,10 @@ test('on-demand API only starts a claimed tracked report and verifies the existi
   report = { product: { name: 'Linen' }, phase:'report' };
   assert.equal((await post('run')).status, 200);
   assert.equal(calls, 3);
+  latest = { market: 'GB', competition: {}, observedAt: new Date().toISOString() };
+  baseline = { ...latest, observedAt: new Date(Date.now() - 86_400_000).toISOString() };
+  assert.equal((await post('run')).status, 200);
+  assert.deepEqual(historyOffsets, [0, 12]);
 
   const checkout = await post('checkout');
   assert.equal(checkout.status, 200);
@@ -482,6 +497,12 @@ test('a report needs measured history, verified promotion coverage and both revi
   const observation = await collectWeeklyReport(job);
   assert.equal(observation.phase, 'observation');
   assert.equal(observation.competition.brands.length, 5);
+  const sameDay = await collectWeeklyReport({ ...job, previous_report: observation });
+  assert.equal(sameDay.phase, 'observation');
+  assert.equal(sameDay.previousAt, null);
+  assert.deepEqual(sameDay.changes, []);
+  assert.equal(sameDay.competition.comparison.matchedRivals, 0);
+  await assert.rejects(collectWeeklyReport({ ...job, previous_report: observation }, true), /different day/);
   observation.observedAt = new Date(Date.now() - 86_400_000).toISOString();
   const followUp = { ...job, previous_report:structuredClone(observation) };
   own.price = 25;
@@ -501,6 +522,13 @@ test('a report needs measured history, verified promotion coverage and both revi
   own.feedback = firstFeedback;
   delete rivals[4].promotions;
   await assert.rejects(collectWeeklyReport(followUp, true), /Only 4 of 5 required rivals/);
+});
+
+test('comparison days follow the Istanbul calendar across the UTC and local date boundaries', () => {
+  const { isPriorCompetitionPeriod } = require('../src/lib/weekly-competition.ts');
+  assert.equal(isPriorCompetitionPeriod('2026-12-25T22:00:00Z', Date.parse('2026-12-26T02:00:00Z')), false);
+  assert.equal(isPriorCompetitionPeriod('2026-12-25T20:59:00Z', Date.parse('2026-12-25T21:01:00Z')), true);
+  assert.equal(isPriorCompetitionPeriod('2026-12-25T22:00:00Z', Date.parse('2026-12-25T21:59:00Z')), false);
 });
 
 test('weekly Trendyol and web discovery fit one scheduled reservation', async t => {
@@ -549,6 +577,7 @@ test('the scheduled category path keeps 20 products and one retry each under the
   const category = 'https://www.trendyol.com/gurme-ve-organik-urunler-x-c103996';
   const own = 'https://www.trendyol.com/example/karadut-ozu-670-gr-p-123';
   const caps = [];
+  let scrapedAt = new Date().toISOString();
   global.fetch = async (input, options) => {
     const url = new URL(input);
     const body = JSON.parse(options.body);
@@ -561,15 +590,25 @@ test('the scheduled category path keeps 20 products and one retry each under the
     return Response.json(body.reviewsOnly ? [] : [{ recordType:'product', storefront:'TR', sourceType:'categoryUrl',
       sourceInput:category, isSponsored:false, productId:'123', name:'Karadut Özü 670 gr', brand:'Example', url:own,
       categoryName:'Gurme', position:1, currency:'TRY', price:350, rating:4.7, reviewCount:24, inStock:true,
-      hasCoupon:false, promotions:[] }]);
+      hasCoupon:false, promotions:[], scrapedAt }]);
   };
   const { collectWeeklyReport } = withMocks('../src/lib/weekly-competition-server.ts', {
     './weekly-product-source': { observeWeeklyProduct: async () => null },
   });
-  await assert.rejects(collectWeeklyReport({product_url:own,brand_name:'Example',market:'TR',marketplaces:['Trendyol'],
-    product:{name:'Example Karadut Özü 670 gr',sku:'K-1'},previous_report:null}), /Only 0 of 5 required rivals/);
+  const job = {product_url:own,brand_name:'Example',market:'TR',marketplaces:['Trendyol'],
+    product:{name:'Example Karadut Özü 670 gr',sku:'K-1'},previous_report:null};
+  await assert.rejects(collectWeeklyReport(job), /Only 0 of 5 required rivals/);
   assert.deepEqual(caps.sort(), [0.0013,0.0013,0.008,0.0192]);
   assert.ok(caps.reduce((a,b) => a+b,0) * 20 * 2 <= 2);
+  caps.length = 0;
+  const prior = { market: 'TR', observedAt: new Date(Date.now() - 86_400_000).toISOString(), competitors: [],
+    competition: { ownOffers: [] } };
+  await assert.rejects(collectWeeklyReport({ ...job, marketplaces: ['Trendyol','Hepsiburada'], previous_report: prior }, true),
+    /Only 0 of 5 required rivals/);
+  assert.deepEqual(caps.sort((a,b) => a-b), [0.008,0.008,0.01,0.015,0.038]);
+  assert.ok(caps.reduce((a,b) => a+b,0) <= 0.60);
+  scrapedAt = prior.observedAt;
+  await assert.rejects(collectWeeklyReport(job), /product price, availability/);
 });
 
 test('category sale ranks require the explicitly sorted Trendyol category and reviews join on the product ID', () => {

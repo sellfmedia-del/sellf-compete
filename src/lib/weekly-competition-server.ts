@@ -8,7 +8,7 @@ import { canonicalUrl } from './arena-data';
 import { publicUrl } from './input-validation';
 import { AccessError } from './server-access';
 import { observeWeeklyProduct } from './weekly-product-source';
-import { buildWeeklyReport, type WeeklyObservation, type WeeklyReport, type WeeklySetting, type WeeklyState } from './weekly-competition';
+import { buildWeeklyReport, competitionDay, isPriorCompetitionPeriod, type WeeklyObservation, type WeeklyReport, type WeeklySetting, type WeeklyState } from './weekly-competition';
 
 export type CompetitionTarget = {
   product_url: string;
@@ -153,6 +153,7 @@ export class CompetitionCoverageError extends Error {}
 export async function collectWeeklyReport(job: CompetitionTarget, onDemand = false): Promise<WeeklyReport> {
   const market = findAuditMarket(job.market);
   if (!market) throw new CompetitionCoverageError('The product market could not be verified.');
+  const startedAt = new Date();
   const signal = AbortSignal.timeout(onDemand ? 35_000 : 26_000);
   const initialTerms = productTerms(job.product.name, job.brand_name).slice(0, 5);
   if (!initialTerms.length) throw new CompetitionCoverageError('A product name specific enough to identify direct competitors is required.');
@@ -161,6 +162,9 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
   const previous = job.previous_report?.market === market.code &&
     (!job.previous_report.sku || job.previous_report.sku === job.product.sku) ? job.previous_report : null;
   if (onDemand && !previous?.competition) throw new CompetitionCoverageError('A verified weekly observation is needed before an on-demand comparison.');
+  if (onDemand && previous && !isPriorCompetitionPeriod(previous.observedAt, startedAt.getTime())) {
+    throw new CompetitionCoverageError('A verified observation from a different day in the past 31 days is needed for comparison.');
+  }
   const known = [...(job.alternateUrls ?? []), ...(previous?.competition?.ownOffers.map(item => item.url) ?? []),
     ...(previous?.competitors.map(item => item.url) ?? [])]
     .flatMap(value => { const url = publicUrl(value); return url?.startsWith('https:') ? [url] : []; });
@@ -189,7 +193,9 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
     return found ? readPublishedMarketplaceBlock(found, item) : item;
   };
   const preferred = new Set(known.map(canonicalUrl));
-  const merged = mergeMarketplaceObservations([...trendyol, ...direct.filter((item): item is WeeklyObservation => item !== null)].map(hydrate))
+  const currentDay = competitionDay(startedAt.getTime());
+  const currentTrendyol = trendyol.filter(item => item.collectedAt && competitionDay(Date.parse(item.collectedAt)) === currentDay);
+  const merged = mergeMarketplaceObservations([...currentTrendyol, ...direct.filter((item): item is WeeklyObservation => item !== null)].map(hydrate))
     .sort((left, right) => Number(preferred.has(canonicalUrl(right.url))) - Number(preferred.has(canonicalUrl(left.url))));
   const ownedListing = merged.find(item => canonicalUrl(item.url) === canonicalUrl(job.product_url));
   const original = own && ownedListing ? mergeMarketplaceObservations([ownedListing, hydrate(own)])[0] : own ? hydrate(own) : ownedListing;
@@ -207,7 +213,9 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
   if (found.competitors.length < MIN_VERIFIED_RIVALS) {
     throw new CompetitionCoverageError(`Only ${found.competitors.length} of ${MIN_VERIFIED_RIVALS} required rivals had verifiable sales or a published sales rank and complete offer data.`);
   }
-  const competition = buildCompetitionEvidence(found, previous);
+  const observedAt = product.collectedAt ? new Date(product.collectedAt) : startedAt;
+  const baseline = previous && isPriorCompetitionPeriod(previous.observedAt, observedAt.getTime()) ? previous : null;
+  const competition = buildCompetitionEvidence(found, baseline, observedAt.getTime());
   if (competition.productFeedback.sampled < 2 || competition.categoryFeedback.sampled < 5 ||
     found.competitors.filter(item => item.feedback?.sampled).length < MIN_VERIFIED_RIVALS ||
     !hasReviewThemes(competition.productFeedback) || !hasReviewThemes(competition.categoryFeedback)) {
@@ -218,7 +226,7 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
     if (competition.comparison?.unresolvedLaunches) throw new CompetitionCoverageError('Launch dates could not be verified for all fast-rising rivals.');
     throw new CompetitionCoverageError(`A comparison needs verified price and demand history for your product and at least ${MIN_VERIFIED_RIVALS} rival products.`);
   }
-  return { ...buildWeeklyReport(market.code, product, found.competitors, previous), sku: job.product.sku, phase, competition };
+  return { ...buildWeeklyReport(market.code, product, found.competitors, baseline, observedAt), sku: job.product.sku, phase, competition };
 }
 
 async function finishWeeklyJob(admin: SupabaseClient, job: WeeklyJob) {

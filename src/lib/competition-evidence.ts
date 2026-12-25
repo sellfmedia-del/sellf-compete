@@ -1,7 +1,7 @@
 import { canonicalUrl } from './arena-data';
 import { amazonMarketplace, publicUrl } from './input-validation';
 import { priceComparable } from './weekly-product-comparison';
-import type { WeeklyObservation, WeeklyReport } from './weekly-competition';
+import { isPriorCompetitionPeriod, type WeeklyObservation, type WeeklyReport } from './weekly-competition';
 
 export const MIN_VERIFIED_RIVALS = 5;
 export const MAX_VERIFIED_RIVALS = 8;
@@ -265,14 +265,11 @@ function compareDemand(item: TrendListing, prior: TrendListing | undefined) {
   return movements;
 }
 
-export function buildCompetitionEvidence(current: ReturnType<typeof selectCompetition>, previous?: WeeklyReport | null): CompetitionEvidence {
+export function buildCompetitionEvidence(current: ReturnType<typeof selectCompetition>, previous?: WeeklyReport | null, now = Date.now()): CompetitionEvidence {
   const { competitors, ownOffers, coverage, trendListings } = current;
+  const comparableWindow = !!previous?.competition && isPriorCompetitionPeriod(previous.observedAt, now);
   const previousRivals = new Map(previous?.competitors.map(item => [canonicalUrl(item.url), item]));
   const previousTrend = new Map((previous?.competition?.trendListings ?? previous?.competitors)?.map(item => [canonicalUrl(item.url), item]));
-  const priorDate = previous ? Date.parse(previous.observedAt) : NaN;
-  const now = Date.now();
-  const elapsed = now - priorDate;
-  const comparableWindow = elapsed > 0 && elapsed <= 31 * 86_400_000 && !!previous?.competition;
   const newcomers: Newcomer[] = [];
   let trendAvailable = false;
   let unresolvedLaunches = 0;
@@ -307,7 +304,7 @@ export function buildCompetitionEvidence(current: ReturnType<typeof selectCompet
     brands.set(key, record);
   }
   return {
-    coverage, ownOffers, previousOwnOffers: previous?.competition?.ownOffers ?? (previous ? [previous.product] : undefined),
+    coverage, ownOffers, previousOwnOffers: comparableWindow ? previous.competition?.ownOffers : undefined,
     productFeedback: combineFeedback(ownOffers), categoryFeedback: combineFeedback(competitors),
     brands: [...brands.values()].sort((a, b) => b.count - a.count), newcomers, trendAvailable, trendListings,
     comparison: { matchedRivals, unresolvedLaunches, ready: trackedPrice && matchedRivals >= MIN_VERIFIED_RIVALS && unresolvedLaunches === 0 },

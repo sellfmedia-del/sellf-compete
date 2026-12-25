@@ -17,6 +17,7 @@ export type Availability = 'in stock' | 'out of stock' | 'limited' | 'preorder' 
 export type WeeklyObservation = {
   name: string;
   url: string;
+  collectedAt?: string;
   brand?: string;
   gtin?: string;
   demand?: DemandEvidence[];
@@ -75,7 +76,21 @@ export function weeklySections(value: unknown): value is WeeklySection[] {
     value.every(item => DEFAULT_WEEKLY_SECTIONS.includes(item)) && new Set(value).size === value.length;
 }
 
-export function buildWeeklyReport(market: string, product: WeeklyObservation, competitors: WeeklyObservation[], previous?: WeeklyReport | null): WeeklyReport {
+const competitionCalendar = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Europe/Istanbul', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+
+export function competitionDay(timestamp: number) {
+  return Number.isFinite(timestamp) ? competitionCalendar.format(timestamp) : null;
+}
+
+export function isPriorCompetitionPeriod(previousAt: string, currentAt: number) {
+  const previous = Date.parse(previousAt);
+  const elapsed = currentAt - previous;
+  return elapsed > 0 && elapsed <= 31 * 86_400_000 && competitionDay(previous) !== competitionDay(currentAt);
+}
+
+export function buildWeeklyReport(market: string, product: WeeklyObservation, competitors: WeeklyObservation[], previous?: WeeklyReport | null, observedAt = new Date()): WeeklyReport {
   const prior = previous?.market === market ? previous : null;
   const priorListings = new Map(prior ? [prior.product, ...prior.competitors].map(item => [canonicalUrl(item.url), item]) : []);
   const changes = [product, ...competitors].flatMap(item => {
@@ -100,5 +115,5 @@ export function buildWeeklyReport(market: string, product: WeeklyObservation, co
     actions.push('Review your unit price and offer against lower-priced comparable packs in the same currency.');
   }
   if (!competitors.length) actions.push('Review the product category and compare public offers when more listings are available.');
-  return { market, observedAt: new Date().toISOString(), previousAt: prior?.observedAt ?? null, product, competitors, changes, actions };
+  return { market, observedAt: observedAt.toISOString(), previousAt: prior?.observedAt ?? null, product, competitors, changes, actions };
 }
