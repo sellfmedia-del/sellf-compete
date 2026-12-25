@@ -7,11 +7,12 @@ import { ImageOff } from 'lucide-react';
 import { useBrandWorkspace } from './BrandWorkspaceProvider';
 import ProductArena, { ArenaForm } from './ProductArena';
 import WeeklyProductReport, { button, money, panel, ProductSource, shortDate } from './WeeklyProductReport';
+import RunProductReport from './RunProductReport';
 import { previewArena, previewWeekly } from './product-hub-fixtures';
 import { useMyProducts, type UserProduct } from '@/src/hooks/useMyProducts';
 import { arenaCatalogMatches, catalogItems, type CatalogItem } from '@/src/lib/product-hub';
 import type { Brand } from '@/src/lib/brand-workspace';
-import { DEFAULT_WEEKLY_SECTIONS, WEEKLY_SECTIONS, WEEKLY_TRACKING_LIMIT, type WeeklyReportEntry, type WeeklySection, type WeeklySetting, type WeeklyState } from '@/src/lib/weekly-competition';
+import { buildWeeklyReport, DEFAULT_WEEKLY_SECTIONS, WEEKLY_SECTIONS, WEEKLY_TRACKING_LIMIT, type WeeklyReportEntry, type WeeklySection, type WeeklySetting, type WeeklyState } from '@/src/lib/weekly-competition';
 
 const hubPath = '/dashboard/my-products';
 const previewPath = '/workspace-preview?view=products';
@@ -35,17 +36,19 @@ function ProductImage({ name, url }: { name: string; url?: string }) {
 }
 
 function weeklyStatus(entries: WeeklyReportEntry[], tracked: boolean) {
-  if (entries[0]?.status === 'failed') return 'Latest update incomplete';
-  if (entries[0]?.status === 'running') return 'Update in progress';
-  if (tracked && !entries.some(entry => entry.status === 'ready')) return 'Waiting for first update';
+  const latest = entries.find(entry => entry.source !== 'manual');
+  if (latest?.status === 'failed') return 'Latest update incomplete';
+  if (latest?.status === 'running') return 'Update in progress';
+  if (tracked && !entries.some(entry => entry.source !== 'manual' && entry.status === 'ready')) return 'Waiting for first update';
   return tracked ? 'Weekly tracking on' : 'Weekly tracking off';
 }
 
-function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack, tracking, setTracking, base, demo, records, arena, arenaCanLink }: {
+function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack, tracking, setTracking, base, demo, sections, records, arena, arenaCanLink }: {
   brand: Brand; item: CatalogItem; initialReports: WeeklyReportEntry[]; isTracked: boolean; canTrack: boolean; tracking: boolean;
-  setTracking: () => void; base: string; demo: boolean; records: UserProduct[]; arena: ReturnType<typeof useMyProducts>; arenaCanLink: boolean;
+  setTracking: () => void; base: string; demo: boolean; sections: WeeklySection[]; records: UserProduct[]; arena: ReturnType<typeof useMyProducts>; arenaCanLink: boolean;
 }) {
   const [history, setHistory] = useState<History | null>(null);
+  const [revision, setRevision] = useState(0);
   const [historyError, setHistoryError] = useState('');
   const [loadingMore, setLoadingMore] = useState(false);
   const [tab, setTab] = useState<'weekly' | 'arena'>(brand.status === 'active' ? 'weekly' : 'arena');
@@ -64,7 +67,7 @@ function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack
       if (!controller.signal.aborted) setHistoryError(cause instanceof Error ? cause.message : 'Could not load earlier weeks.');
     });
     return () => controller.abort();
-  }, [canRead, endpoint, demo]);
+  }, [canRead, endpoint, demo, revision]);
 
   async function loadMore() {
     if (!history?.next || loadingMore || demo) return;
@@ -74,7 +77,9 @@ function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack
       const response = await fetch(endpoint + '&offset=' + encodeURIComponent(history.next), { cache: 'no-store' });
       const data: History & { error?: string } = await response.json();
       if (!response.ok) throw new Error(data.error || 'Could not load earlier weeks.');
-      const reports = new Map([...history.reports, ...data.reports].map(entry => [JSON.stringify([entry.product_url, entry.week_start]), entry]));
+      const reports = new Map([...history.reports, ...data.reports].map(entry => [
+        entry.id ?? JSON.stringify([entry.product_url, entry.week_start]), entry,
+      ]));
       setHistory({ reports: [...reports.values()], next: data.next });
     } catch (cause) {
       setHistoryError(cause instanceof Error ? cause.message : 'Could not load earlier weeks.');
@@ -82,6 +87,25 @@ function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack
   }
 
   const reports = (history?.reports ?? initialReports).filter(entry => !entry.report?.sku || entry.report.sku === item.product.sku);
+  function reportSaved() {
+    setHistoryError('');
+    setRevision(value => value + 1);
+    if (!demo) return;
+    const previous = reports.find(entry => entry.status === 'ready')?.report;
+    const target = previous?.product ?? {
+      name: item.product.name, url: item.product.url, price: 24, currency: 'GBP',
+      availability: 'in stock' as const, rating: 4.7, reviewCount: 92, themes: [],
+    };
+    const report = buildWeeklyReport(previous?.market ?? 'GB', {
+      ...target, price: target.price === null ? null : Math.max(1, target.price - 1),
+      reviewCount: (target.reviewCount ?? 0) + 2,
+    }, previous?.competitors ?? [], previous);
+    const manual: WeeklyReportEntry = {
+      source: 'manual', id: crypto.randomUUID(), product_url: previous?.product.url ?? item.product.url,
+      week_start: report.observedAt.slice(0, 10), status: 'ready', sections, report,
+    };
+    setHistory({ reports: [manual, ...reports], next: null });
+  }
   return <>
     <Link href={base} className="inline-block text-sm text-orange-300 underline">Back to My Products</Link>
     <div className={panel + ' flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between'}>
@@ -98,6 +122,7 @@ function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack
       <div className="space-y-1 sm:text-right">
         {canRead && <p className="text-sm text-zinc-300">{weeklyStatus(reports, isTracked)}</p>}
         {canRead && <button type="button" className={button} disabled={!canTrack || tracking} onClick={setTracking}>{isTracked ? 'Stop weekly tracking' : 'Start weekly tracking'}</button>}
+        {canRead && isTracked && <RunProductReport brandId={brand.id} productKey={item.key} demo={demo} onSaved={reportSaved} />}
       </div>
     </div>
     <nav className="flex flex-wrap gap-2" aria-label="Product reports">
@@ -107,7 +132,7 @@ function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack
         onClick={() => setTab('arena')}>Arena deep analysis</button>
     </nav>
     {tab === 'weekly' && (canRead ? (
-      <WeeklyProductReport entries={reports} next={history?.next ?? null} loadMore={() => void loadMore()}
+      <WeeklyProductReport key={revision} entries={reports} next={history?.next ?? null} loadMore={() => void loadMore()}
         isLoading={loadingMore || (!demo && !history && !historyError)} error={historyError} tracked={isTracked}
         categoryLabel={records[0]?.category || (brand.details.categories.length === 1 ? brand.details.categories[0] : undefined)} />
     ) : <p className={panel + ' text-sm text-zinc-300'}>{item.sharedListing ? 'Add a distinct link for each variant to track it separately.'
@@ -200,7 +225,7 @@ function BrandProducts({ brand, brands, productKey, base, demo, arena, groups }:
     {weekly?.budgetFull && <p role="status" className="text-sm text-amber-200">This week’s update budget is reserved. Pending products can update in the next weekly window.</p>}
     {selected ? <CatalogProductDetail key={selected.key} brand={brand} item={selected} base={base} initialReports={reports(selected)}
       isTracked={trackedUrls(selected).length > 0} canTrack={canTrack(selected)} tracking={busy}
-      setTracking={() => toggle(selected)} demo={demo} records={records(selected)} arena={arena}
+      setTracking={() => toggle(selected)} demo={demo} sections={weekly?.sections ?? DEFAULT_WEEKLY_SECTIONS} records={records(selected)} arena={arena}
       arenaCanLink={!!selectedArenaMatch && selectedArenaMatch.brand.id === brand.id && selectedArenaMatch.item.key === selected.key} />
       : productKey ? <p className="text-sm text-zinc-300">This product is unavailable for the selected brand. <Link href={base} className="text-orange-300 underline">Back to My Products</Link></p>
       : <>

@@ -7,17 +7,16 @@ import { AccessError } from './server-access';
 import { observeWeeklyProduct } from './weekly-product-source';
 import { buildWeeklyReport, type WeeklyObservation, type WeeklyReport, type WeeklySetting, type WeeklyState } from './weekly-competition';
 
-type WeeklyJob = {
-  brand_id: string;
+export type CompetitionTarget = {
   product_url: string;
-  week_start: string;
-  claim_id: string;
   brand_name: string;
   market: string;
   categories: string[];
   product: BrandProduct;
   previous_report: WeeklyReport | null;
 };
+
+type WeeklyJob = CompetitionTarget & { brand_id: string; week_start: string; claim_id: string };
 
 function weeklyError(error: { code: string; message: string }) {
   if (error.code === '42501') return new AccessError('Weekly reports require an active Pro brand.', 403, 'PRO_BRAND_REQUIRED');
@@ -38,7 +37,7 @@ export async function readWeeklyState(admin: SupabaseClient, userId: string, bra
   return data as WeeklyState;
 }
 
-async function discoverCompetitors(job: WeeklyJob, market: AuditMarket, product: WeeklyObservation, signal: AbortSignal): Promise<string[]> {
+async function discoverCompetitors(job: CompetitionTarget, market: AuditMarket, product: WeeklyObservation, signal: AbortSignal): Promise<string[]> {
   const key = process.env.TAVILY_API_KEY;
   if (!key) return [];
   const ownUrl = new URL(product.url);
@@ -76,7 +75,7 @@ async function discoverCompetitors(job: WeeklyJob, market: AuditMarket, product:
   } catch { return []; }
 }
 
-export async function collectWeeklyReport(job: WeeklyJob): Promise<WeeklyReport | null> {
+export async function collectWeeklyReport(job: CompetitionTarget): Promise<WeeklyReport | null> {
   const market = findAuditMarket(job.market);
   if (!market) return null;
   const signal = AbortSignal.timeout(18_000);

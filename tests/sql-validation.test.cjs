@@ -241,3 +241,93 @@ test('weekly reports enforce Pro ownership, 20 products and the shared retry bud
   assert.deepEqual((await db.query('select credits from profiles where id in ($1,$2) order by credits', [owner,other])).rows, [{credits:1},{credits:2}]);
   assert.equal((await db.query('select count(*)::int as total from credit_transactions')).rows[0].total, 0);
 });
+
+test('on-demand reports atomically save and consume one credit without using scheduled reservations', async t => {
+  const db = await migratedFixture(t);
+  for (const name of ['20261223114742_brand_workspaces', '20261224122805_compete_weekly_competition', '20261225084907_compete_on_demand_product_reports']) {
+    await db.exec(fs.readFileSync(path.join(__dirname, '../supabase/migrations/' + name + '.sql'), 'utf8'));
+  }
+  const brand = 'bbbbbbbb-bbbb-4bbb-8bbb-000000000001';
+  const item = { name: 'Karadut Özü', sku: 'ZHR-001', url: 'https://shop.example.test/karadut' };
+  const anotherItem = { name: 'Enginar Macunu', sku: 'ZHR-002', url: 'https://shop.example.test/enginar' };
+  const id = index => 'cccccccc-cccc-4ccc-8ccc-' + String(index).padStart(12, '0');
+  await db.query(`insert into compete_brands(id,user_id,is_primary,details,tier,billing_status,first_payment_at,paddle_subscription_id)
+    values($1,$2,true,$3,'pro','active',now(),'sub_reports')`, [brand, owner,
+    { name: 'Pilot', market: 'Türkiye', categories: ['Food'], products: [item, anotherItem] }]);
+  await db.query("update profiles set paddle_status='active',paddle_subscription_id='sub_reports' where id=$1", [owner]);
+  const balance = async () => (await db.query('select credits from profiles where id=$1', [owner])).rows[0].credits;
+  const result = async (sql, args) => (await db.query(sql, args)).rows[0].result;
+  const configure = (enabled, target = item) => result(
+    'select compete_weekly_configure($1,$2,null,$3,$4) result', [owner, brand, target.url, enabled]);
+  const claim = (index, user = owner, product = item) => result(
+    'select compete_on_demand_request($1,$2,$3,$4,$5) result', [user, brand, product.url, product.sku, id(index)]);
+  const finish = (index, report) => result(
+    'select compete_on_demand_finish($1,$2,$3) result', [owner, id(index), report]);
+  const history = (user = owner) => result(
+    'select compete_product_report_history($1,$2,array[$3::text],0) result', [user, brand, item.url]);
+
+  await db.exec('set role authenticated');
+  await assert.rejects(db.query('select * from compete_on_demand_product_reports'), error => error.code === '42501');
+  await assert.rejects(claim(1), error => error.code === '42501');
+  await db.exec('reset role; set role service_role');
+  assert.equal((await claim(1)).state, 'forbidden');
+  await configure(true);
+  await result("select compete_weekly_configure($1,$2,array['competitors','changes'],null,null) result", [owner, brand]);
+  assert.equal((await claim(1, other)).state, 'forbidden');
+  await assert.rejects(history(other), error => error.code === '42501');
+
+  const scheduledTime = '2026-12-21T06:00:00.000Z';
+  const [job] = (await db.query('select * from compete_weekly_claim($1,1)', [scheduledTime])).rows;
+  const weekly = {
+    market:'TR', sku:item.sku, observedAt:scheduledTime, product:{ name:item.name, url:item.url, price:280, currency:'TRY' },
+    competitors:[], previousAt:null, changes:[], actions:[],
+  };
+  assert.equal(await result('select compete_weekly_finish($1,$2,$3,$4,$5) result',
+    [job.brand_id,job.product_url,job.week_start,job.claim_id,weekly]),'ready');
+  const weeklyBudget = async () => (await db.query('select * from compete_weekly_budget')).rows;
+  const reserved = await weeklyBudget();
+  await configure(true, anotherItem);
+
+  const queued = await claim(1);
+  assert.equal(queued.state, 'claimed');
+  assert.equal(queued.job.previous_report.observedAt, scheduledTime);
+  assert.equal((await claim(1)).state, 'running');
+  assert.equal((await claim(2, owner, anotherItem)).state, 'busy');
+  assert.equal(await balance(), 1);
+  assert.equal(await finish(1, null), 'failed');
+  assert.equal(await balance(), 1);
+  assert.equal((await claim(1)).state, 'failed');
+
+  assert.equal((await claim(2)).state, 'claimed');
+  await db.exec("reset role; alter table credit_transactions add constraint reject_usage_in_fixture check (type <> 'usage'); set role service_role");
+  const manual = { ...weekly, observedAt:'2026-12-25T09:00:00.000Z', previousAt:weekly.observedAt, product:{...weekly.product, price:260} };
+  await assert.rejects(finish(2, manual), error => error.code === '23514');
+  assert.equal(await balance(), 1);
+  assert.equal((await history()).reports.length, 1);
+  await db.exec('reset role; alter table credit_transactions drop constraint reject_usage_in_fixture; set role service_role');
+
+  assert.equal(await finish(2, manual), 'ready');
+  assert.equal(await balance(), 0);
+  assert.equal(await finish(2, manual), 'ready');
+  assert.equal((await claim(2)).state, 'ready');
+  assert.equal((await claim(3)).state, 'no_credit');
+  assert.equal((await db.query("select count(*)::int as total from credit_transactions where type='usage'")).rows[0].total, 1);
+  const page = await history();
+  assert.deepEqual(page.reports.map(entry => entry.source), ['manual', 'scheduled']);
+  assert.equal(page.reports[0].id, id(2));
+  assert.equal(page.reports[0].report.product.price, 260);
+  assert.deepEqual(page.reports[0].sections, ['competitors','changes']);
+  assert.equal(page.next, null);
+
+  assert.equal(await result("select apply_compete_payment($1,'txn_reportcredit',1,'credit',1.90,null,'ctm_test',now()) result", [owner]), true);
+  assert.equal(await result("select apply_compete_payment($1,'txn_reportcredit',1,'credit',1.90,null,'ctm_test',now()) result", [owner]), false);
+  assert.equal(await balance(), 1);
+  const afterPurchase = await claim(3);
+  assert.equal(afterPurchase.state, 'claimed');
+  assert.equal(afterPurchase.job.previous_report.observedAt, manual.observedAt);
+  await configure(false);
+  assert.equal(await finish(3, manual), 'failed');
+  assert.equal(await balance(), 1);
+  assert.equal((await history()).reports.length, 2);
+  assert.deepEqual(await weeklyBudget(), reserved);
+});
