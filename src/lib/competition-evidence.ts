@@ -10,6 +10,7 @@ export type DemandEvidence =
   | { kind: 'sales'; units: number; period: string; atLeast: boolean; url: string };
 export type Feedback = {
   sampled: number; positive: number; negative: number;
+  focusedLowRatings?: boolean;
   topics: { topic: string; positive: number; negative: number }[];
 };
 export type ReportCoverage = {
@@ -66,8 +67,13 @@ export function productTerms(name: string, brand = '') {
 }
 
 export function hasComparableProductName(name: string, terms: string[]) {
-  const available = new Set(productTerms(name));
+  const words = productTerms(name);
+  const available = new Set(words);
   const conflictingForms = ['pekmez', 'surup', 'syrup', 'macun', 'toz', 'powder', 'kurusu', 'candy', 'recel'];
+  if (terms.length === 2 && terms[1] === 'ozu') {
+    if (words[words.indexOf(terms[0]) + 1] !== 'ozu') return false;
+    if (/\d\s*(?:kg|g|gr|gram|ml|l)\b[^+]*\+\s*[^+]*\d\s*(?:kg|g|gr|gram|ml|l)\b/i.test(name)) return false;
+  }
   return terms.length > 0 && terms.every(term => available.has(term)) &&
     !conflictingForms.some(form => available.has(form) && !terms.includes(form));
 }
@@ -103,6 +109,14 @@ export function demandFromText(text: string, url: string): DemandEvidence | unde
   }
   const english = clean.match(/^([\d,.]+)([kKmM])?\s*(\+)?\s+bought in (?:the )?past (month|week)\b/);
   const turkish = clean.match(/^son\s+(\d{1,3})\s+gunde\s+([\d.]+)\s*(\+)?\s*(?:adet\s+)?(?:satildi|satin alindi)\b/);
+  const trendyol = productChannel(url) === 'Trendyol' && clean.match(/^(?:son )?(\d{1,3}) gunde ([\d.]+(?:,\d{1,2})?)\s*(b|bin)?\s*(\+)?\s+urun satildi[!.]?$/);
+  if (trendyol) {
+    const [, days, count, thousands, lowerBound] = trendyol;
+    const units = thousands ? Number(count.replaceAll('.', '').replace(',', '.')) * 1000 : publicInteger(count);
+    if (units && Number.isSafeInteger(units) && Number(days) > 0) return {
+      kind: 'sales', units, period: `Past ${days} days`, atLeast: !!lowerBound, url,
+    };
+  }
   if (english) {
     const factor = english[2] === 'k' ? 1000 : english[2] === 'm' ? 1_000_000 : 1;
     const units = factor === 1 ? publicInteger(english[1]) : Number(english[1].replace(',', '')) * factor;
@@ -122,10 +136,12 @@ export function hasMarketEvidence(item: WeeklyObservation) {
 
 const topics = [
   ['Taste and texture', /taste|flavo[u]?r|texture|lezzet|tat|tad[ıi]|k[ıi]vam/iu],
-  ['Packaging', /packag|ambalaj|paket|s[ıi]z[ıi]nt[ıi]|kavanoz/iu],
-  ['Delivery', /deliver|shipping|kargo|teslimat/iu],
+  ['Packaging', /packag|ambalaj|paket|s[ıi]z[ıi]nt[ıi]|kavanoz|k[ıi]r[ıi]lm[ıi][şs]|d[öo]k[üu]l/iu],
+  ['Delivery', /deliver|shipping|kargo|teslim(?:at| edildi)|sipari[şs].{0,30}gelmedi/iu],
   ['Value and price', /price|value|fiyat|pahal[ıi]|ucuz/iu],
   ['Quality and performance', /quality|kalite|performans|etki|dayan[ıi]k|bozuk/iu],
+  ['Authenticity', /authentic|counterfeit|or[iı]jinal|orjinal|sahte/iu],
+  ['Children’s acceptance', /(?:[çc]ocuk|k[ıi]z[ıi]m|o[ğg]lum).{0,36}(?:sev|be[ğg]en|i[çc]m|yem|kullan)|(?:child|kids?).{0,24}(?:lik|lov|eat|drink)/iu],
   ['Size and quantity', /size|miktar|kucuk|k[üu][çc][üu]k|boyut|gramaj/iu],
   ['Ingredients', /ingredient|i[çc]erik|şeker|seker|katk[ıi]/iu],
 ] as const;
@@ -150,6 +166,7 @@ export function combineFeedback(list: WeeklyObservation[]): Feedback {
     sampled: sampled.reduce((n, item) => n + item.sampled, 0),
     positive: sampled.reduce((n, item) => n + item.positive, 0),
     negative: sampled.reduce((n, item) => n + item.negative, 0),
+    ...(sampled.some(item => item.focusedLowRatings) ? { focusedLowRatings:true } : {}),
     topics: topics.flatMap(([topic]) => {
       const counts = sampled.flatMap(item => item.topics.filter(value => value.topic === topic));
       const positive = counts.reduce((n, value) => n + value.positive, 0);
@@ -187,7 +204,8 @@ export function selectCompetition(main: WeeklyObservation, list: WeeklyObservati
     }
     const itemBrand = normalizedText(item.brand);
     if (itemBrand === normalizedText(brand) || itemBrand === normalizedText(main.brand ?? brand)) continue;
-    if (main.netContent && item.netContent && main.netContent.unit !== item.netContent.unit) continue;
+    if (main.netContent && item.netContent && main.netContent.unit !== item.netContent.unit &&
+      [main.netContent.unit, item.netContent.unit].includes('item')) continue;
     relevant++;
     if (!fullOffer(item, main.currency) || !hasMarketEvidence(item)) continue;
     const identity = [itemBrand, productTerms(item.name, item.brand).sort().join(' ')].join('|');

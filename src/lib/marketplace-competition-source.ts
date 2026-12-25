@@ -33,62 +33,78 @@ export function isTrendyolProduct(url: string) {
   return productChannel(url) === 'Trendyol' && /-p-\d+\/?$/.test(new URL(url).pathname);
 }
 
-export function readTrendyolCompetition(input: unknown): WeeklyObservation[] {
-  const dataset = rows(input, 100);
+export function trendyolCompetitionCategory(input: unknown) {
+  const url = publicUrl(input);
+  if (!url || !url.startsWith('https:') || productChannel(url) !== 'Trendyol') return undefined;
+  const { origin, pathname } = new URL(url);
+  if (!/^\/[a-z0-9-]+-x-c\d+\/?$/i.test(pathname)) return undefined;
+  return origin + pathname.replace(/\/$/, '');
+}
+
+export function trendyolCompetitionProductId(url: string) {
+  return isTrendyolProduct(url) ? new URL(url).pathname.match(/-p-(\d+)\/?$/)?.[1] : undefined;
+}
+
+export function trendyolCompetitionReviews(input: unknown) {
   const reviews = new Map<string, { text: string; rating: number }[]>();
-  for (const row of dataset) {
-    if (row.type !== 'review') continue;
-    const parent = fields(row.parent_product);
-    const id = String(parent.content_id ?? parent.id ?? '');
+  for (const row of rows(input, 200)) {
+    if (row.recordType !== 'review' || row.storefront !== 'TR') continue;
+    const url = publicUrl(row.productUrl);
+    const id = url && trendyolCompetitionProductId(url);
     const rating = ratingOf(row.rating);
-    if (!/^\d+$/.test(id) || !rating || typeof row.comment !== 'string') continue;
+    if (!id || id !== String(row.productId) || !rating || typeof row.comment !== 'string') continue;
     const samples = reviews.get(id) ?? [];
     samples.push({ text: row.comment.slice(0, 600), rating });
     reviews.set(id, samples);
   }
-  return dataset.flatMap(row => {
-    if (row.type !== 'product') return [];
+  return new Map([...reviews].map(([id, samples]) => [id, feedbackFromReviews(samples)]));
+}
+
+export function readTrendyolListings(input: unknown, bestsellerCategory?: string): WeeklyObservation[] {
+  const reviews = trendyolCompetitionReviews(input);
+  return rows(input, 200).flatMap(row => {
+    if (row.recordType !== 'product' || row.storefront !== 'TR' || row.currency !== 'TRY' || row.isSponsored === true) return [];
     const url = publicUrl(row.url);
-    const name = text(row.title);
-    if (!url || !name || !isTrendyolProduct(url)) return [];
-    const id = new URL(url).pathname.match(/-p-(\d+)/)?.[1];
-    if (!id || String(row.id) !== id) return [];
-    const pricing = fields(row.pricing);
-    const priceDetails = fields(pricing.price);
-    const prices = fields(pricing.price_display);
-    const price = valueOf(pricing.current_price);
-    const currency = String(pricing.currency ?? priceDetails.currency ?? '') === 'TRY' ? 'TRY' : null;
-    const rating = fields(fields(row.metrics).rating);
-    const stock = fields(row.availability).in_stock;
-    const badges = rows(fields(row.badges).tags, 30).map(tag => text(tag.display_name)).filter(Boolean);
-    const social = fields(fields(fields(row.details).additional).social_proof_v2);
-    const demand = uniqueDemand([...badges, text(social.message), text(social.text)].flatMap(label => {
-      const observation = demandFromText(label, url);
-      return observation ? [observation] : [];
-    }));
-    const offer = fields(row.promotions);
-    const promotions = rows(offer.items, 12)
-      .filter(item => !item.promotion_end_date || Date.parse(String(item.promotion_end_date)) > Date.now())
-      .map(item => {
-        const label = text(item.name ?? item.short_name);
-        return label && (item.is_ty_plus ? label + ' (Trendyol Plus)' : label);
-      }).filter(Boolean);
-    const couponPrice = valueOf(priceDetails.coupon_applicable_price) ?? valueOf(fields(priceDetails.coupon_applicable_price).value) ??
-      valueOf(prices.coupon_applicable_price);
-    if (offer.has_collectable_coupon === true) promotions.push(couponPrice && price && couponPrice < price
-      ? `Collectable coupon price: ${couponPrice} TRY` : 'Collectable coupon published');
-    const regular = valueOf(priceDetails.original_price);
+    const id = url && trendyolCompetitionProductId(url);
+    const name = text(row.name);
+    const brand = text(row.brand);
+    if (!url || !id || id !== String(row.productId) || !name || !brand) return [];
+    const listing = new URL(url);
+    listing.search = '';
+    listing.hash = '';
+    const link = listing.href;
+    const category = text(row.categoryName);
+    const demand: DemandEvidence[] = [];
+    if (category) {
+      for (const rank of rows(row.categoryRankings, 10)) {
+        if (rank.name !== 'bestSeller' || !countOf(rank.rank)) continue;
+        demand.push({ kind:'rank', position:Number(rank.rank), scope:category, metric:'bestselling', url:link });
+      }
+      const position = countOf(row.position);
+      if (bestsellerCategory && row.sourceType === 'categoryUrl' && row.isSponsored === false && position &&
+        trendyolCompetitionCategory(row.sourceInput) === bestsellerCategory) {
+        const scope = new URL(bestsellerCategory).pathname.slice(1).replace(/-x-c\d+$/, '').replaceAll('-', ' ');
+        demand.push({ kind:'rank', position, scope:`${scope} · Best-selling sort`, metric:'bestselling',
+          url:`${bestsellerCategory}?sst=BEST_SELLER` });
+      }
+    }
+    const sales = demandFromText(text(row.orderCountText), link);
+    if (sales) demand.push(sales);
+    const price = valueOf(row.price);
+    const regular = valueOf(row.originalPrice);
+    const promotions = rows(row.promotions, 12)
+      .filter(promotion => !promotion.endDate || Date.parse(String(promotion.endDate)) > Date.now())
+      .map(promotion => text(promotion.name)).filter(Boolean);
+    if (row.hasCoupon === true) promotions.push('Collectable coupon published');
     if (price !== null && regular !== null && regular > price) promotions.push(`Published list price: ${regular} TRY`);
-    const feedback = feedbackFromReviews(reviews.get(id) ?? []);
-    return [{
-      url, name, brand: text(fields(row.brand).name), gtin: codes(fields(fields(row.seller).winner_variant).barcode),
-      price, currency, availability: stock === true ? 'in stock' as const : stock === false ? 'out of stock' as const : null,
-      rating: ratingOf(rating.average_rating), reviewCount: countOf(rating.comment_count) ?? countOf(rating.total_count),
-      reviewCountKind: countOf(rating.comment_count) !== null ? 'reviews' as const : 'ratings' as const,
-      themes: feedback.topics.map(theme => theme.topic),
-      netContent: packFromLabel(name), feedback, demand, promotions: [...new Set(promotions)].slice(0, 6),
-      newRelease: badges.some(label => /^(yeni urun|yeni sezon|new arrival|new release)$/i.test(normalizedText(label))),
-    }];
+    const feedback = reviews.get(id);
+    const written = countOf(row.reviewCount);
+    return [{ url:link, name, brand, gtin:codes(row.barcode), price, currency:'TRY',
+      availability:row.inStock === true ? 'in stock' as const : row.inStock === false ? 'out of stock' as const : null,
+      rating:ratingOf(row.rating), reviewCount:written ?? countOf(row.ratingCount), reviewCountKind:written !== null ? 'reviews' as const : 'ratings' as const,
+      netContent:packFromLabel(name), feedback, themes:feedback?.topics.map(topic => topic.topic) ?? [],
+      demand:uniqueDemand(demand), promotions:[...new Set(promotions)].slice(0, 6),
+      newRelease: Array.isArray(row.badges) && row.badges.some(label => /^(yeni urun|yeni sezon|new arrival|new release)$/.test(normalizedText(text(label)))) }];
   });
 }
 

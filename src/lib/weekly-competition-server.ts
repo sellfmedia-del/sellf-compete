@@ -1,8 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { findAuditMarket, type AuditMarket } from './audit-markets';
 import { catalogItems } from './product-hub';
-import { buildCompetitionEvidence, marketAcceptsListing, MIN_VERIFIED_RIVALS, productChannel, productTerms, selectCompetition } from './competition-evidence';
-import { isTrendyolProduct, mergeMarketplaceObservations, readPublishedMarketplaceBlock, readTrendyolCompetition } from './marketplace-competition-source';
+import { buildCompetitionEvidence, hasComparableProductName, marketAcceptsListing, MIN_VERIFIED_RIVALS, normalizedText, packFromLabel, productChannel, productTerms, selectCompetition } from './competition-evidence';
+import { isTrendyolProduct, mergeMarketplaceObservations, readPublishedMarketplaceBlock, readTrendyolListings, trendyolCompetitionCategory, trendyolCompetitionProductId, trendyolCompetitionReviews } from './marketplace-competition-source';
 import type { BrandProduct } from './brand-catalog';
 import { canonicalUrl } from './arena-data';
 import { publicUrl } from './input-validation';
@@ -53,7 +53,7 @@ async function discoverCompetitors(query: string, market: AuditMarket, channels:
       method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         query: [query, market.label, channels.join(', '), market.code === 'TR'
-          ? 'fiyat yorum en çok satan karşılaştırılabilir ürünler' : 'comparable products bestselling price reviews'].join(' '),
+          ? 'fiyat yorum en çok satan karşılaştırılabilir ürünler kategori sayfası' : 'comparable products bestselling price reviews'].join(' '),
         country: market.code === 'TR' ? 'turkey' : market.label.toLowerCase(),
         search_depth: 'basic', auto_parameters: false, include_answer: false, include_raw_content: 'markdown', max_results: 20,
       }),
@@ -73,28 +73,64 @@ async function discoverCompetitors(query: string, market: AuditMarket, channels:
   } catch { return []; }
 }
 
-async function observeTrendyol(query: string, known: string[], signal: AbortSignal, onDemand: boolean) {
+async function trendyolDataset(input: Record<string, unknown>, cap: string, signal: AbortSignal, timeout: string) {
   const key = process.env.APIFY_API_TOKEN;
   if (!key) return [];
-  // Historical scheduler reservation is $0.03 per attempt. Basic Tavily $0.008 + Actor $0.02 fits.
-  // The charge cap is enforced by Apify and applies even if a request is interrupted.
-  const cap = onDemand ? '0.08' : '0.02';
-  const timeout = onDemand ? '26' : '18';
-  const endpoint = 'https://api.apify.com/v2/acts/fatihtahta~trendyol-scraper/run-sync-get-dataset-items?' +
+  const endpoint = 'https://api.apify.com/v2/acts/scrapersdelight~trendyol-scraper/run-sync-get-dataset-items?' +
     new URLSearchParams({ maxTotalChargeUsd: cap, timeout, restartOnError: 'false', forcePermissionLevel: 'LIMITED_PERMISSIONS' });
   try {
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        queries: [query], startUrls: known.filter(isTrendyolProduct).slice(0, 5), limit: onDemand ? 15 : 10,
-        getReviews: true, maxReviews: onDemand ? 5 : 2, reviewSort: 'newest', enrich_data: false, getQna: false,
+        storefronts:['TR'], maxConcurrency:4, includeSponsored:false, includeRawData:false,
+        proxyConfiguration:{ useApifyProxy:false }, ...input,
       }),
       signal, redirect: 'error',
     });
-    if (!response.ok) return [];
-    return readTrendyolCompetition(await response.json());
+    return response.ok ? await response.json() : [];
   } catch { return []; }
+}
+
+function discoverTrendyolCategory(discovered: Discovery[], previous: WeeklyReport | null) {
+  const oldRank = previous?.competition?.ownOffers.flatMap(item => item.demand ?? [])
+    .find(item => item.kind === 'rank' && item.metric === 'bestselling' && publicUrl(item.url) && new URL(item.url).searchParams.get('sst') === 'BEST_SELLER');
+  if (oldRank) return trendyolCompetitionCategory(oldRank.url);
+  for (const result of discovered) {
+    const category = trendyolCompetitionCategory(result.url);
+    if (category) return category;
+  }
+}
+
+async function observeTrendyol(query: string, brand: string, known: string[], category: string | undefined, signal: AbortSignal, onDemand: boolean) {
+  if (!category) return readTrendyolListings(await trendyolDataset({
+    searchQueries:[query], startUrls:known.filter(isTrendyolProduct).slice(0, 5), maxResults:onDemand ? 16 : 10,
+    includeReviews:true, maxReviewsPerProduct:onDemand ? 5 : 2, reviewSort:'newest',
+  }, onDemand ? '0.08' : '0.02', signal, onDemand ? '24' : '16'));
+
+  // Weekly maximum is $0.0298: one Tavily basic search ($0.008), listings ($0.0192) and reviews ($0.0026).
+  const ranked = readTrendyolListings(await trendyolDataset({
+    startUrls:[category], sort:'bestSeller', maxResults:onDemand ? 100 : 48,
+  }, onDemand ? '0.04' : '0.0192', signal, onDemand ? '17' : '12'), category);
+  const comparable = ranked.filter(item => hasComparableProductName(item.name, query.split(' ')));
+  const owned = comparable.filter(item => normalizedText(item.brand ?? '') === normalizedText(brand));
+  const rivals = comparable.filter(item => !owned.includes(item));
+  const ids = [...new Set([...owned.slice(0, 1), ...rivals.slice(0, onDemand ? 8 : 5)]
+    .flatMap(item => trendyolCompetitionProductId(item.url) ?? []))];
+  if (!ids.length) return ranked;
+  const reviewInput = { productIds:ids, reviewsOnly:true, includeReviews:true, maxResults:ids.length, reviewSort:'newest' };
+  const [recent, lowRated] = await Promise.all([
+    trendyolDataset({ ...reviewInput, maxReviewsPerProduct:onDemand ? 5 : 1 }, onDemand ? '0.015' : '0.0013', signal, onDemand ? '14' : '10'),
+    trendyolDataset({ ...reviewInput, maxReviewsPerProduct:onDemand ? 3 : 1, reviewRatings:['1', '2'] }, onDemand ? '0.01' : '0.0013', signal, onDemand ? '14' : '10'),
+  ]);
+  const lowRatings = trendyolCompetitionReviews(lowRated);
+  const reviews = trendyolCompetitionReviews([...(Array.isArray(recent) ? recent : []), ...(Array.isArray(lowRated) ? lowRated : [])]);
+  return ranked.map(item => {
+    const id = trendyolCompetitionProductId(item.url) ?? '';
+    const feedback = reviews.get(id);
+    if (feedback && lowRatings.get(id)?.negative) feedback.focusedLowRatings = true;
+    return feedback ? { ...item, feedback, themes:feedback.topics.map(topic => topic.topic) } : item;
+  });
 }
 
 export class CompetitionCoverageError extends Error {}
@@ -114,12 +150,13 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
     .flatMap(value => { const url = publicUrl(value); return url?.startsWith('https:') ? [url] : []; });
   const actorLinks = [job.product_url, ...known.filter(url => canonicalUrl(url) !== canonicalUrl(job.product_url))];
   const hasTrendyol = market.code === 'TR' && (channels.includes('Trendyol') || isTrendyolProduct(job.product_url));
-  const actor = hasTrendyol ? observeTrendyol(query, actorLinks, signal, onDemand) : Promise.resolve([]);
   const target = observeWeeklyProduct(job.product_url, signal, job.product.sku);
 
   const discovered = await discoverCompetitors(query, market, channels, signal);
+  const category = hasTrendyol ? discoverTrendyolCategory(discovered, previous) : undefined;
+  const actor = hasTrendyol ? observeTrendyol(query, job.brand_name, actorLinks, category, signal, onDemand) : Promise.resolve([]);
   const raw = new Map(discovered.map(item => [canonicalUrl(item.url), item.raw]));
-  const candidates = [...known, ...discovered.map(item => item.url)].filter((url, index, all) =>
+  const candidates = [...known, ...discovered.map(item => item.url)].filter((url, index, all) => !trendyolCompetitionCategory(url) &&
     canonicalUrl(url) !== canonicalUrl(job.product_url) && all.findIndex(item => canonicalUrl(item) === canonicalUrl(url)) === index &&
     marketAcceptsListing(url, market.code, market.amazonHost)).slice(0, 16);
   const publicOffers = Promise.all(candidates.map(url => observeWeeklyProduct(url, signal)));
@@ -132,15 +169,18 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
   const merged = mergeMarketplaceObservations([...trendyol, ...direct.filter((item): item is WeeklyObservation => item !== null)].map(hydrate))
     .sort((left, right) => Number(preferred.has(canonicalUrl(right.url))) - Number(preferred.has(canonicalUrl(left.url))));
   const ownedListing = merged.find(item => canonicalUrl(item.url) === canonicalUrl(job.product_url));
-  const product = own && ownedListing ? mergeMarketplaceObservations([ownedListing, hydrate(own)])[0]
-    : own ? hydrate(own) : ownedListing;
-  if (!product || !marketAcceptsListing(product.url, market.code, market.amazonHost) ||
-    product.price === null || !product.currency || !product.availability || product.rating === null || product.reviewCount === null) {
+  const original = own && ownedListing ? mergeMarketplaceObservations([ownedListing, hydrate(own)])[0] : own ? hydrate(own) : ownedListing;
+  const complete = (item: WeeklyObservation) => marketAcceptsListing(item.url, market.code, market.amazonHost) &&
+    item.price !== null && !!item.currency && !!item.availability && item.rating !== null && item.reviewCount !== null;
+  const pack = original?.netContent ?? packFromLabel(job.product.name);
+  const alternate = pack && merged.find(item => complete(item) && normalizedText(item.brand ?? '') === normalizedText(job.brand_name) &&
+    item.netContent?.unit === pack.unit && item.netContent.amount === pack.amount && hasComparableProductName(item.name, initialTerms));
+  const product = original && complete(original) ? original : alternate;
+  if (!product) {
     throw new CompetitionCoverageError('The product price, availability and customer rating could not all be verified.');
   }
-  const terms = productTerms(product.name, product.brand || job.brand_name).slice(0, 5);
   const found = selectCompetition(product, merged.filter(item => marketAcceptsListing(item.url, market.code, market.amazonHost)),
-    job.brand_name, terms, channels);
+    job.brand_name, initialTerms, channels);
   if (found.competitors.length < MIN_VERIFIED_RIVALS) {
     throw new CompetitionCoverageError(`Only ${found.competitors.length} of ${MIN_VERIFIED_RIVALS} required rivals had verifiable sales or a published sales rank and complete offer data.`);
   }

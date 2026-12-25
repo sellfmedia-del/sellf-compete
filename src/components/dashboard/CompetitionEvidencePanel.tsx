@@ -5,6 +5,7 @@ import { money, panel, ProductSource } from './competition-report-ui';
 function ReviewThemes({ feedback }: { feedback: Feedback }) {
   return <>
     <p className="text-sm text-zinc-400">{feedback.sampled} written reviews with ratings · {feedback.positive} positive · {feedback.negative} negative</p>
+    {feedback.focusedLowRatings && <p className="text-xs text-zinc-400">Low-rated reviews were sampled separately. Counts describe the sample.</p>}
     <div className="grid gap-3 sm:grid-cols-2">
       {(['positive', 'negative'] as const).map(polarity => {
         const topics = feedback.topics.filter(topic => topic[polarity]).sort((a, b) => b[polarity] - a[polarity]).slice(0, 5);
@@ -42,6 +43,10 @@ export function DemandAndPromotion({ item, prior }: { item: WeeklyObservation; p
 export default function CompetitionEvidencePanel({ evidence, rivals }: { evidence: CompetitionEvidence; rivals: WeeklyObservation[] }) {
   const { coverage, ownOffers, previousOwnOffers } = evidence;
   const missing = coverage.selectedChannels.filter(channel => !coverage.channelsWithOffers.includes(channel));
+  const currency = ownOffers[0]?.currency;
+  const prices = rivals.flatMap(item => item.currency === currency && item.price !== null ? [item.price] : []).sort((a, b) => a - b);
+  const middle = Math.floor(prices.length / 2);
+  const median = prices.length % 2 ? prices[middle] : (prices[middle - 1] + prices[middle]) / 2;
   return <>
     <section className={panel + ' space-y-2'}>
       <h3 className="font-bold">Verified coverage</h3>
@@ -50,6 +55,11 @@ export default function CompetitionEvidencePanel({ evidence, rivals }: { evidenc
       <p className="text-sm text-zinc-400">Observed channels · {coverage.channelsWithOffers.join(', ')}</p>
       {missing.length > 0 && <p className="text-sm text-zinc-400">No qualifying listing verified · {missing.join(', ')}</p>}
     </section>
+    {prices.length > 0 && currency && <section className={panel + ' space-y-2'}>
+      <h3 className="font-bold">Category price and promotion snapshot</h3>
+      <p className="text-sm text-zinc-300">{prices.length} verified rival offers ranged from {money(prices[0], currency)} to {money(prices[prices.length - 1], currency)} per listing. The median was {money(median, currency)}.</p>
+      <p className="text-sm text-zinc-400">{rivals.filter(item => item.promotions?.some(promotion => !promotion.startsWith('Published list price:'))).length} rivals showed a public campaign or coupon.</p>
+    </section>}
     <section className={panel + ' space-y-3'}>
       <h3 className="font-bold">Your product by channel</h3>
       <ul className="divide-y divide-zinc-800">

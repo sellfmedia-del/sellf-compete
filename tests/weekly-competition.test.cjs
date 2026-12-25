@@ -455,30 +455,6 @@ test('a fifth candidate without sales evidence cannot produce a chargeable repor
   }, true), /Only 4 of 5 required rivals/);
 });
 
-test('Trendyol records keep product-scoped coupons and correctly attach written review scores', () => {
-  const { readTrendyolCompetition, readPublishedMarketplaceBlock } = require('../src/lib/marketplace-competition-source.ts');
-  const url = 'https://www.trendyol.com/example/karadut-ozu-p-123';
-  const [item] = readTrendyolCompetition([
-    { type:'product', id:'123', url, title:'Example Karadut Özü 350 gr', brand:{ name:'Example' },
-      pricing:{ current_price:190, currency:'TRY', price:{ original_price:250, coupon_applicable_price:170 } },
-      availability:{in_stock:true}, metrics:{ rating:{ average_rating:4.4, comment_count:35, total_count:62 } },
-      promotions:{ has_collectable_coupon:true, items:[{ name:'Sepette %15 indirim' }] },
-      badges:{ tags:[{ display_name:'En Çok Satan Meyve Özleri #5' }, { display_name:'Yeni Ürün' }] } },
-    { type:'review', parent_product:{ id:'123' }, rating:5, comment:'Paketleme ve ürün lezzeti çok iyi' },
-    { type:'review', parent_product:{ id:'123' }, rating:1, comment:'Kargo ve ambalaj hasarlı geldi' },
-    { type:'review', parent_product:{ id:'124' }, rating:1, comment:'Yanlış ürün, paketi kötü' },
-  ]);
-  assert.equal(item.feedback.sampled, 2);
-  assert.equal(item.feedback.negative, 1);
-  assert.equal(item.reviewCount, 35);
-  assert.equal(item.reviewCountKind, 'reviews');
-  assert.equal(item.demand[0].position, 5);
-  assert.equal(item.newRelease, true);
-  assert.ok(item.promotions.includes('Collectable coupon price: 170 TRY'));
-  const next = readPublishedMarketplaceBlock('# Another listing\nSon 30 günde 2.000+ adet satıldı', item);
-  assert.equal(next.demand.length, 1);
-});
-
 test('weekly Trendyol and web discovery fit one scheduled reservation', async t => {
   const previous = { fetch:global.fetch, tavily:process.env.TAVILY_API_KEY, actor:process.env.APIFY_API_TOKEN };
   process.env.TAVILY_API_KEY = 'fixture';
@@ -509,6 +485,32 @@ test('weekly Trendyol and web discovery fit one scheduled reservation', async t 
   assert.equal(search.search_depth, 'basic');
   assert.equal(search.auto_parameters, false);
   assert.ok(Number(actor.searchParams.get('maxTotalChargeUsd')) + 0.008 < 0.03);
+});
+
+test('category sale ranks require the explicitly sorted Trendyol category and reviews join on the product ID', () => {
+  const { demandFromText, hasComparableProductName } = require('../src/lib/competition-evidence.ts');
+  const { readTrendyolListings } = require('../src/lib/marketplace-competition-source.ts');
+  const category = 'https://www.trendyol.com/gurme-ve-organik-urunler-x-c103996';
+  const url = 'https://www.trendyol.com/havran-kocaseyit/karadut-ozu-1350-g-p-198702202';
+  const row = { recordType:'product', storefront:'TR', sourceType:'categoryUrl', sourceInput:category, isSponsored:false,
+    productId:'198702202', name:'Karadut Özü 1350 g', brand:'HAVRAN KOCASEYİT', url:url+'?merchantId=451570',
+    categoryName:'Gurme & Organik Ürünler', position:10, currency:'TRY', price:869, rating:4.66, ratingCount:10157,
+    inStock:true, promotions:[{name:'2. Ürün 1 TL'}], orderCountText:'200+', categoryRankings:[{name:'mostFavourite',rank:7}] };
+  const review = {recordType:'review', storefront:'TR', productId:'198702202', productUrl:url, rating:5, comment:'Tadı ve ambalajı güzeldi'};
+  const output = readTrendyolListings([row, review, { ...review, rating:1, productId:'123' }], category);
+  assert.deepEqual(output[0].demand, [{ kind:'rank', metric:'bestselling', scope:'gurme ve organik urunler · Best-selling sort',
+    position:10, url:category+'?sst=BEST_SELLER' }]);
+  assert.equal(output[0].feedback.sampled,1);
+  assert.equal(output[0].feedback.negative,0);
+  assert.equal(output[0].url,url);
+  assert.equal(output[0].reviewCountKind,'ratings');
+  assert.deepEqual(readTrendyolListings([row])[0].demand,[]);
+  assert.deepEqual(readTrendyolListings([{...row, sourceType:'search'}], category)[0].demand,[]);
+  assert.deepEqual(demandFromText('3 günde 1,2B+ ürün satıldı!',url), {
+    kind:'sales', units:1200, period:'Past 3 days', atLeast:true, url,
+  });
+  assert.equal(demandFromText('3 günde 1,2B+ kişi favoriledi!',url),undefined);
+  assert.equal(hasComparableProductName('Karadut & Karamürver & Ahududu Özü', ['karadut','ozu']), false);
 });
 
 test('newcomers need release evidence and a real best-seller rank improvement in the same category', () => {
