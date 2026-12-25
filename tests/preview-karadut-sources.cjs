@@ -1,37 +1,58 @@
+const fs = require('node:fs');
+const ts = require('typescript');
+
 async function main() {
   if (process.env.VERCEL_ENV !== 'preview') return;
-  const tavily = process.env.TAVILY_API_KEY;
-  const apify = process.env.APIFY_API_TOKEN;
-  const queries = [
-    { query:'karadut özü Trendyol ürünlerinin listelendiği resmi kategori sayfası', include_domains:['trendyol.com'] },
-    { query:'Gurme ve Organik Ürünler Trendyol alışveriş kategori sayfası', include_domains:['trendyol.com'] },
-    { query:'karadut özü Trendyol ürün, fiyat, kategori, satış sıralaması', include_domains:['trendyol.com'] }
-  ];
-  const validate = async () => {
-    if (!apify) return console.log('COMPETE_DIAG_APIFY_KEY missing');
-    const response = await fetch('https://api.apify.com/v2/users/me', {
-      headers:{Authorization:'Bearer '+apify},redirect:'error',signal:AbortSignal.timeout(12000)
-    });
-    console.log('COMPETE_DIAG_APIFY_KEY', response.status);
+  const token = process.env.APIFY_API_TOKEN;
+  const keyStatus = token ? (await fetch('https://api.apify.com/v2/users/me', {
+    headers:{ Authorization:'Bearer '+token },redirect:'error',signal:AbortSignal.timeout(10000)
+  })).status : null;
+  console.log('COMPETE_PILOT_PREVIEW_APIFY_STATUS',keyStatus);
+  if (!process.env.TAVILY_API_KEY) return;
+  require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(
+    fs.readFileSync(filename, 'utf8'),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }
+  ).outputText, filename);
+  const { collectWeeklyReport, CompetitionCoverageError } = require('../src/lib/weekly-competition-server.ts');
+  const own = 'https://www.trendyol.com/zuhre-ana/karadut-ozu-670-gr-p-712245449';
+  const pilot = {
+    product_url:own, brand_name:'Zühre Ana', market:'TR', categories:['Meyve özleri'],
+    marketplaces:['Trendyol','Hepsiburada','amazon.com.tr'],
+    product:{ name:'Zühre Ana Karadut Özü 670 g',sku:'KARADUT-PREVIEW' },alternateUrls:[own],previous_report:null
   };
-  const lookup = async (input, index) => {
-    if (!tavily) return;
-    const response = await fetch('https://api.tavily.com/search', {
-      method:'POST',headers:{Authorization:'Bearer '+tavily,'Content-Type':'application/json'},redirect:'error',
-      signal:AbortSignal.timeout(12000),
-      body:JSON.stringify({ search_depth:'basic',country:'turkey',auto_parameters:false,max_results:20,include_raw_content:'markdown',...input })
-    });
-    const data = await response.json().catch(() => ({}));
-    const hits = Array.isArray(data.results) ? data.results : [];
-    const paths = hits.flatMap(item => {
-      try { const u = new URL(item.url);return /-x-c\d+\/?$/.test(u.pathname) ? [u.pathname] : []; }
-      catch { return []; }
-    });
-    const linked = hits.flatMap(item => [...String(item.raw_content ?? '').slice(0,100000)
-      .matchAll(/(?:https:\/\/www\.trendyol\.com)?(\/[a-z0-9-]+-x-c\d+)\b/ig)].map(x=>x[1]));
-    console.log('COMPETE_DIAG_CATEGORY', JSON.stringify({ index,status:response.status,n:hits.length,paths,linked:[...new Set(linked)].slice(0,25) }));
+  const originalFetch = global.fetch;
+  global.fetch = async (input, options) => {
+    const url = new URL(input);
+    if (url.hostname !== 'api.apify.com') return originalFetch(input,options);
+    const request = JSON.parse(options.body);
+    console.log('COMPETE_PILOT_PREVIEW_SOURCE', JSON.stringify({
+      category:request.sort==='bestSeller' ? request.startUrls?.[0] : null,
+      mode:request.reviewsOnly ? (request.reviewRatings ? 'critical reviews' : 'recent reviews') : request.sort==='bestSeller' ? 'category' : 'products',
+      cap:url.searchParams.get('maxTotalChargeUsd')
+    }));
+    if (keyStatus!==200) return new Response(null,{status:401});
+    const response = await originalFetch(input,options);
+    console.log('COMPETE_PILOT_PREVIEW_ACTOR_STATUS',response.status);
+    return response;
   };
-  await Promise.allSettled([validate(),...queries.map((query,i)=>lookup(query,i))]);
+  for (const manual of keyStatus===200 ? [false,true] : [false]) {
+    try {
+      const report = await collectWeeklyReport(pilot,manual);
+      console.log('COMPETE_PILOT_PREVIEW_REPORT',JSON.stringify({
+        manual, verified:report.competition.coverage.verified, channels:report.competition.coverage.channelsWithOffers,
+        withPrice:report.competitors.filter(item=>item.price!==null).length,
+        withCampaign:report.competitors.filter(item=>item.promotions?.length).length,
+        ownPositive:report.competition.productFeedback.topics.some(topic=>topic.positive),
+        ownNegative:report.competition.productFeedback.topics.some(topic=>topic.negative),
+        categoryPositive:report.competition.categoryFeedback.topics.some(topic=>topic.positive),
+        categoryNegative:report.competition.categoryFeedback.topics.some(topic=>topic.negative)
+      }));
+    } catch (error) {
+      console.log('COMPETE_PILOT_PREVIEW_REPORT',JSON.stringify({manual,
+        reason:error instanceof CompetitionCoverageError ? error.message : 'Unexpected diagnostic runtime error'
+      }));
+    }
+  }
 }
 
-main().catch(() => { console.log('COMPETE_DIAG_RUNTIME_ERROR'); });
+main().catch(() => { console.log('COMPETE_PILOT_PREVIEW_RUNTIME_ERROR'); });
