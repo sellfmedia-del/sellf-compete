@@ -41,6 +41,8 @@ export type WeeklyReport = {
   actions: string[];
 };
 export type WeeklyReportEntry = {
+  source?: 'scheduled' | 'manual';
+  id?: string | null;
   product_url: string;
   week_start: string;
   status: 'running' | 'ready' | 'failed';

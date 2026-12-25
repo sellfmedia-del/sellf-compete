@@ -29,6 +29,10 @@ export function ProductSource({ url, children }: { url: string; children: React.
     </a> : <span>{children}</span>;
 }
 
+function timedDate(value: string) {
+  return `${shortDate(value)} ${value.slice(11, 16)} UTC`;
+}
+
 function MeasuredValue({ before, now, suffix }: { before?: number | null; now: number | null; suffix?: string }) {
   if (now === null) return <>Unavailable</>;
   const delta = before == null ? null : Math.round((now - before) * 100) / 100;
@@ -82,10 +86,10 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
 }) {
   const [selection, setSelection] = useState('');
   const ready = entries.filter((entry): entry is WeeklyReportEntry & { report: WeeklyReport } => entry.status === 'ready' && !!entry.report);
-  const reportKey = (entry: typeof ready[number]) => entry.report.observedAt + '|' + entry.product_url;
+  const reportKey = (entry: typeof ready[number]) => entry.id ?? (entry.report.observedAt + '|' + entry.product_url);
   const selected = ready.find(entry => reportKey(entry) === selection) ?? ready[0];
   const report = selected?.report;
-  const latestAttempt = entries[0];
+  const latestAttempt = entries.find(entry => entry.source !== 'manual');
   const previous = ready.find(entry => entry.report.observedAt === report?.previousAt && entry.product_url === selected?.product_url)?.report;
   const comparison = report && compareWeeklyProduct(report, previous);
   const showOffer = selected?.sections.includes('competitors') ?? false;
@@ -98,14 +102,15 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
     <section aria-labelledby="weekly-product-title" className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 id="weekly-product-title" className="text-xl font-bold">Weekly competition report</h2>
-          {report && <p className="mt-1 text-sm text-zinc-400">{market?.label ?? report.market} · Observed {shortDate(report.observedAt)}</p>}
+          <h2 id="weekly-product-title" className="text-xl font-bold">Competition reports</h2>
+          {report && <p className="mt-1 text-sm text-zinc-400">{market?.label ?? report.market} · {selected?.source === 'manual' ? 'On demand' : 'Weekly'} · Observed {shortDate(report.observedAt)}</p>}
         </div>
         {ready.length > 0 && (
           <label className="block min-w-44 text-sm text-zinc-300">
-            Report week
+            Report date
             <select className={field + ' mt-1'} value={selected ? reportKey(selected) : ''} onChange={event => setSelection(event.target.value)}>
-              {ready.map(entry => <option key={reportKey(entry)} value={reportKey(entry)}>{shortDate(entry.week_start)} · {entry.report.market} · {new URL(entry.product_url).hostname}</option>)}
+              {ready.map(entry => <option key={reportKey(entry)} value={reportKey(entry)}>{entry.source === 'manual' ? `${timedDate(entry.report.observedAt)} · On demand` :
+                `${shortDate(entry.week_start)} · Weekly`} · {entry.report.market} · {new URL(entry.product_url).hostname}</option>)}
             </select>
           </label>
         )}
@@ -120,7 +125,9 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
           {showChanges && (
             <div className={panel + ' space-y-3'}>
               <h3 className="font-bold">What changed</h3>
-              {comparison.prior ? <p className="text-sm text-zinc-400">{shortDate(comparison.prior.observedAt)} → {shortDate(report.observedAt)}</p>
+              {comparison.prior ? <p className="text-sm text-zinc-400">
+                {(selected.source === 'manual' ? timedDate : shortDate)(comparison.prior.observedAt)} → {(selected.source === 'manual' ? timedDate : shortDate)(report.observedAt)}
+              </p>
                 : <p className="text-sm text-zinc-400">{report.previousAt ? 'The earlier observation is unavailable for a side-by-side comparison.' : 'First verified observation for this market. Changes will appear after a comparable update.'}</p>}
               {!comparison.prior && report.changes.length > 0 && (
                 <ul className="space-y-2 text-sm">

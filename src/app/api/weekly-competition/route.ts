@@ -11,6 +11,11 @@ function invalid() {
   return new AccessError('Choose a brand, product or report section.', 422, 'INVALID_WEEKLY_SETTINGS');
 }
 
+function weeklyErrorForHistory(code: string) {
+  return code === '42501' ? new AccessError('Weekly reports require an active Pro brand.', 403, 'PRO_BRAND_REQUIRED')
+    : new AccessError('Weekly reports are temporarily unavailable.', 503, 'WEEKLY_REPORTS_UNAVAILABLE');
+}
+
 function failure(cause: unknown) {
   const error = cause instanceof AccessError ? cause : new AccessError('Weekly reports are temporarily unavailable.', 503, 'WEEKLY_REPORTS_UNAVAILABLE');
   return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
@@ -38,6 +43,12 @@ export async function GET(request: Request) {
     const item = catalogItems(brand.details.products ?? []).find(product => product.key === key);
     if (!item) throw new AccessError('Product not found.', 404, 'PRODUCT_NOT_FOUND');
     if (!item.urls.length || item.sharedListing) return NextResponse.json({ reports: [], next: null }, { headers });
+    const combined = await admin.rpc('compete_product_report_history', {
+      p_user_id: user.id, p_brand_id: brandId, p_urls: item.urls, p_offset: offset,
+    });
+    if (!combined.error) return NextResponse.json(combined.data, { headers });
+    // Keep existing weekly reports readable during deploy or rollback before the additive migration.
+    if (combined.error.code !== 'PGRST202') throw weeklyErrorForHistory(combined.error.code);
     const pageSize = 12;
     const { data, error } = await admin.from('compete_weekly_reports').select('product_url,week_start,status,sections,report')
       .eq('brand_id', brandId).in('product_url', item.urls)

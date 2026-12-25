@@ -258,6 +258,10 @@ test('product history requires brand ownership and Pro access and includes stopp
   };
   const admin = {
     rpc: async (name, args) => {
+      if (name === 'compete_product_report_history') {
+        assert.deepEqual(args, { p_brand_id: brandId, p_user_id: 'owner', p_urls: [listing], p_offset: args.p_offset });
+        return { error: { code: 'PGRST202' } };
+      }
       assert.equal(name, 'compete_weekly_pro');
       assert.deepEqual(args, { p_brand_id: brandId });
       return { data: active };
@@ -298,4 +302,91 @@ test('product history requires brand ownership and Pro access and includes stopp
   const last = await (await fetchHistory('12')).json();
   assert.deepEqual(last.reports, rows.slice(-1));
   assert.equal(last.next, null);
+});
+
+test('on-demand API only starts a claimed tracked report and verifies the existing single-credit checkout price', async t => {
+  const { catalogItems } = require('../src/lib/product-hub.ts');
+  const { verifiesCheckout } = require('../src/lib/checkout-authorization.ts');
+  const { CREDIT_PRICE_ID } = require('../src/lib/payment-policy.ts');
+  const brand = '22222222-2222-4222-8222-222222222222';
+  const requestId = '33333333-3333-4333-8333-333333333333';
+  const own = '44444444-4444-4444-8444-444444444444';
+  const products = [{ name: 'Linen', url: listing, sku: 'LC-1' }];
+  const [item] = catalogItems(products);
+  const secret = process.env.PADDLE_WEBHOOK_SECRET;
+  process.env.PADDLE_WEBHOOK_SECRET = 'test-report-checkout';
+  t.after(() => {
+    if (secret === undefined) delete process.env.PADDLE_WEBHOOK_SECRET;
+    else process.env.PADDLE_WEBHOOK_SECRET = secret;
+  });
+  let tracksProduct = false;
+  let status = 'no_credit';
+  let calls = 0;
+  let priceAmount = '190';
+  let report = null;
+  const admin = {
+    from: table => {
+      assert.equal(table, 'compete_weekly_settings');
+      return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { tracked: tracksProduct ? [listing] : [] } }) }) }) };
+    },
+    rpc: async (name, args) => {
+      if (name === 'compete_weekly_pro') return { data: true };
+      if (name === 'compete_on_demand_request') {
+        assert.deepEqual(args, { p_user_id: own, p_brand_id: brand, p_url: listing, p_sku: item.product.sku, p_request_id: requestId });
+        return { data: { state: status, job: { product_url: listing } } };
+      }
+      assert.equal(name, 'compete_on_demand_finish');
+      assert.equal(args.p_report, report);
+      assert.equal(args.p_request_id, requestId);
+      return { data: report ? 'ready' : 'failed' };
+    },
+  };
+  class AccessError extends Error {
+    constructor(message, status, code) { super(message); this.status = status; this.code = code; }
+  }
+  const { POST } = withMocks('../src/app/api/product-reports/route.ts', {
+    '@/src/lib/brand-workspace': require('../src/lib/brand-workspace.ts'),
+    '@/src/lib/server-access': {
+      authenticatedClient: async () => ({ user: { id: own, email_confirmed_at: 'confirmed', email: 'owner@example.test' } }),
+      adminClient: () => admin, AccessError,
+    },
+    '@/src/lib/brand-workspace-server': { ownedBrand: async () => ({ details: { products } }) },
+    '@/src/lib/checkout-authorization': require('../src/lib/checkout-authorization.ts'),
+    '@/src/lib/product-hub': require('../src/lib/product-hub.ts'),
+    '@/src/lib/payment-policy': require('../src/lib/payment-policy.ts'),
+    '@/src/lib/input-validation': require('../src/lib/input-validation.ts'),
+    '@/src/lib/paddle-subscription': { paddleClient: () => ({ prices: { get: async priceId => {
+      assert.equal(priceId, CREDIT_PRICE_ID);
+      return { id: priceId, status: 'active', billingCycle: null, unitPrice: { amount: priceAmount, currencyCode: 'USD' } };
+    } } }) },
+    '@/src/lib/weekly-competition-server': { collectWeeklyReport: async job => {
+      assert.equal(job.product_url, listing);
+      calls++;
+      return report;
+    } },
+  });
+  const post = action => POST(new Request('https://example.test/api/product-reports', {
+    method: 'POST', body: JSON.stringify({ action, brandId: brand, product: item.key, requestId }),
+  }));
+  assert.equal((await post('run')).status, 403);
+  tracksProduct = true;
+  assert.equal((await post('run')).status, 402);
+  status = 'running';
+  assert.equal((await post('run')).status, 202);
+  status = 'ready';
+  assert.equal((await post('run')).status, 200);
+  assert.equal(calls, 0);
+  status = 'claimed';
+  assert.equal((await post('run')).status, 422);
+  report = { product: { name: 'Linen' } };
+  assert.equal((await post('run')).status, 200);
+  assert.equal(calls, 2);
+
+  const checkout = await post('checkout');
+  assert.equal(checkout.status, 200);
+  const config = await checkout.json();
+  assert.equal(config.priceId, CREDIT_PRICE_ID);
+  assert.ok(verifiesCheckout(config.customData, 'credit', new Date().toISOString(), 'test-report-checkout'));
+  priceAmount = '191';
+  assert.equal((await post('checkout')).status, 503);
 });
