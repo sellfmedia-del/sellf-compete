@@ -63,6 +63,41 @@ test('weekly comparisons use a published default variant and skip ambiguous bund
   assert.equal(readWeeklyProduct(page({...product,productId:null}), new URL(listing)),null);
 });
 
+test('weekly observations read the matching storefront variant promotion and net quantity', () => {
+  const url = new URL(listing);
+  const offer = (id, price) => ({ url:listing+'?vid='+id, price, priceCurrency:'TRY', availability:'https://schema.org/InStock' });
+  const product = {
+    '@type':'Product', name:'Fruit extract', sku:'FRUIT-1', productId:'single',
+    offers:[offer('bundle','492'),offer('single','313')],
+    aggregateRating:{ ratingValue:4.91, reviewCount:116 },
+  };
+  const attribute = (name, value) => ({ productAttribute:{ name }, value });
+  const variants = [
+    { id:'bundle', sku:'FRUIT-2', isActive:true, attributes:[attribute('Net Miktar','2 x 670 gr')],
+      prices:[{ currencyCode:'TRY', sellPrice:518, discountPrice:492 }] },
+    { id:'single', sku:'FRUIT-1', isActive:true, variantValues:[{ name:'1 Adet' }],
+      prices:[{ currencyCode:'TRY', sellPrice:489, discountPrice:313 }] },
+  ];
+  const page = rows => '<script type="application/ld+json">' + JSON.stringify(product) + '</script>' +
+    '<script id="__NEXT_DATA__" type="application/json">' + JSON.stringify({ props:{ pageProps:{ pageSpecificData:{
+      attributes:[attribute('Net Miktar','<b>670 gr</b>'),attribute('The Net Amount','670 gr')], variants:rows,
+    } } } }) + '</script>';
+  const own = readWeeklyProduct(page(variants),url,'FRUIT-1');
+  assert.equal(own.price,313);
+  assert.equal(own.rating,4.91);
+  assert.deepEqual(own.promotions,['Published list price: 489 TRY']);
+  assert.deepEqual(own.netContent,{ amount:670,unit:'g' });
+
+  const bundle = readWeeklyProduct(page(variants),new URL(listing+'?vid=bundle'));
+  assert.equal(bundle.price,492);
+  assert.equal(bundle.promotions,undefined);
+  assert.equal(bundle.netContent,undefined);
+
+  const stale = structuredClone(variants);
+  stale[1].prices[0].discountPrice = 320;
+  assert.equal(readWeeklyProduct(page(stale),url,'FRUIT-1').promotions,undefined);
+});
+
 function withMocks(relative, mocks) {
   const Module = require('node:module');
   const filename = require('node:path').resolve(__dirname, relative);

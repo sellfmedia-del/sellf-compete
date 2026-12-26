@@ -87,6 +87,46 @@ function declaredNetContent(product: Record<string, unknown>): WeeklyObservation
   }
 }
 
+function ikasNetAttributes(value: unknown) {
+  return (Array.isArray(value) ? value : []).map(fields).filter(attribute =>
+    /^(net miktar|the net amount)$/i.test(String(fields(attribute.productAttribute).name ?? '').trim()));
+}
+
+function ikasVariantEvidence(html: string, url: URL, product: Record<string, unknown>, offer: Record<string, unknown>, amount: number, currency: string) {
+  if (typeof product.sku !== 'string' || !product.sku || typeof offer.url !== 'string' || !sameListing(offer.url, url)) return;
+  const id = new URL(offer.url, url.href).searchParams.get('vid');
+  if (!id) return;
+  const script = html.match(/<script\b[^>]*\bid\s*=\s*["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script\s*>/i);
+  if (!script) return;
+  let storefront: Record<string, unknown>;
+  try {
+    const { props } = fields(JSON.parse(script[1]));
+    storefront = fields(fields(fields(props).pageProps).pageSpecificData);
+  } catch { return; }
+  if (!Array.isArray(storefront.variants)) return;
+  const variant = storefront.variants.map(fields).find(item =>
+    item.id === id && item.sku === product.sku && item.isActive === true && item.deleted !== true);
+  if (!variant) return;
+
+  // Bind the list price to the same variant and public price as the structured offer.
+  const listPrices = new Set((Array.isArray(variant.prices) ? variant.prices : []).map(fields).flatMap(price =>
+    price.currencyCode === currency && price.priceListId == null && price.discountPrice === amount &&
+    typeof price.sellPrice === 'number' && Number.isFinite(price.sellPrice) && price.sellPrice > amount ? [price.sellPrice] : []));
+  const listPrice = listPrices.size === 1 ? [...listPrices][0] : undefined;
+
+  const variantAmounts = ikasNetAttributes(variant.attributes);
+  const singleUnit = Array.isArray(variant.variantValues) && variant.variantValues.map(fields).some(value =>
+    /^1\s+(adet|unit|piece)$/i.test(String(value.name ?? '').trim()));
+  const amounts = variantAmounts.length || (!singleUnit && storefront.variants.length !== 1)
+    ? variantAmounts : ikasNetAttributes(storefront.attributes);
+  const quantities = amounts.map(attribute => typeof attribute.value === 'string'
+    ? packFromLabel(attribute.value.replace(/<[^>]+>/g, ' ')) : undefined);
+  const quantity = quantities[0];
+  const netContent = quantity && quantities.every(value => value?.amount === quantity.amount && value?.unit === quantity.unit)
+    ? quantity : undefined;
+  return { listPrice, netContent };
+}
+
 export function readWeeklyProduct(html: string, url: URL, sku?: string): WeeklyObservation | null {
   const scripts = html.matchAll(/<script\b[^>]*\btype\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script\s*>/gi);
   const products: Record<string, unknown>[] = [];
@@ -122,7 +162,7 @@ export function readWeeklyProduct(html: string, url: URL, sku?: string): WeeklyO
   const themes = reviewTopics.filter(([, pattern]) => texts.filter(text => pattern.test(text)).length >= 2).map(([label]) => label);
 
   if (amount === null && availability === null && reviewCount === null && !(rating > 0 && rating <= 5 && bestRating === 5)) return null;
-  const netContent = declaredNetContent(selected) ?? packFromLabel(selected.name);
+  const structuredNetContent = declaredNetContent(selected) ?? packFromLabel(selected.name);
   const brand = typeof selected.brand === 'string' ? selected.brand : fields(selected.brand).name;
   const gtin = String(selected.gtin ?? selected.gtin13 ?? selected.gtin14 ?? selected.gtin12 ?? selected.gtin8 ?? '');
   const date = typeof selected.releaseDate === 'string' ? selected.releaseDate : null;
@@ -139,6 +179,10 @@ export function readWeeklyProduct(html: string, url: URL, sku?: string): WeeklyO
     return /StrikethroughPrice$/i.test(String(spec.priceType)) && currency && spec.priceCurrency === currency &&
       amount !== null && Number.isFinite(old) && old > amount ? [`Published list price: ${old} ${currency}`] : [];
   });
+  const ikas = amount !== null && currency && (!structuredNetContent || !promotions.length)
+    ? ikasVariantEvidence(html, url, selected, offers, amount, currency) : undefined;
+  const netContent = structuredNetContent ?? ikas?.netContent;
+  if (!promotions.length && ikas?.listPrice !== undefined) promotions.push(`Published list price: ${ikas.listPrice} ${currency}`);
   return {
     ...(netContent ? { netContent } : {}),
     ...(typeof brand === 'string' && brand.trim() ? { brand: brand.trim().slice(0, 120) } : {}),
