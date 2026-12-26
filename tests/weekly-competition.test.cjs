@@ -374,9 +374,7 @@ test('on-demand API only starts a claimed tracked report and verifies the existi
   let calls = 0;
   let priceAmount = '190';
   let report = null;
-  let latest;
   let baseline;
-  const historyOffsets = [];
   const admin = {
     from: table => {
       assert.equal(table, 'compete_weekly_settings');
@@ -385,31 +383,26 @@ test('on-demand API only starts a claimed tracked report and verifies the existi
     rpc: async (name, args) => {
       if (name === 'compete_weekly_pro') return { data: true };
       if (name === 'compete_on_demand_request') {
-        assert.deepEqual(args, { p_user_id: own, p_brand_id: brand, p_url: listing, p_sku: item.product.sku, p_request_id: requestId });
-        return { data: { state: status, job: { product_url: listing, product: item.product, previous_report: latest } } };
-      }
-      if (name === 'compete_product_report_history') {
-        assert.deepEqual(args.p_urls, [listing]);
-        historyOffsets.push(args.p_offset);
-        const observations = args.p_offset === 0 ? [latest, { ...baseline, sku: 'unrelated-sku' }] : [baseline];
-        return { data: { reports: observations.map(report => ({ report, status: 'ready' })), next: args.p_offset === 0 ? 12 : null } };
+        assert.deepEqual(args, { p_user_id: own, p_brand_id: brand, p_url: listing, p_sku: item.product.sku, p_request_id: requestId, p_market: 'GB' });
+        return { data: { state: status, job: { product_url: listing, product: item.product, previous_report: baseline } } };
       }
       assert.equal(name, 'compete_on_demand_finish');
-      assert.equal(args.p_report, report?.phase === 'report' ? report : null);
+      assert.equal(args.p_report, report);
       assert.equal(args.p_request_id, requestId);
-      return { data: args.p_report ? 'ready' : 'failed' };
+      return { data: report?.phase === 'observation' ? 'observation' : report ? 'ready' : 'failed' };
     },
   };
   class AccessError extends Error {
     constructor(message, status, code) { super(message); this.status = status; this.code = code; }
   }
   const { POST } = withMocks('../src/app/api/product-reports/route.ts', {
+    '@/src/lib/audit-markets': require('../src/lib/audit-markets.ts'),
     '@/src/lib/brand-workspace': require('../src/lib/brand-workspace.ts'),
     '@/src/lib/server-access': {
       authenticatedClient: async () => ({ user: { id: own, email_confirmed_at: 'confirmed', email: 'owner@example.test' } }),
       adminClient: () => admin, AccessError,
     },
-    '@/src/lib/brand-workspace-server': { ownedBrand: async () => ({ details: { products } }) },
+    '@/src/lib/brand-workspace-server': { ownedBrand: async () => ({ details: { products, market: 'GB' } }) },
     '@/src/lib/checkout-authorization': require('../src/lib/checkout-authorization.ts'),
     '@/src/lib/product-hub': require('../src/lib/product-hub.ts'),
     '@/src/lib/payment-policy': require('../src/lib/payment-policy.ts'),
@@ -421,7 +414,7 @@ test('on-demand API only starts a claimed tracked report and verifies the existi
     } } }) },
     '@/src/lib/weekly-competition-server': { collectWeeklyReport: async job => {
       assert.equal(job.product_url, listing);
-      if (latest) assert.equal(job.previous_report, baseline);
+      assert.equal(job.previous_report, baseline);
       calls++;
       return report;
     } },
@@ -440,14 +433,19 @@ test('on-demand API only starts a claimed tracked report and verifies the existi
   status = 'claimed';
   assert.equal((await post('run')).status, 422);
   report = { product: { name: 'Linen' }, phase:'observation' };
-  assert.equal((await post('run')).status, 422);
+  const first = await post('run');
+  assert.equal(first.status, 200);
+  assert.deepEqual(await first.json(), { status: 'observation' });
   report = { product: { name: 'Linen' }, phase:'report' };
   assert.equal((await post('run')).status, 200);
   assert.equal(calls, 3);
-  latest = { market: 'GB', competition: {}, observedAt: new Date().toISOString() };
-  baseline = { ...latest, observedAt: new Date(Date.now() - 86_400_000).toISOString() };
+  baseline = { market: 'GB', competition: {}, observedAt: new Date(Date.now() - 86_400_000).toISOString() };
   assert.equal((await post('run')).status, 200);
-  assert.deepEqual(historyOffsets, [0, 12]);
+  assert.equal(calls, 4);
+  status = 'observed_today';
+  assert.deepEqual(await (await post('run')).json(), { status: 'observed_today' });
+  status = 'observation_limit';
+  assert.equal((await post('run')).status, 429);
 
   const checkout = await post('checkout');
   assert.equal(checkout.status, 200);
@@ -528,8 +526,7 @@ test('a report needs measured history, verified promotion coverage and both revi
   global.fetch = async () => Response.json({results:rivals.map(({url}) => ({url}))});
   const job = {product_url:listing, brand_name:'Example', market:'GB', marketplaces:['amazon.co.uk'],
     product:{name:own.name,sku:'LC-1'}, previous_report:null};
-  await assert.rejects(collectWeeklyReport(job, true), /verified weekly observation/);
-  const observation = await collectWeeklyReport(job);
+  const observation = await collectWeeklyReport(job, true);
   assert.equal(observation.phase, 'observation');
   assert.equal(observation.competition.brands.length, 5);
   const sameDay = await collectWeeklyReport({ ...job, previous_report: observation });
@@ -589,13 +586,13 @@ test('weekly Trendyol and web discovery fit one scheduled reservation', async t 
     product_url: listing, brand_name: 'Example', market: 'TR', marketplaces: ['Trendyol'],
     product: { name:'Example Karadut Özü 670 gr', sku:'K-1' },
   }), /Only 0 of 5 required rivals/);
-  assert.deepEqual(calls.map(([url]) => url.hostname).sort(), ['api.apify.com', 'api.tavily.com']);
-  const [actor] = calls.find(([url]) => url.hostname === 'api.apify.com');
+  assert.deepEqual(calls.map(([url]) => url.hostname).sort(), ['api.apify.com', 'api.apify.com', 'api.tavily.com']);
+  const [actor] = calls.find(([url, input]) => url.hostname === 'api.apify.com' && input.includeReviews);
   const [, search] = calls.find(([url]) => url.hostname === 'api.tavily.com');
   assert.equal(actor.searchParams.get('maxTotalChargeUsd'), '0.02');
   assert.equal(search.search_depth, 'basic');
   assert.equal(search.auto_parameters, false);
-  assert.ok(Number(actor.searchParams.get('maxTotalChargeUsd')) + 0.008 < 0.03);
+  assert.ok(Number(actor.searchParams.get('maxTotalChargeUsd')) + 0.0084 < 0.03);
 });
 
 test('the scheduled category path keeps 20 products and one retry each under the shared budget ceiling', async t => {
@@ -633,14 +630,14 @@ test('the scheduled category path keeps 20 products and one retry each under the
   const job = {product_url:own,brand_name:'Example',market:'TR',marketplaces:['Trendyol'],
     product:{name:'Example Karadut Özü 670 gr',sku:'K-1'},previous_report:null};
   await assert.rejects(collectWeeklyReport(job), /Only 0 of 5 required rivals/);
-  assert.deepEqual(caps.sort(), [0.0013,0.0013,0.008,0.0192]);
+  assert.deepEqual(caps.sort(), [0.0004,0.0012,0.0012,0.008,0.0192]);
   assert.ok(caps.reduce((a,b) => a+b,0) * 20 * 2 <= 2);
   caps.length = 0;
   const prior = { market: 'TR', observedAt: new Date(Date.now() - 86_400_000).toISOString(), competitors: [],
     competition: { ownOffers: [] } };
   await assert.rejects(collectWeeklyReport({ ...job, marketplaces: ['Trendyol','Hepsiburada'], previous_report: prior }, true),
     /Only 0 of 5 required rivals/);
-  assert.deepEqual(caps.sort((a,b) => a-b), [0.008,0.008,0.01,0.015,0.038]);
+  assert.deepEqual(caps.sort((a,b) => a-b), [0.0004,0.008,0.008,0.01,0.015,0.038]);
   assert.ok(caps.reduce((a,b) => a+b,0) <= 0.60);
   scrapedAt = prior.observedAt;
   await assert.rejects(collectWeeklyReport(job), /product price, availability/);

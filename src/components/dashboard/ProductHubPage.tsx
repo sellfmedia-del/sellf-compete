@@ -37,10 +37,11 @@ function ProductImage({ name, url }: { name: string; url?: string }) {
 }
 
 function weeklyStatus(entries: WeeklyReportEntry[], tracked: boolean) {
+  const observed = entries.find(entry => entry.status === 'ready' && entry.report?.phase);
+  if (observed?.report?.phase === 'observation') return 'Observation saved · comparison pending';
   const latest = entries.find(entry => entry.source !== 'manual');
-  if (latest?.status === 'failed') return 'Latest update incomplete';
+  if (latest?.status === 'failed') return 'Latest weekly update incomplete';
   if (latest?.status === 'running') return 'Update in progress';
-  if (latest?.report?.phase === 'observation') return 'Observation saved · comparison pending';
   if (tracked && !entries.some(entry => entry.source !== 'manual' && entry.status === 'ready')) return 'Waiting for first update';
   return tracked ? 'Weekly tracking on' : 'Weekly tracking off';
 }

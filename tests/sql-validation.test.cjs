@@ -331,3 +331,64 @@ test('on-demand reports atomically save and consume one credit without using sch
   assert.equal((await history()).reports.length, 2);
   assert.deepEqual(await weeklyBudget(), reserved);
 });
+
+test('daily reports save the first verified observation without a credit and bill one completed comparison', async t => {
+  const db = await migratedFixture(t);
+  for (const name of ['20261223114742_brand_workspaces', '20261224122805_compete_weekly_competition',
+    '20261225084907_compete_on_demand_product_reports', '20261226134634_compete_daily_observations']) {
+    await db.exec(fs.readFileSync(path.join(__dirname, '../supabase/migrations/' + name + '.sql'), 'utf8'));
+  }
+  const brand = 'bbbbbbbb-bbbb-4bbb-8bbb-000000000001';
+  const item = { name: 'Karadut Özü', sku: 'ZHR-001', url: 'https://shop.example.test/karadut' };
+  const id = index => 'cccccccc-cccc-4ccc-8ccc-' + String(index).padStart(12, '0');
+  const result = async (sql, args) => (await db.query(sql, args)).rows[0].result;
+  const claim = (index, market = 'TR') => result('select compete_on_demand_request($1,$2,$3,$4,$5,$6) result',
+    [owner, brand, item.url, item.sku, id(index), market]);
+  const finish = (index, report) => result('select compete_on_demand_finish($1,$2,$3) result', [owner, id(index), report]);
+  const balance = () => result('select credits result from profiles where id=$1', [owner]);
+  const usage = () => result("select count(*)::int result from credit_transactions where type='usage'");
+  const today = new Date().toISOString();
+  const yesterday = new Date(Date.now() - 86_400_000).toISOString();
+  const observation = {
+    market: 'TR', sku: item.sku, observedAt: today, previousAt: null, phase: 'observation',
+    product: { ...item, price: 280, currency: 'TRY', rating: 4.5, reviewCount: 12, availability: 'in stock', promotions: [] },
+    competitors: Array.from({ length: 5 }, (_, index) => ({ url: 'https://rival.example.test/karadut-' + index })),
+    competition: { comparison: { ready: false } },
+  };
+  await db.query(`insert into compete_brands(id,user_id,is_primary,details,tier,billing_status,first_payment_at,paddle_subscription_id)
+    values($1,$2,true,$3,'pro','active',now(),'sub_daily_reports')`,
+    [brand, owner, { name: 'Pilot', market: 'Türkiye', categories: ['Food'], products: [item] }]);
+  await db.query("update profiles set credits=0,paddle_status='active',paddle_subscription_id='sub_daily_reports' where id=$1", [owner]);
+  await db.exec('set role authenticated');
+  await assert.rejects(claim(1), error => error.code === '42501');
+  await db.exec('reset role; set role service_role');
+  await result('select compete_weekly_configure($1,$2,null,$3,true) result', [owner, brand, item.url]);
+
+  assert.equal((await claim(1)).state, 'claimed');
+  assert.equal(await finish(1, { ...observation, competitors: observation.competitors.slice(0, 4) }), 'failed');
+  assert.equal((await claim(2)).job.previous_report, null);
+  assert.equal(await finish(2, observation), 'observation');
+  assert.equal(await finish(2, observation), 'observation');
+  assert.equal((await claim(2)).state, 'observation');
+  assert.equal((await claim(3)).state, 'observed_today');
+  assert.equal((await claim(3, 'US')).state, 'observation_limit');
+  assert.equal(await balance(), 0);
+  assert.equal(await usage(), 0);
+
+  await db.query(`insert into compete_on_demand_product_reports
+    (user_id,request_id,brand_id,product_url,sku,sections,requested_at,saved_at,status,report)
+    values($1,$2,$3,$4,$5,array['changes'],$6,$6,'ready',$7)`,
+    [owner, id(4), brand, item.url, item.sku, yesterday, { ...observation, observedAt: yesterday }]);
+  assert.equal((await claim(5)).state, 'no_credit');
+  await db.query('update profiles set credits=1 where id=$1', [owner]);
+  assert.equal((await claim(5)).job.previous_report.observedAt, yesterday);
+  const report = { ...observation, phase: 'report', previousAt: yesterday, competition: { comparison: { ready: true } } };
+  assert.equal(await finish(5, { ...report, previousAt: today }), 'failed');
+  assert.equal(await balance(), 1);
+  assert.equal((await claim(6)).state, 'claimed');
+  assert.equal(await finish(6, report), 'ready');
+  assert.equal(await finish(6, report), 'ready');
+  assert.equal(await balance(), 0);
+  assert.equal(await usage(), 1);
+  assert.equal(await result('select count(*)::int result from compete_weekly_budget'), 0);
+});

@@ -1,5 +1,5 @@
 import { canonicalUrl } from './arena-data';
-import { demandFromText, feedbackFromReviews, normalizedText, packFromLabel, productChannel, type DemandEvidence } from './competition-evidence';
+import { demandFromText, feedbackFromReviews, hasComparableProductName, normalizedText, packFromLabel, productChannel, type DemandEvidence } from './competition-evidence';
 import { publicUrl } from './input-validation';
 import type { WeeklyObservation } from './weekly-competition';
 
@@ -31,6 +31,14 @@ function codes(input: unknown) {
 
 export function isTrendyolProduct(url: string) {
   return productChannel(url) === 'Trendyol' && /-p-\d+\/?$/.test(new URL(url).pathname);
+}
+
+export function trendyolCompetitionCategoryName(input: unknown, terms: string[]) {
+  const row = rows(input, 1)[0];
+  const url = publicUrl(row?.url);
+  if (!url || !row || row.recordType !== 'product' || row.storefront !== 'TR' || row.isSponsored !== false ||
+    !isTrendyolProduct(url) || !hasComparableProductName(text(row.name), terms)) return undefined;
+  return text(row.categoryName) || undefined;
 }
 
 export function trendyolCompetitionCategory(input: unknown) {

@@ -68,9 +68,8 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
 }) {
   const [selection, setSelection] = useState('');
   const observations = entries.filter((entry): entry is WeeklyReportEntry & { report: WeeklyReport } => entry.status === 'ready' && !!entry.report);
-  const ready = observations.filter(entry => entry.report.phase !== 'observation');
-  const reportKey = (entry: typeof ready[number]) => entry.id ?? (entry.report.observedAt + '|' + entry.product_url);
-  const selected = ready.find(entry => reportKey(entry) === selection) ?? ready[0];
+  const reportKey = (entry: typeof observations[number]) => entry.id ?? (entry.report.observedAt + '|' + entry.product_url);
+  const selected = observations.find(entry => reportKey(entry) === selection) ?? observations[0];
   const report = selected?.report;
   const latestAttempt = entries.find(entry => entry.source !== 'manual');
   const previous = observations.find(entry => entry.report.observedAt === report?.previousAt && entry.product_url === selected?.product_url)?.report;
@@ -89,22 +88,22 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
           {report && <p className="mt-1 text-sm text-zinc-400">{market?.label ?? report.market} · {selected?.source === 'manual' ? 'On demand' : 'Weekly'} · Observed {shortDate(report.observedAt)}</p>}
           {report && !report.phase && <p className="mt-1 text-xs text-zinc-400">Archive · Earlier report format</p>}
         </div>
-        {ready.length > 0 && (
+        {observations.length > 0 && (
           <label className="block min-w-44 text-sm text-zinc-300">
             Report date
             <select className={field + ' mt-1'} value={selected ? reportKey(selected) : ''} onChange={event => setSelection(event.target.value)}>
-              {ready.map(entry => <option key={reportKey(entry)} value={reportKey(entry)}>{entry.source === 'manual' ? `${timedDate(entry.report.observedAt)} · On demand` :
-                `${shortDate(entry.week_start)} · Weekly`} · {entry.report.market} · {new URL(entry.product_url).hostname}</option>)}
+              {observations.map(entry => <option key={reportKey(entry)} value={reportKey(entry)}>{entry.source === 'manual' ? `${timedDate(entry.report.observedAt)} · On demand` :
+                `${shortDate(entry.week_start)} · Weekly`} · {entry.report.market} · {new URL(entry.product_url).hostname}{entry.report.phase === 'observation' ? ' · First observation' : ''}</option>)}
             </select>
           </label>
         )}
       </div>
       {latestAttempt?.status === 'running' && <p role="status" className="text-sm text-amber-200">Update in progress for the week of {shortDate(latestAttempt.week_start)}.</p>}
       {latestAttempt?.status === 'failed' && <p role="status" className="text-sm text-amber-200">A complete set of product and competitor evidence could not be verified for the week of {shortDate(latestAttempt.week_start)}.{report && ' The latest saved report is available below.'}</p>}
-      {latestAttempt?.report?.phase === 'observation' && <p role="status" className="text-sm text-amber-200">Verified observation saved on {shortDate(latestAttempt.report.observedAt)}. A report requires price and demand history for at least five rivals and launch evidence for fast-rising products.</p>}
+      {report?.phase === 'observation' && <p role="status" className="text-sm text-amber-200">Verified observation saved. Run a comparison on a later day to see what changed.</p>}
       {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
       {isLoading && <p role="status" className="text-sm text-zinc-400">Loading weekly reports…</p>}
-      {!report && !isLoading && !error && <p className={panel + ' text-sm text-zinc-400'}>{tracked ? 'Waiting for the first verified weekly report.' : 'Turn on weekly tracking to start building this product’s history.'}</p>}
+      {!report && !isLoading && !error && <p className={panel + ' text-sm text-zinc-400'}>{tracked ? 'Run a report to capture the first observation, or wait for the next weekly update.' : 'Turn on weekly tracking to start building this product’s history.'}</p>}
       {report && comparison && (
         <>
           {showChanges && (

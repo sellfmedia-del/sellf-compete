@@ -1,4 +1,5 @@
-import { productChannel, type CompetitionEvidence, type Feedback } from '@/src/lib/competition-evidence';
+import { canonicalUrl } from '@/src/lib/arena-data';
+import { normalizedText, productChannel, type CompetitionEvidence, type Feedback } from '@/src/lib/competition-evidence';
 import type { WeeklyObservation } from '@/src/lib/weekly-competition';
 import { money, panel, ProductSource } from './competition-report-ui';
 
@@ -26,11 +27,21 @@ export function DemandAndPromotion({ item, prior }: { item: WeeklyObservation; p
   const ended = prior?.promotions?.filter(promotion => !promos.includes(promotion)) ?? [];
   if (!item.demand?.length && !reportsCampaigns) return null;
   return <div className="space-y-2 text-xs text-zinc-300">
-    {item.demand?.map(evidence => <div key={JSON.stringify(evidence)}>
-      <ProductSource url={evidence.url}>{evidence.kind === 'rank'
-        ? `#${evidence.position} · ${evidence.metric === 'bestselling' ? 'Best sellers' : evidence.metric === 'favorited' ? 'Most favorited' : 'Most reviewed'} · ${evidence.scope}`
-        : `${evidence.units.toLocaleString('en')}${evidence.atLeast ? '+' : ''} sold · ${evidence.period}`}</ProductSource>
-    </div>)}
+    {item.demand?.map(evidence => {
+      const previous = prior?.demand?.find(old => canonicalUrl(old.url) === canonicalUrl(evidence.url) &&
+        (old.kind === 'rank' && evidence.kind === 'rank' && old.metric === evidence.metric &&
+          normalizedText(old.scope) === normalizedText(evidence.scope) ||
+        old.kind === 'sales' && evidence.kind === 'sales' && normalizedText(old.period) === normalizedText(evidence.period)));
+      return <div key={JSON.stringify(evidence)}>
+        <ProductSource url={evidence.url}>{evidence.kind === 'rank'
+          ? `#${evidence.position} · ${evidence.metric === 'bestselling' ? 'Best sellers' : evidence.metric === 'favorited' ? 'Most favorited' : 'Most reviewed'} · ${evidence.scope}`
+          : `${evidence.units.toLocaleString('en')}${evidence.atLeast ? '+' : ''} sold · ${evidence.period}`}</ProductSource>
+        {previous?.kind === 'rank' && evidence.kind === 'rank' && previous.position !== evidence.position &&
+          <p>Rank · #{previous.position} → #{evidence.position}</p>}
+        {previous?.kind === 'sales' && evidence.kind === 'sales' && !previous.atLeast && !evidence.atLeast && previous.units !== evidence.units &&
+          <p>Published sales · {previous.units.toLocaleString('en')} → {evidence.units.toLocaleString('en')}</p>}
+      </div>;
+    })}
     {reportsCampaigns && <div className="space-y-1">
       <p className="font-semibold text-white">Campaigns and coupons</p>
       {promos.length ? <ul>{promos.map(label => <li key={label}>{label}{prior?.promotions && !prior.promotions.includes(label) ? ' · newly observed' : ''}</li>)}</ul>
