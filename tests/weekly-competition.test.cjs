@@ -886,3 +886,64 @@ test('Trendyol accepts two adjacent sales-rank lines with category scope on the 
   assert.equal(hasMarketEvidence(readPublishedMarketplaceBlock(withScope('En Çok Favorilenen #7'), item)), false);
   assert.equal(hasMarketEvidence(readPublishedMarketplaceBlock('En Çok Satılan #5\n' + heading, item)), false);
 });
+
+test('selected sources preserve published category and sales evidence without treating search rank or buyers as units', () => {
+  const { findAuditMarket } = require('../src/lib/audit-markets.ts');
+  const { marketplaceSourceOffers } = require('../src/lib/verified-channel-sources.ts');
+  const { hasMarketEvidence } = require('../src/lib/competition-evidence.ts');
+  const observed = new Date('2026-12-28T13:00:00Z');
+  const us = findAuditMarket('US');
+  const listing = {
+    url:'https://www.amazon.com/dp/B012345678', title:'USB Charger', brand:'Example',
+    price:{ value:19, currency:'USD' }, inStock:true, stars:'4.3', reviewsCount:'1,500',
+    position:1, isBestSeller:true, scrapedAt:observed.toISOString(),
+  };
+  const [searchResult] = marketplaceSourceOffers('amazon.com', us, [listing], observed);
+  assert.equal(hasMarketEvidence(searchResult), false);
+  const [ranked] = marketplaceSourceOffers('amazon.com', us, [{
+    ...listing, bestsellerRanks:[{ rank:7, category:'USB Chargers', url:'https://www.amazon.com/gp/bestsellers/pc/' }],
+  }], observed);
+  assert.equal(hasMarketEvidence(ranked), true);
+  assert.equal(ranked.demand[0].position, 7);
+  assert.equal(ranked.reviewCount, 1500);
+  assert.deepEqual(marketplaceSourceOffers('amazon.com', us, [{ ...listing, url:'https://www.amazon.de/dp/B012345678' }], observed), []);
+  assert.deepEqual(marketplaceSourceOffers('amazon.com', us, [{ ...listing, scrapedAt:'2026-12-27T10:00:00Z' }], observed), []);
+
+  const [allegro] = marketplaceSourceOffers('allegro', findAuditMarket('PL'), [{
+    url:'https://allegro.pl/oferta/charger-123', title:'USB Charger', price:19, currency:'PLN',
+    position:1, recentBuyers:500, recentBuyersScope:'product', popularityLabel:'500 osób kupiło ostatnio',
+  }], observed);
+  assert.equal(hasMarketEvidence(allegro), false);
+  assert.equal(allegro.contextLabel, '500 osób kupiło ostatnio');
+});
+
+test('mixed-channel actors and failed attempts all use the same hard weekly reservation', async () => {
+  const { findAuditMarket } = require('../src/lib/audit-markets.ts');
+  const { ReportBudget } = require('../src/lib/report-budget.ts');
+  const { collectChannelSources } = require('../src/lib/verified-channel-sources.ts');
+  const originalFetch = global.fetch;
+  const key = process.env.APIFY_API_TOKEN;
+  const caps = [];
+  process.env.APIFY_API_TOKEN = 'fixture';
+  global.fetch = async url => {
+    const target = new URL(url);
+    caps.push(Number(target.searchParams.get('maxTotalChargeUsd')));
+    return new Response(null, { status:503 });
+  };
+  try {
+    const budget = new ReportBudget(.03);
+    assert.equal(budget.reserve(.02), true);
+    const selection = {market:'TR',channels:['trendyol','hepsiburada','pazarama','n11','physical-store'],locations:['İstanbul']};
+    const result = await collectChannelSources({ selection, market:findAuditMarket('TR'), query:'karadut ozu',
+      terms:['karadut','ozu'], links:[], weekly:true, observedAt:new Date('2026-12-28T13:00:00Z'),
+      budget, signal:new AbortController().signal });
+    assert.equal(caps.length, 1);
+    assert.ok(.02 + caps[0] <= .03 && result.report.reservedUsd <= .03);
+    assert.ok(result.report.sources.some(source => source.status === 'budget'));
+    assert.equal(result.offers.length, 0);
+  } finally {
+    global.fetch = originalFetch;
+    if (key === undefined) delete process.env.APIFY_API_TOKEN;
+    else process.env.APIFY_API_TOKEN = key;
+  }
+});

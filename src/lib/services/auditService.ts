@@ -1,5 +1,7 @@
 // Dosya Yolu: src/lib/services/auditService.ts (Projene göre yolu teyit et)
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import type { ChannelSelection } from '../channel-selection';
+import { ReportBudget, SINGLE_REPORT_USD, generateReportContent } from '../report-budget';
 import { amazonMarketplace, publicUrl } from '../input-validation';
 import { normalizeMarketplaceDataset, normalizeMarketplaceItem } from '../arena-data';
 import { runTrendyolAudit, type TrendyolCatalogTarget } from './trendyol-reports';
@@ -11,15 +13,16 @@ const genAI = new GoogleGenerativeAI(process.env.GOOGLE_GENERATIVE_AI_API_KEY!);
 export class AuditSourceError extends Error {}
 
 // YENİ ÖZELLİK: documentContent ve language (TR/EN) parametreleri eklendi
-export async function runAuditEngine(url: string, type: AuditType, platform: AuditChannel, market: AuditMarket, documentContent: string = "", language: string = "English", target?: TrendyolCatalogTarget) {
-  if (platform === 'Trendyol') {
-    if (market.code !== 'TR') throw new AuditSourceError('Trendyol is available for Türkiye.');
-    try { return await runTrendyolAudit(url, type, documentContent, language, target); }
+export async function runAuditEngine(url: string, type: AuditType, platform: AuditChannel, market: AuditMarket, documentContent: string = "", language: string = "English", target?: TrendyolCatalogTarget, selection?: ChannelSelection) {
+  if (selection || platform === 'Trendyol') {
+    if (!selection && market.code !== 'TR') throw new AuditSourceError('Trendyol is available for Türkiye.');
+    try { return await runTrendyolAudit(url, type, documentContent, language, target, selection); }
     catch (error) {
       if (error instanceof CompetitionCoverageError) throw new AuditSourceError(error.message);
       throw error;
     }
   }
+  const budget = new ReportBudget(SINGLE_REPORT_USD);
   let scrapedData = "";
   let searchResearch = "";
   
@@ -27,7 +30,6 @@ export async function runAuditEngine(url: string, type: AuditType, platform: Aud
   const currentYear = now.getFullYear();
   const currentDate = now.toDateString();
 
-  const model = genAI.getGenerativeModel({ model: "gemini-2.5-pro" });
 
   // 0. ADIM: KATEGORİ VE ARAMA KELİMESİ KEŞFİ (The Brain Step)
   // Gemini'ye linki veya fikri verip, pazardaki "anahtar kelimesini" bulduruyoruz.
@@ -46,7 +48,7 @@ export async function runAuditEngine(url: string, type: AuditType, platform: Aud
       Return ONLY a raw JSON object with no markdown.
       Structure: {"searchQuery": "string"}
     `;
-    const preResult = await model.generateContent(prePrompt);
+    const preResult = await generateReportContent(genAI, prePrompt, budget);
     const preText = preResult.response.text().replace(/```json|```/g, "").trim();
     const keyword = JSON.parse(preText).searchQuery;
     if (typeof keyword === 'string' && keyword.trim()) searchQuery = keyword.trim();
@@ -85,10 +87,10 @@ export async function runAuditEngine(url: string, type: AuditType, platform: Aud
       break;
   }
 
-  if (actorId) {
+  if (actorId && budget.reserve(0.22)) {
     try {
-      const apifyResponse = await fetch(`https://api.apify.com/v2/acts/${actorId}/run-sync-get-dataset-items`, {
-        method: 'POST',
+      const apifyResponse = await fetch(`https://api.apify.com/v2/acts/${actorId}/run-sync-get-dataset-items?maxTotalChargeUsd=0.22&timeout=45&restartOnError=false&forcePermissionLevel=LIMITED_PERMISSIONS`, {
+        method: 'POST', redirect:'error',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.APIFY_API_TOKEN}` },
         signal: AbortSignal.timeout(100000),
         body: JSON.stringify(inputPayload)
@@ -136,6 +138,7 @@ export async function runAuditEngine(url: string, type: AuditType, platform: Aud
       includeAnswer = true;
     }
 
+    if (!budget.reserve(0.016)) throw new Error('The report web research budget was reached.');
     const tavilyResponse = await fetch('https://api.tavily.com/search', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -143,7 +146,7 @@ export async function runAuditEngine(url: string, type: AuditType, platform: Aud
         api_key: process.env.TAVILY_API_KEY,
         query: tavilyQuery,
         country: market.code === 'TR' ? 'turkey' : market.label.toLowerCase(),
-        search_depth: "advanced",
+        search_depth: "advanced", auto_parameters:false,
         include_answer: includeAnswer // Gemini'ye yardımcı olmak için Tavily'den bir AI özeti istiyoruz
       })
     });
@@ -220,33 +223,8 @@ export async function runAuditEngine(url: string, type: AuditType, platform: Aud
   `;
 
   // YENİ: Katı Fallback Mekanizması
-  let text = "";
-  const maxRetries = 3;
-  let currentModelName = "gemini-2.5-pro"; // Ana model
+  const result = await generateReportContent(genAI, prompt, budget);
+  const text = result.response.text();
 
-  for (let i = 0; i < maxRetries; i++) {
-    try {
-      // Sadece 3. ve son denemede Flash'a geç
-      if (i === maxRetries - 1) {
-        currentModelName = "gemini-3-flash-preview";
-        console.warn(`[System Alert] Primary model unavailable. Engaging fallback: ${currentModelName}`);
-      }
-
-      const finalModel = genAI.getGenerativeModel({ model: currentModelName });
-      const result = await finalModel.generateContent(prompt);
-      const response = await result.response;
-      text = response.text();
-      break; 
-    } catch (error) {
-      if (error && typeof error === 'object' && 'status' in error && error.status === 503 && i < maxRetries - 1) {
-        const waitTime = (i + 1) * 2000; 
-        console.warn(`[API Traffic] 503 High Demand on ${currentModelName}. Retrying in ${waitTime}ms... (Attempt ${i + 1} of ${maxRetries})`);
-        await new Promise(res => setTimeout(res, waitTime));
-      } else {
-        throw error; 
-      }
-    }
-  }
-  
   return JSON.parse(text.replace(/```json|```/g, "").trim());
 }

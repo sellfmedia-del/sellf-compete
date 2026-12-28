@@ -1,3 +1,4 @@
+import type { ChannelReportEvidence } from './channel-report-evidence';
 import type { DemandEvidence, Feedback } from './competition-evidence';
 import type { WeeklyObservation } from './weekly-competition';
 
@@ -33,6 +34,7 @@ export type ProductObservation = {
 
 export type ArenaSnapshot = {
   schema_version: 2;
+  channelEvidence?: ChannelReportEvidence;
   observed_at: string;
   platform: string;
   my_product: ProductObservation;

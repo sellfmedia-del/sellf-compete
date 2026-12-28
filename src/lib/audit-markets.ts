@@ -1,10 +1,11 @@
+import type { ChannelSelection } from './channel-selection';
 import { BRAND_MARKETS, findBrandMarket } from './brand-market-options';
 import { AMAZON_MARKETPLACES, amazonMarketplace, publicUrl } from './input-validation';
 
 export type AuditMarket = { code: string; label: string; amazonHost?: string };
 export type AuditType = 'product' | 'idea';
 export type AuditChannel = 'Trendyol' | 'Amazon' | 'My Website' | 'N11' | 'Physical Store' | 'General';
-export type AuditFormData = { url: string; platform: AuditChannel; market: string; documentContent: string; brandId?: string };
+export type AuditFormData = { url: string; platform: AuditChannel; market: string; documentContent: string; brandId?: string; selection?: ChannelSelection };
 
 const countryNames = new Intl.DisplayNames('en', { type: 'region' });
 const marketCodes = [...new Set([...BRAND_MARKETS.map(market => market.code), ...Object.keys(AMAZON_MARKETPLACES)])];

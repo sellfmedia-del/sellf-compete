@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { trendyolCatalogTarget } from '@/src/lib/services/trendyol-reports';
+import { resolveReportChannels, trendyolCatalogTarget } from '@/src/lib/services/trendyol-reports';
 import { AuditSourceError, runAuditEngine } from '@/src/lib/services/auditService';
 import { auditChannels, auditTargetError, findAuditMarket, legacyAuditMarket } from '@/src/lib/audit-markets';
 import { AccessError, adminClient, authenticatedClient, withCredit } from '@/src/lib/server-access';
@@ -25,13 +25,14 @@ export async function POST(request: Request) {
     if (!platform) {
       return NextResponse.json({ error: `Choose an audit channel available in ${market.label}.` }, { status: 400 });
     }
-    const targetError = auditTargetError(type, platform, url, market);
+    const admin = adminClient();
+    const selection = await resolveReportChannels(admin, user.id, body.brandId, body.selection, market.code);
+    const targetError = auditTargetError(type, selection && platform !== 'Physical Store' ? 'My Website' : platform, url, market);
     if (targetError) return NextResponse.json({ error: targetError }, { status: 400 });
 
-    const admin = adminClient();
-    const target = platform === 'Trendyol' && type === 'product' ? await trendyolCatalogTarget(admin, user.id, body.brandId, url) : undefined;
+    const target = (platform === 'Trendyol' || selection) && type === 'product' ? await trendyolCatalogTarget(admin, user.id, body.brandId, url) : undefined;
     const report = await withCredit(admin, user.id, false, async () => {
-      const reportData = await runAuditEngine(url, type, platform, market, documentContent, language, target);
+      const reportData = await runAuditEngine(url, type, platform, market, documentContent, language, target, selection);
       if (!reportData || !Array.isArray(reportData.topSellers) || !reportData.deepSentiment || !reportData.marketEconomics || !reportData.strategicGaps) {
         throw new Error('The report response was incomplete.');
       }

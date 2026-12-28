@@ -30,24 +30,25 @@ export function hasOfflineChannel(channels: string[]) {
 }
 
 export function savedChannelLocations(market: string, brand?: ChannelBrand) {
-  if (!brand || findBrandMarket(brand.market)?.code !== market) return [];
-  return brand.locations.filter(location => isBrandLocation(market, location));
+  if (!brand || findBrandMarket(brand.market ?? '')?.code !== market) return [];
+  return (brand.locations ?? []).filter(location => isBrandLocation(market, location));
 }
 
 export function defaultChannelSelection(brand?: ChannelBrand, market = findBrandMarket(brand?.market ?? '')?.code ?? ''): ChannelSelection {
-  if (!brand || findBrandMarket(brand.market)?.code !== market) return { market, channels: [], locations: [] };
-  const marketplaces = brand.salesModel === 'physical' ? [] : brand.marketplaces.flatMap(name => {
+  if (!brand || findBrandMarket(brand.market ?? '')?.code !== market) return { market, channels: [], locations: [] };
+  const marketplaces = brand.salesModel === 'physical' ? [] : (brand.marketplaces ?? []).flatMap(name => {
     const approved = findMarketplaceName(market, name);
     return approved ? [marketplaceId(approved)] : [];
   });
+  const physical = brand.salesModel === 'physical' || brand.salesModel === 'both';
   return {
     market,
     channels: [...new Set([
       ...(brand.salesModel !== 'physical' && brand.sellsOnWebsite ? [website.id] : []),
       ...marketplaces,
-      ...(brand.salesModel !== 'online' ? ['physical-store'] : []),
+      ...(physical && savedChannelLocations(market, brand).length ? ['physical-store'] : []),
     ])],
-    locations: brand.salesModel === 'online' ? [] : savedChannelLocations(market, brand),
+    locations: physical ? savedChannelLocations(market, brand) : [],
   };
 }
 

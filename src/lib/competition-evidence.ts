@@ -204,9 +204,9 @@ function sameVariant(main: WeeklyObservation, item: WeeklyObservation, terms: st
     hasComparableProductName(item.name, terms);
 }
 
-export function selectCompetition(main: WeeklyObservation | null, list: WeeklyObservation[], brand: string, terms: string[], channels: string[]) {
+export function selectCompetition(main: WeeklyObservation | null, list: WeeklyObservation[], brand: string, terms: string[], channels: string[], ideaCurrency = 'TRY') {
   const owned = new Map<string, WeeklyObservation>(main ? [[productChannel(main.url), main]] : []);
-  const currency = main ? main.currency : 'TRY';
+  const currency = main ? main.currency : ideaCurrency;
   const selected = new Map<string, WeeklyObservation>();
   let relevant = 0;
   for (const item of list) {

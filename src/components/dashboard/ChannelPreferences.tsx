@@ -23,6 +23,7 @@ export default function ChannelPreferences({ brand, useCase, title, productKey =
   oneTimeMarket?: string;
 }) {
   const brandId = brand?.id ?? '';
+  const brandDetails = brand?.details;
   const params = new URLSearchParams({ brandId, useCase, productKey }).toString();
   const localOnly = demo || !brandId;
   const selectedKey = params + '&market=' + (market ?? '');
@@ -58,7 +59,9 @@ export default function ChannelPreferences({ brand, useCase, title, productKey =
         }
         if (!controller.signal.aborted) {
           setPersisted(stored);
-          if (stored && (!market || stored.market === market)) onSavedSelection?.(stored);
+          const active = stored && (!market || stored.market === market)
+            ? stored : readChannelSelection(defaultChannelSelection(brandDetails, market));
+          if (active) onSavedSelection?.(active);
         }
       } catch (cause) {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Could not load channel preferences.');
@@ -68,7 +71,7 @@ export default function ChannelPreferences({ brand, useCase, title, productKey =
     }
     void Promise.resolve().then(load);
     return () => controller.abort();
-  }, [localOnly, market, onSavedSelection, params, selectedKey, storageKey]);
+  }, [brandDetails, localOnly, market, onSavedSelection, params, selectedKey, storageKey]);
 
   async function save() {
     const valid = readChannelSelection(selection);
@@ -99,7 +102,7 @@ export default function ChannelPreferences({ brand, useCase, title, productKey =
   return <details className={className}>
     <summary className="cursor-pointer text-sm font-semibold">{title}</summary>
     <div className="mt-3 space-y-4">
-      <p className="text-sm text-zinc-400">Trendyol is connected for Türkiye. Other saved preferences will apply as their sources are connected.</p>
+      <p className="text-sm text-zinc-400">Reports use saved channels and locations. Source coverage varies by country and product.</p>
       <ChannelSelectionFields key={selection.market} value={selection} fixedMarket={market !== undefined}
         disabled={loading || saving} savedLocations={savedChannelLocations(selection.market, brand?.details)}
         update={value => { setDraft(value); setNotice(''); setError(''); }} />

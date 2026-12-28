@@ -1,3 +1,4 @@
+import type { ChannelReportEvidence } from './channel-report-evidence';
 import type { CompetitionEvidence, DemandEvidence, Feedback } from './competition-evidence';
 import { canonicalUrl } from './arena-data';
 import { priceComparable } from './weekly-product-comparison';
@@ -25,6 +26,7 @@ export type WeeklyObservation = {
   releasedAt?: string;
   newRelease?: boolean;
   promotions?: string[];
+  contextLabel?: string;
   price: number | null;
   currency: string | null;
   availability: Availability | null;
@@ -42,6 +44,7 @@ export type WeeklyChange = {
 };
 export type WeeklyReport = {
   sku?: string;
+  channelEvidence?: ChannelReportEvidence;
   phase?: 'observation' | 'report';
   competition?: CompetitionEvidence;
   market: string;

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { ArenaSnapshotPanel } from './ArenaSnapshotPanel';
 import { button, field, panel, ProductSource, shortDate } from './WeeklyProductReport';
 import ChannelPreferences from './ChannelPreferences';
@@ -19,9 +19,7 @@ export function ArenaForm({ target, categories = [], brand, productKey, demo, on
   const canUseTrendyol = !market || market === 'TR';
   const [platform, setPlatform] = useState(() => target && amazonMarketplace(target) ? 'amazon'
     : canUseTrendyol && (!target || /^https?:\/\/(www\.)?trendyol\.com\//i.test(target)) ? 'trendyol' : 'website');
-  const applySavedSource = useCallback((selection: ChannelSelection) => {
-    if (canUseTrendyol && selection.market === 'TR' && selection.channels.includes('trendyol')) setPlatform('trendyol');
-  }, [canUseTrendyol]);
+  const [channels, setChannels] = useState<ChannelSelection>();
 
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -36,7 +34,7 @@ export function ArenaForm({ target, categories = [], brand, productKey, demo, on
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           productLink: target ?? form.get('productLink'), platform, category: form.get('category'), brandId:brand?.id,
-          competitorBrands: lists('competitorBrands'), competitorProducts: lists('competitorProducts'),
+          selection:channels, competitorBrands: lists('competitorBrands'), competitorProducts: lists('competitorProducts'),
         }),
       });
       const result = await response.json();
@@ -50,7 +48,7 @@ export function ArenaForm({ target, categories = [], brand, productKey, demo, on
   return <details className={panel}>
     <summary className="cursor-pointer text-sm font-semibold">{title ?? (target ? 'Run first Arena scan' : 'Scan a product by link')}</summary>
     <ChannelPreferences className={panel + ' mt-4'} brand={brand} productKey={productKey}
-      useCase="arena" title="Arena channels" demo={demo} market={market} onSavedSelection={applySavedSource} />
+      useCase="arena" title="Arena channels" demo={demo} market={market} onSavedSelection={setChannels} />
     <form onSubmit={submit} className="mt-4 space-y-3">
       <fieldset className="grid gap-3 sm:grid-cols-2" disabled={busy || demo}>
         {!target && <label className="sm:col-span-2">Product link<input type="url" name="productLink" required maxLength={2000} className={field} /></label>}
@@ -76,6 +74,7 @@ export default function ProductArena({ records, canScan, brand, productKey, demo
   deleteProduct: (id: string) => Promise<void>;
 }) {
   const [selection, setSelection] = useState('');
+  const [channels, setChannels] = useState<ChannelSelection>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const scans = records.flatMap(record => [
@@ -95,7 +94,7 @@ export default function ProductArena({ records, canScan, brand, productKey, demo
     setError('');
     try {
       const response = await fetch('/api/arena/update', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ productId: primary.id, brandId:brand?.id }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ productId: primary.id, brandId:brand?.id, selection:channels }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'The Arena scan could not be updated.');
@@ -126,7 +125,7 @@ export default function ProductArena({ records, canScan, brand, productKey, demo
     {canScan && primary && primary.platform.toLowerCase() !== 'trendyol' && findAuditMarket(brand?.details.market)?.code === 'TR'
       ? <ArenaForm target={primary.product_link} categories={brand?.details.categories} brand={brand} productKey={productKey}
           demo={demo} title="Start a separate Trendyol scan" onScan={replaceProduct} />
-      : canScan && <ChannelPreferences brand={brand} productKey={productKey} useCase="arena" title="Arena channels" demo={demo} />}
+      : canScan && <ChannelPreferences brand={brand} productKey={productKey} useCase="arena" title="Arena channels" demo={demo} onSavedSelection={setChannels} />}
     {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
     {selected?.snapshot ? <>
       <div className="flex flex-wrap items-end gap-3">

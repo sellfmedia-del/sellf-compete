@@ -24,11 +24,13 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
   const [marketCode, setMarketCode] = useState(defaultMarket?.code ?? '');
   const [platform, setPlatform] = useState<AuditChannel | ''>(() => defaultMarket ? auditChannels(defaultMarket)[0].id : '');
   const [targetError, setTargetError] = useState('');
+  const [savedChannels, setSavedChannels] = useState<ChannelSelection>();
+  const selection = savedChannels?.market === marketCode ? savedChannels : undefined;
   const market = findAuditMarket(marketCode);
   const channels = market ? auditChannels(market) : [];
 
   const applySavedSource = useCallback((selection: ChannelSelection) => {
-    if (selection.market === 'TR' && selection.channels.includes('trendyol')) setPlatform('Trendyol');
+    setSavedChannels(selection);
   }, []);
 
   function changeMarket(code: string) {
@@ -46,13 +48,13 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
   function submitAudit() {
     const target = url.trim();
     if (!market || !platform || !target) return;
-    const error = auditTargetError(type, platform, target, market);
+    const error = auditTargetError(type, selection && platform !== 'Physical Store' ? 'My Website' : platform, target, market);
     if (error) {
       setTargetError(error);
       return;
     }
     setTargetError('');
-    onStart({ url: target, platform, market: market.code, documentContent, brandId: brand?.id });
+    onStart({ url: target, platform, market: market.code, documentContent, brandId: brand?.id, selection });
   }
   
   // YENİ STATES: Dosya yönetimi ve metin çıkarma durumları

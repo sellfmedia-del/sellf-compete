@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { trendyolCatalogTarget } from '@/src/lib/services/trendyol-reports';
+import { resolveReportChannels, trendyolCatalogTarget } from '@/src/lib/services/trendyol-reports';
 import { runArenaEngine } from '@/src/lib/services/arenaEngine';
 import { validateArenaInput } from '@/src/lib/input-validation';
 import { CompetitionCoverageError } from '@/src/lib/weekly-competition-server';
@@ -14,9 +14,10 @@ export async function POST(request: Request) {
     try { input = validateArenaInput(body ?? {}); }
     catch (error) { return NextResponse.json({ error: error instanceof Error ? error.message : 'Invalid input.' }, { status: 400 }); }
     const admin = adminClient();
-    const target = input.platform === 'trendyol' ? await trendyolCatalogTarget(admin, user.id, body?.brandId, input.productLink) : undefined;
+    const selection = await resolveReportChannels(admin, user.id, body?.brandId, body?.selection);
+    const target = (input.platform === 'trendyol' || selection) ? await trendyolCatalogTarget(admin, user.id, body?.brandId, input.productLink) : undefined;
     const data = await withCredit(admin, user.id, true, async () => {
-      const snapshot = await runArenaEngine(input.productLink, input.platform, input.category, input.competitorBrands, input.competitorProducts, null, target);
+      const snapshot = await runArenaEngine(input.productLink, input.platform, input.category, input.competitorBrands, input.competitorProducts, null, target, selection);
       const { data, error } = await client.from('user_products').insert({ user_id: user.id, product_link: input.productLink, platform: input.platform, category: input.category, competitor_brands: input.competitorBrands, competitor_products: input.competitorProducts, latest_data: snapshot, historical_data: [], updated_at: new Date().toISOString() }).select().single();
       if (error) throw new Error('The scan could not be saved. Please try again.');
       return data;

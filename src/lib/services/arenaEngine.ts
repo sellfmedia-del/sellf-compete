@@ -1,5 +1,7 @@
 // Dosya Yolu: src/services/arenaEngine.ts
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import type { ChannelSelection } from '../channel-selection';
+import { ReportBudget, SINGLE_REPORT_USD, generateReportContent } from '../report-budget';
 import { runTrendyolArena, type TrendyolCatalogTarget } from './trendyol-reports';
 import { canonicalUrl, compareObservation, emptyObservation, normalizeMarketplaceDataset, type ArenaSnapshot } from '../arena-data';
 
@@ -12,12 +14,14 @@ export async function runArenaEngine(
   competitorBrands: string[], 
   competitorProducts: string[],
   previousData: unknown = null,
-  target?: TrendyolCatalogTarget
+  target?: TrendyolCatalogTarget,
+  selection?: ChannelSelection,
 ): Promise<ArenaSnapshot> {
-  if (platform.toLowerCase() === 'trendyol') {
+  if (selection || platform.toLowerCase() === 'trendyol') {
     const previous = previousData && typeof previousData === 'object' ? previousData as Partial<ArenaSnapshot> : {};
-    return runTrendyolArena(productLink, category, competitorBrands, competitorProducts, previous, target);
+    return runTrendyolArena(productLink, category, competitorBrands, competitorProducts, previous, target, selection, platform);
   }
+  const budget = new ReportBudget(SINGLE_REPORT_USD);
   let scrapedData = "";
   let marketResearch = "";
   let marketplaceRows: unknown[] = [];
@@ -65,10 +69,10 @@ export async function runArenaEngine(
       break;
   }
 
-  if (actorId && allTargetUrls.length > 0) {
+  if (actorId && allTargetUrls.length > 0 && budget.reserve(0.22)) {
     try {
-      const apifyResponse = await fetch(`https://api.apify.com/v2/acts/${actorId}/run-sync-get-dataset-items`, {
-        method: 'POST',
+      const apifyResponse = await fetch(`https://api.apify.com/v2/acts/${actorId}/run-sync-get-dataset-items?maxTotalChargeUsd=0.22&timeout=45&restartOnError=false&forcePermissionLevel=LIMITED_PERMISSIONS`, {
+        method: 'POST', redirect:'error',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.APIFY_API_TOKEN}` },
         signal: AbortSignal.timeout(100000),
         body: JSON.stringify(inputPayload)
@@ -99,13 +103,14 @@ export async function runArenaEngine(
       tavilyQuery = `"${category}" category Turkey market size (TAM), top traffic competitor websites, customer complaints and digital market share ${currentYear}. ${brandsContext}`;
     }
 
+    if (!budget.reserve(0.016)) throw new Error('The report web research budget was reached.');
     const tavilyResponse = await fetch('https://api.tavily.com/search', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         api_key: process.env.TAVILY_API_KEY,
         query: tavilyQuery,
-        search_depth: "advanced",
+        search_depth: "advanced", auto_parameters:false,
         include_answer: true 
       })
     });
@@ -199,34 +204,9 @@ export async function runArenaEngine(
   `;
 
   // YENİ: Katı Fallback Mekanizması
-  let text = "";
-  const maxRetries = 3;
-  let currentModelName = "gemini-2.5-pro"; // Ana model güncellendi
-  
-  for (let i = 0; i < maxRetries; i++) {
-    try {
-      // Sadece 3. ve son denemede Flash'a geç
-      if (i === maxRetries - 1) {
-        currentModelName = "gemini-3-flash-preview"; // Fallback güncellendi
-        console.warn(`[System Alert] Primary model unavailable. Engaging fallback: ${currentModelName}`);
-      }
+  const result = await generateReportContent(genAI, prompt, budget);
+  const text = result.response.text();
 
-      const finalModel = genAI.getGenerativeModel({ model: currentModelName });
-      const result = await finalModel.generateContent(prompt);
-      const response = await result.response;
-      text = response.text();
-      break; 
-    } catch (error) {
-      if (error && typeof error === 'object' && 'status' in error && error.status === 503 && i < maxRetries - 1) {
-        const waitTime = (i + 1) * 2000; 
-        console.warn(`[API Traffic] 503 High Demand on ${currentModelName}. Retrying in ${waitTime}ms... (Attempt ${i + 1} of ${maxRetries})`);
-        await new Promise(res => setTimeout(res, waitTime));
-      } else {
-        throw error; 
-      }
-    }
-  }
-  
   const generated: Partial<ArenaSnapshot> = JSON.parse(text.replace(/```json|```/g, "").trim());
   if (!generated || !generated.my_product || !Array.isArray(generated.competitor_products) ||
       !Array.isArray(generated.competitor_brands) || !generated.market_intelligence) {

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { findAuditMarket } from '@/src/lib/audit-markets';
 import { readBrandId } from '@/src/lib/brand-workspace';
 import { ownedBrand } from '@/src/lib/brand-workspace-server';
-import { readChannelSelection, trendyolPreference } from '@/src/lib/channel-selection';
+import { defaultChannelSelection, readChannelSelection, trendyolPreference } from '@/src/lib/channel-selection';
 import { checkoutAuthorization } from '@/src/lib/checkout-authorization';
 import { publicUrl } from '@/src/lib/input-validation';
 import { paddleClient } from '@/src/lib/paddle-subscription';
@@ -72,7 +72,8 @@ export async function POST(request: Request) {
     const { data: preference, error: preferenceError } = await admin.from('compete_channel_preferences').select('selection')
       .match({ brand_id:brandId, use_case:'products', product_key:item.key }).maybeSingle();
     if (preferenceError) throw preferenceError;
-    const selection = override ?? readChannelSelection(preference?.selection, brand.details);
+    const selection = override ?? readChannelSelection(preference?.selection, brand.details) ??
+      readChannelSelection(defaultChannelSelection(brand.details), brand.details);
     const trendyol = trendyolPreference(selection, market.code);
     const { data, error } = await admin.rpc('compete_on_demand_request', {
       p_user_id: user.id, p_brand_id: brandId, p_url: url, p_sku: item.product.sku, p_request_id: requestId, p_market: market.code,
@@ -82,8 +83,7 @@ export async function POST(request: Request) {
     if (claim.state !== 'claimed' || !claim.job) return runOutcome(claim.state);
     let coverageFailure = '';
     const report = await collectWeeklyReport({
-      ...claim.job, marketplaces: trendyol === true ? ['Trendyol'] : trendyol === false
-        ? brand.details.marketplaces.filter(channel => channel !== 'Trendyol') : brand.details.marketplaces,
+      ...claim.job, marketplaces:brand.details.marketplaces, selection:selection?.market === market.code ? selection : undefined,
       trendyolEnabled: trendyol, alternateUrls: item.urls,
     }, true).catch(cause => {
       if (cause instanceof CompetitionCoverageError) coverageFailure = cause.message;
