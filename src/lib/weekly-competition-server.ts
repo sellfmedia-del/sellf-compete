@@ -86,7 +86,8 @@ async function discoverCompetitors(query: string, market: AuditMarket, channels:
 
 async function trendyolDataset(input: Record<string, unknown>, cap: string, signal: AbortSignal, timeout: string) {
   const key = process.env.APIFY_API_TOKEN;
-  const stage = input.reviewsOnly ? 'reviews' : input.sort === 'bestSeller' ? 'ranked listings' : 'product search';
+  const reviewStage = input.reviewRatings ? 'low-rated reviews' : 'recent reviews';
+  const stage = input.reviewsOnly ? reviewStage : input.sort === 'bestSeller' ? 'ranked listings' : 'product search';
   if (!key) {
     console.warn('Competition source is not configured', { source: 'Apify Trendyol', stage });
     return [];
@@ -107,7 +108,8 @@ async function trendyolDataset(input: Record<string, unknown>, cap: string, sign
       console.warn('Competition source request failed', { source: 'Apify Trendyol', stage, status: response.status });
       return [];
     }
-    return await response.json();
+    const data: unknown = await response.json();
+    return Array.isArray(data) ? data : [];
   } catch {
     console.warn('Competition source did not respond', { source: 'Apify Trendyol', stage, timedOut: signal.aborted });
     return [];
@@ -148,29 +150,38 @@ export function rankTrendyolCategories(discovered: Discovery[], terms: string[],
 }
 
 async function observeTrendyol(query: string, brand: string, known: string[], category: string | undefined, signal: AbortSignal, onDemand: boolean) {
-  if (!category) return readTrendyolListings(await trendyolDataset({
+  // Leave part of the existing search allowance for the tracked product's own reviews.
+  const data = category ? await trendyolDataset({
+    startUrls:[category], sort:'bestSeller', maxResults:onDemand ? 100 : 48,
+  }, onDemand ? '0.038' : '0.0192', signal, onDemand ? '17' : '12') : await trendyolDataset({
     searchQueries:[query], startUrls:known.filter(isTrendyolProduct).slice(0, 5), maxResults:onDemand ? 16 : 10,
     includeReviews:true, maxReviewsPerProduct:onDemand ? 5 : 2, reviewSort:'newest',
-  }, onDemand ? '0.063' : '0.02', signal, onDemand ? '24' : '16'));
-
-  // With a seed listing and Tavily fallback, $0.0004 + $0.008 + $0.0192 + $0.0024 = $0.03.
-  const ranked = readTrendyolListings(await trendyolDataset({
-    startUrls:[category], sort:'bestSeller', maxResults:onDemand ? 100 : 48,
-  }, onDemand ? '0.038' : '0.0192', signal, onDemand ? '17' : '12'), category);
-  const comparable = ranked.filter(item => hasComparableProductName(item.name, query.split(' ')));
+  }, onDemand ? '0.062' : '0.0196', signal, onDemand ? '24' : '16');
+  const listings = readTrendyolListings(data, category);
+  const comparable = listings.filter(item => hasComparableProductName(item.name, query.split(' ')));
   const owned = comparable.filter(item => normalizedText(item.brand ?? '') === normalizedText(brand));
-  const rivals = comparable.filter(item => !owned.includes(item));
-  const ids = [...new Set([...owned.slice(0, 1), ...rivals.slice(0, onDemand ? 8 : 5)]
-    .flatMap(item => trendyolCompetitionProductId(item.url) ?? []))];
-  if (!ids.length) return ranked;
-  const reviewInput = { productIds:ids, reviewsOnly:true, includeReviews:true, maxResults:ids.length, reviewSort:'newest' };
-  const [recent, lowRated] = await Promise.all([
-    trendyolDataset({ ...reviewInput, maxReviewsPerProduct:onDemand ? 5 : 1 }, onDemand ? '0.015' : '0.0012', signal, onDemand ? '14' : '10'),
-    trendyolDataset({ ...reviewInput, maxReviewsPerProduct:onDemand ? 3 : 1, reviewRatings:['1', '2'] }, onDemand ? '0.01' : '0.0012', signal, onDemand ? '14' : '10'),
+  const ownedIds = owned.flatMap(item => trendyolCompetitionProductId(item.url) ?? []);
+  const ownId = known.flatMap(url => trendyolCompetitionProductId(url) ?? []).find(id => ownedIds.includes(id)) ?? ownedIds[0];
+  const rivalIds = category ? [...new Set(comparable.filter(item => !owned.includes(item))
+    .slice(0, onDemand ? 8 : 5)
+    .flatMap(item => trendyolCompetitionProductId(item.url) ?? []))]
+    : [];
+  const ids = ownId ? [ownId, ...rivalIds] : rivalIds;
+  const reviewInput = { reviewsOnly:true, includeReviews:true, reviewSort:'newest' };
+  const lowRatingInput = { ...reviewInput, reviewRatings:['1', '2'] };
+  // The review caps still total $0.0024 weekly and $0.025 on demand.
+  const [ownLowRated, recent, rivalLowRated] = await Promise.all([
+    ownId ? trendyolDataset({ ...lowRatingInput, productIds:[ownId], maxResults:1, maxReviewsPerProduct:onDemand ? 5 : 2 },
+      onDemand ? '0.001' : '0.0004', signal, onDemand ? '16' : '12') : [],
+    category && ids.length ? trendyolDataset({ ...reviewInput, productIds:ids, maxResults:ids.length, maxReviewsPerProduct:onDemand ? 5 : 1 },
+      onDemand ? '0.015' : '0.0011', signal, onDemand ? '14' : '10') : [],
+    rivalIds.length ? trendyolDataset({ ...lowRatingInput, productIds:rivalIds, maxResults:rivalIds.length, maxReviewsPerProduct:onDemand ? 3 : 1 },
+      onDemand ? '0.009' : '0.0009', signal, onDemand ? '14' : '10') : [],
   ]);
+  const lowRated = [...ownLowRated, ...rivalLowRated];
   const lowRatings = trendyolCompetitionReviews(lowRated);
-  const reviews = trendyolCompetitionReviews([...(Array.isArray(recent) ? recent : []), ...(Array.isArray(lowRated) ? lowRated : [])]);
-  return ranked.map(item => {
+  const reviews = trendyolCompetitionReviews([...data, ...recent, ...lowRated]);
+  return listings.map(item => {
     const id = trendyolCompetitionProductId(item.url) ?? '';
     const feedback = reviews.get(id);
     if (feedback && lowRatings.get(id)?.negative) feedback.focusedLowRatings = true;
