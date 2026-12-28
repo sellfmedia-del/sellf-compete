@@ -13,11 +13,14 @@ import { canonicalUrl, type ProductObservation } from './arena-data';
 import { publicUrl } from './input-validation';
 import { AccessError } from './server-access';
 import { observeWeeklyProduct } from './weekly-product-source';
+import { recoverBoynerOffers, recoverPublisherProduct } from './structured-product-fallback';
+import type { ReportPublisher } from './publisher-retail-directory';
 import { buildWeeklyReport, competitionDay, isPriorCompetitionPeriod, type WeeklyObservation, type WeeklyReport, type WeeklySetting, type WeeklyState } from './weekly-competition';
 
 export type CompetitionTarget = {
   product_url: string;
   brand_name: string;
+  publisher?: ReportPublisher;
   market: string;
   categories: string[];
   marketplaces?: string[];
@@ -311,6 +314,8 @@ function recordPageSources(report: ChannelReportEvidence, pages: WeeklyObservati
       status:offers.length ? channel === 'website' ? 'observed' : 'incomplete' :
         attempts.length && attempts.every(item => item.status === 'budget') ? 'budget' : 'unavailable',
       source:offers.length ? 'Public product pages' : attempts[0]?.source, attempts,
+      marketOffers:offers.slice(0, 5).map(({name,url,price,currency,availability,rating,reviewCount,promotions}) =>
+        ({ name,url,price,currency,availability,rating,reviewCount,promotions })),
     };
     if (source) Object.assign(source, coverage);
     else report.sources.push(coverage);
@@ -323,7 +328,7 @@ function publicPageNote(diagnostics: WebDiagnostics, url: string) {
   return (attempt: SourceAttempt) => (diagnostics[channel] ??= []).push(attempt);
 }
 
-export async function collectSelectedIdea(target: string, selection: ChannelSelection, budget: ReportBudget) {
+export async function collectSelectedIdea(target: string, selection: ChannelSelection, budget: ReportBudget, publisher?: ReportPublisher) {
   const market = findAuditMarket(selection.market);
   const terms = productTerms(target).slice(0, 5);
   if (!market || !terms.length) throw new CompetitionCoverageError('Enter a specific product name and market.');
@@ -331,7 +336,7 @@ export async function collectSelectedIdea(target: string, selection: ChannelSele
   const observedAt = new Date();
   const hasTrendyol = selection.channels.includes('trendyol') && market.code === 'TR' && budget.reserve(0.11);
   const query = terms.join(' ');
-  const additional = collectChannelSources({ selection, market, query, terms, links:[], weekly:false, budget, signal, observedAt });
+  const additional = collectChannelSources({ selection, market, query, terms, links:[], weekly:false, budget, signal, observedAt, publisher });
   const web = selection.channels.includes('website') || selection.channels.includes('boyner');
   const generalSearch: SourceAttempt[] = [];
   const webFetch: WebDiagnostics = {};
@@ -347,6 +352,10 @@ export async function collectSelectedIdea(target: string, selection: ChannelSele
     const offer = await observeWeeklyProduct(item.url, signal, undefined, publicPageNote(webFetch, item.url));
     return offer ? readPublishedMarketplaceBlock(item.raw, offer) : null;
   }))).filter((item): item is WeeklyObservation => item !== null);
+  if (selection.channels.includes('boyner') && !publicOffers.some(item => productChannel(item.url) === 'Boyner')) {
+    publicOffers.push(...await recoverBoynerOffers(publicPages.map(page => page.url),budget,signal,
+      attempt => (webFetch.boyner ??= []).push(attempt)));
+  }
   const current = listings.filter(item => item.collectedAt && competitionDay(Date.parse(item.collectedAt)) === competitionDay(observedAt.getTime()));
   const found = keepReviewedRivals(selectCompetition(null, [...current, ...extra.offers, ...publicOffers].filter(item => item.feedback?.sampled),
     '', terms, channelMarketplaces(selection), reportCurrency(market.code)));
@@ -373,9 +382,10 @@ function keepReviewedRivals(found: ReturnType<typeof selectCompetition>) {
 
 function sourceCoverageNote(sources: ChannelSourceResult[] = []) {
   const issues = sources.flatMap(item => {
-    if (item.verified || !item.attempts?.length) return [];
+    if (item.verified || item.verifiedLocations || !item.attempts?.length) return [];
     const attempts = item.attempts;
-    const state = attempts.some(attempt => attempt.status === 'demand-unverified') ? 'demand or affiliation unverified' :
+    const state = attempts.some(attempt => attempt.status === 'relation-unverified') ? 'affiliation unverified' :
+      attempts.some(attempt => attempt.status === 'demand-unverified') ? 'demand unverified' :
       attempts.some(attempt => attempt.status === 'unparsed') ? 'data could not be parsed' :
       attempts.some(attempt => attempt.status === 'request-failed' || attempt.status === 'invalid-response' || attempt.status === 'cancelled') ? 'source read failed' :
       attempts.some(attempt => attempt.status === 'unconfigured') ? 'source configuration unavailable' :
@@ -418,7 +428,9 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
   const webFetch: WebDiagnostics = {};
   const generalSearch: SourceAttempt[] = [];
   const boynerSearch: SourceAttempt[] = [];
-  const target = observeWeeklyProduct(job.product_url, signal, job.product.sku, publicPageNote(webFetch, job.product_url));
+  const target = observeWeeklyProduct(job.product_url, signal, job.product.sku, publicPageNote(webFetch, job.product_url))
+    .then(offer => offer ?? (selection ? recoverPublisherProduct(job.product_url, budget, signal, job.product.sku,
+      publicPageNote(webFetch, job.product_url)) : null));
 
   const compact = !onDemand && !!selection?.channels.some(id => id !== 'trendyol' && id !== 'website');
   const reservedTrendyol = !hasTrendyol || budget.reserve(onDemand ? 0.11 : compact ? 0.02 : WEEKLY_ATTEMPT_USD);
@@ -443,7 +455,9 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
     ? trendyolDataset(productId ? { productIds:[productId], maxResults:1 } : { searchQueries:[query], maxResults:1 }, '0.0004', signal,
       knownCategory ? '12' : '9') : Promise.resolve([]) } : undefined;
   const extra = selection ? collectChannelSources({ selection, market, query, terms:initialTerms,
-    links:ownedLinks, weekly:!onDemand, observedAt:startedAt, budget, signal }) : undefined;
+    links:ownedLinks, weekly:!onDemand, observedAt:startedAt, budget, signal, publisher:job.publisher,
+    priorRankUrls:previous?.competitors.flatMap(item => item.demand?.flatMap(evidence => evidence.kind === 'rank' && evidence.metric === 'bestselling' ? [evidence.url] : []) ?? []),
+  }) : undefined;
   const onDemandCategory = needsCategory && onDemand ? await findTrendyolCategory(query, initialTerms, actorLinks, market, signal) : undefined;
   const category = knownCategory ?? onDemandCategory?.category ?? (categorySearch && scheduled
     ? await resolveScheduledCategory(scheduled.seed, categorySearch, initialTerms, actorLinks) : undefined);
@@ -458,6 +472,10 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
       channels.includes(productChannel(url))))).slice(0, 16);
   const publicOffers = Promise.all(candidates.map(url => observeWeeklyProduct(url, signal, undefined, publicPageNote(webFetch, url))));
   const [own, direct, trendyol, additional] = await Promise.all([target, publicOffers, actor, extra]);
+  if (onDemand && selection?.channels.includes('boyner') && !direct.some(item => item && productChannel(item.url) === 'Boyner')) {
+    const preferred = productChannel(job.product_url) === 'Boyner' && !own ? [job.product_url, ...candidates] : candidates;
+    direct.push(...await recoverBoynerOffers(preferred,budget,signal,attempt => (webFetch.boyner ??= []).push(attempt)));
+  }
   const hydrate = (item: WeeklyObservation) => {
     const found = raw.get(canonicalUrl(item.url));
     return found ? readPublishedMarketplaceBlock(found, item) : item;
@@ -617,6 +635,7 @@ export async function refreshWeeklyReports(admin: SupabaseClient) {
     job.trendyolEnabled = trendyol;
     job.marketplaces = catalog?.details.marketplaces;
     job.alternateUrls = entry?.urls;
+    if (catalog?.details.website) job.publisher = {name:catalog.details.name,website:catalog.details.website};
     const needsTrendyol = findAuditMarket(job.market)?.code === 'TR' &&
       (trendyol ?? (job.marketplaces?.includes('Trendyol') || isTrendyolProduct(job.product_url)));
     if (needsTrendyol && catalog?.owner && entry && !entry.sharedListing) {

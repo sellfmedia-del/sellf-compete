@@ -83,7 +83,7 @@ export async function POST(request: Request) {
     if (claim.state !== 'claimed' || !claim.job) return runOutcome(claim.state);
     let coverageFailure = '';
     const report = await collectWeeklyReport({
-      ...claim.job, marketplaces:brand.details.marketplaces, selection:selection?.market === market.code ? selection : undefined,
+      ...claim.job, publisher:{name:brand.details.name,website:brand.details.website}, marketplaces:brand.details.marketplaces, selection:selection?.market === market.code ? selection : undefined,
       trendyolEnabled: trendyol, alternateUrls: item.urls,
     }, true).catch(cause => {
       if (cause instanceof CompetitionCoverageError) coverageFailure = cause.message;

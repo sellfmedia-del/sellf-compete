@@ -250,6 +250,16 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
                <h4 className="font-black text-sm leading-tight italic uppercase text-zinc-300 mt-1">{data.marketEconomics?.barrier_to_entry}</h4>
              </div>
           </div>
+          {data.sources?.some(source => !data.topSellers?.some(item => item.source_url === source.url)) && (
+            <ul aria-label="Sources" className="mt-4 space-y-1 text-xs text-zinc-400">
+              {data.sources.filter(source => !data.topSellers?.some(item => item.source_url === source.url)).slice(0, 12).map((source, index) => {
+                const href = publicUrl(source.url);
+                return href && <li key={`${href}|${index}`}>
+                  <a className="underline underline-offset-2" href={href} target="_blank" rel="noreferrer">{source.title}</a>
+                </li>;
+              })}
+            </ul>
+          )}
         </div>
 
         {/* 4. STRATEJİK BOŞLUKLAR (BEYAZ KUTU İÇİNDE EYLEME GEÇİRİLEBİLİR İSTİHBARAT) */}

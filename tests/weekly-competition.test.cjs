@@ -994,7 +994,7 @@ test('a successful reading without rank is distinct from a storefront failure an
     for (const [expected, given] of descriptors) {
       global.fetch = async url => {
         const parsed = new URL(url);
-        return parsed.pathname.includes('parsebird') ? given : Response.json([row]);
+        return parsed.pathname.includes('topapi~hepsiburada') ? given : Response.json([row]);
       };
       const budget = new ReportBudget(.1);
       const selection = {market:'TR',channels:['hepsiburada'],locations:[]};
@@ -1007,11 +1007,74 @@ test('a successful reading without rank is distinct from a storefront failure an
       assert.equal(source.verified, 0);
       assert.equal(source.offers, 1);
       if (expected === 'request-failed') assert.equal(source.attempts[0].httpStatus, 403);
-      assert.ok(result.report.reservedUsd <= .072);
+      assert.ok(result.report.reservedUsd <= .074);
     }
   } finally {
     global.fetch = originalFetch;
     if (key === undefined) delete process.env.APIFY_API_TOKEN;
     else process.env.APIFY_API_TOKEN = key;
   }
+});
+
+test('publisher rankings accept only the active category sort and dated official ranking rows', () => {
+  const { n11CategoryPositions, pazaramaCategoryPositions, readAllegroRankPage } = require('../src/lib/publisher-category.ts');
+  const n11 = 'https://www.n11.com/supermarket/deterjan-ve-temizlik/tablet?srt=SALES_VOLUME';
+  const entry = id => ({
+    category_id:1001384,category_names:['Deterjan','Tablet'],from_url:n11,
+    url:`/urun/deterjan-${id}?magaza=n11`,is_ad_bidding:false,
+  });
+  const ranks = n11CategoryPositions(n11,[entry(100), {...entry(101),is_ad_bidding:true},entry(102)]);
+  assert.deepEqual([...ranks.values()].map(r=>r.position),[1,2]);
+  assert.equal(n11CategoryPositions(n11,[entry(100),{...entry(102),from_url:n11.replace('SALES_VOLUME','PRICE_LOW')}]).size,0);
+  assert.equal(n11CategoryPositions('https://www.n11.com/arama?q=tablet&srt=SALES_VOLUME',[entry(100)]).size,0);
+  const pazarama = 'https://www.pazarama.com/camasir-makinesi-deterjanlari-k-K11020';
+  const pazar = id => ({ url:`https://www.pazarama.com/deterjan-p-${id}`,sourceQuery:pazarama,source:'category' });
+  assert.equal(pazaramaCategoryPositions(pazarama,[pazar('111'),pazar('222')]).get('222').position,2);
+  assert.equal(pazaramaCategoryPositions(pazarama,[{...pazar('111'),source:'search'}]).size,0);
+
+  const published = `Aktualizacja rankingu: 28 grudnia 2026
+## Najczęściej kupowane produkty
+1. ### [1. Verified product](https://allegro.pl/oferta/detergent-100)
+10 osób kupiło ten produkt
+2. ### 2. Another product
+[zobacz produkt](https://allegro.pl/oferta/liquid-200)
+## Unrelated links`;
+  const clock = new Date('2026-12-28T12:00:00Z');
+  assert.deepEqual(readAllegroRankPage('https://allegro.pl/ranking/detergenty',published,clock)
+    .map(entry=>entry.evidence.position),[1,2]);
+  assert.deepEqual(readAllegroRankPage('https://allegro.pl/ranking/detergenty',published.replace('28 grudnia','14 grudnia'),clock),[]);
+  assert.deepEqual(readAllegroRankPage('https://allegro.pl/listing?order=qd',published,clock),[]);
+});
+
+test('publisher product fallbacks use exact variants and publisher directories use explicit affiliations', () => {
+  const { observePublisherProduct, readBoynerPublisherOffer } = require('../src/lib/structured-product-fallback.ts');
+  const { readOfficialRetailDirectory } = require('../src/lib/publisher-retail-directory.ts');
+  const time = new Date('2026-12-28T15:00:00Z');
+  const url = 'https://brand.com/karadut';
+  const row = {type:'Product',url,sku:'K-670',name:'Karadut Özü',price:'313',priceCurrency:'TRY',availability:'InStock',
+    ratingValue:'4.91',reviewCount:'116',scrapedAt:time.toISOString()};
+  assert.equal(observePublisherProduct(url,row,'K-670',time.getTime()).price,313);
+  assert.equal(observePublisherProduct(url,row,'OTHER',time.getTime()),null);
+  assert.equal(observePublisherProduct(url,{...row,url:'https://elsewhere.com/karadut'},'K-670',time.getTime()),null);
+
+  const boyner = 'https://www.boyner.com.tr/nike-kosu-ayakkabisi-p-788842?magaza=boyner';
+  const boynerProduct = {'@type':'Product',name:'Nike Ayakkabı',url:boyner.split('?')[0],sku:'788842',
+    offers:{price:4149,priceCurrency:'TRY',availability:'https://schema.org/InStock',
+      priceSpecification:{price:4499,priceCurrency:'TRY',priceType:'https://schema.org/StrikethroughPrice'}},
+    aggregateRating:{ratingValue:4.4,reviewCount:142}};
+  const page = {url:boyner,final_url:boyner,status:'success',response_status:200,outputs:{json_ld:[{'@graph':[boynerProduct]}]}};
+  assert.deepEqual(readBoynerPublisherOffer(boyner,page).promotions,['Published list price: 4499 TRY']);
+  assert.equal(readBoynerPublisherOffer(boyner.replace('boyner&','another&'),{...page,final_url:boyner.replace('magaza=boyner','magaza=another')}),null);
+
+  const publisher = {name:'Example',website:'https://www.brand.com'};
+  const directory = {url:'https://www.brand.com/bayilerimiz',markdown:`# Yetkili Satış Noktalarımız
+### İstanbul Distribution
+Sanayi Mah. Ankara Cad. No:4 İstanbul
+### Regional Distribution
+Yenikent Mah. Bozkurt Cad. No:14 Ankara`};
+  const places = readOfficialRetailDirectory(directory,publisher,['dealer','franchise'],['İstanbul'],time);
+  assert.equal(places.length,1);
+  assert.equal(places[0].sourceChannel,'dealer');
+  assert.equal(places[0].relationshipVerified,true);
+  assert.equal(readOfficialRetailDirectory({...directory,url:'https://directory.com/bayilerimiz'},publisher,['dealer'],['İstanbul'],time).length,0);
 });

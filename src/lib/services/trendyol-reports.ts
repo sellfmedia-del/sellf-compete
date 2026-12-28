@@ -11,13 +11,16 @@ import { type DemandEvidence, type Feedback } from '../competition-evidence';
 import { isTrendyolProduct } from '../marketplace-competition-source';
 import { collectSelectedIdea, collectTrendyolIdea, collectWeeklyReport, CompetitionCoverageError, identifyTrendyolProduct } from '../weekly-competition-server';
 import { observeWeeklyProduct } from '../weekly-product-source';
+import { recoverBoynerOffers, recoverPublisherProduct } from '../structured-product-fallback';
+import type { ReportPublisher } from '../publisher-retail-directory';
 import { readChannelSelection, type ChannelSelection } from '../channel-selection';
 import { publicUrl } from '../input-validation';
 import { ReportBudget, SINGLE_REPORT_USD } from '../report-budget';
 import { findAuditMarket } from '../audit-markets';
 import { identifyMarketplaceProduct } from '../verified-channel-sources';
-import { marketAcceptsListing } from '../competition-evidence';
+import { marketAcceptsListing, productChannel } from '../competition-evidence';
 import { competitionDay, type WeeklyObservation } from '../weekly-competition';
+import type { ChannelReportEvidence, LocalCompetitor } from '../channel-report-evidence';
 import type { AuditReportData } from '../../types/audit';
 
 export type TrendyolCatalogTarget = { brand: string; product: BrandProduct; urls: string[] };
@@ -43,11 +46,11 @@ export async function resolveReportChannels(admin: SupabaseClient, userId: strin
   if (!selection || market && selection.market !== market) {
     throw new AccessError('Choose valid report channels and locations for the selected market.', 422, 'INVALID_CHANNEL_SELECTION');
   }
-  return selection;
+  return { selection, publisher:brand ? {name:brand.details.name, website:brand.details.website} : undefined };
 }
 
 async function collectReportProduct(url: string, target: TrendyolCatalogTarget | undefined, selection: ChannelSelection | undefined,
-  budget: ReportBudget, relatedUrls: string[] = []) {
+  budget: ReportBudget, relatedUrls: string[] = [], publisher?: ReportPublisher) {
   const market = findAuditMarket(selection?.market ?? 'TR');
   if (!market || !marketAcceptsListing(url, market.code, market.amazonHost)) {
     throw new CompetitionCoverageError('Use a product link from the selected market.');
@@ -56,14 +59,17 @@ async function collectReportProduct(url: string, target: TrendyolCatalogTarget |
   const direct = target ? undefined : isTrendyolProduct(url) && budget.reserve(0.008)
     ? await identifyTrendyolProduct(url, signal) : await observeWeeklyProduct(url, signal);
   const verified = target || direct?.brand || !selection || signal.aborted ? direct
-    : await identifyMarketplaceProduct(url, market, budget, signal);
+    : await identifyMarketplaceProduct(url, market, budget, signal) ??
+      (productChannel(url) === 'Boyner' && selection.channels.includes('boyner')
+        ? (await recoverBoynerOffers([url],budget,AbortSignal.timeout(43_000)))[0]
+        : await recoverPublisherProduct(url, budget, AbortSignal.timeout(13_000)));
   const product = target?.product ?? (verified && { name: verified.name, sku: '', url });
   const brand = target?.brand ?? verified?.brand;
   if (!product || !brand) throw new CompetitionCoverageError('The product and brand could not be verified. Use the public product page or a catalog product link.');
 
   const report = await collectWeeklyReport({
     product_url: url, product, brand_name: brand, market:market.code, categories:[],
-    marketplaces:selection ? undefined : ['Trendyol'], alternateUrls:target?.urls, relatedUrls,
+    publisher, marketplaces:selection ? undefined : ['Trendyol'], alternateUrls:target?.urls, relatedUrls,
     trendyolEnabled:selection ? selection.channels.includes('trendyol') : true, selection, previous_report:null,
   }, true, budget);
   const offer = selection ? report.product : report.competition?.ownOffers.find(item => isTrendyolProduct(item.url));
@@ -107,9 +113,25 @@ function arenaOffer(offer: WeeklyObservation, previous: ProductObservation | und
   return result;
 }
 
+function localSourceTitle(place: LocalCompetitor, turkish = false) {
+  const relationship = place.relationshipVerified
+    ? turkish ? 'Resmî dizinde doğrulandı' : 'Verified in publisher directory'
+    : turkish ? 'Harita kaydı, bağlılık doğrulanmadı' : 'Map listing, affiliation unverified';
+  return `${place.name} · ${place.location} · ${relationship}`;
+}
+
+function contextualLinks(report: ChannelReportEvidence | undefined, turkish = false) {
+  return (report?.sources ?? []).filter(source => source.status === 'incomplete').flatMap(source =>
+    (source.marketOffers ?? []).slice(0, 2).map(offer => {
+      const detail = offer.price == null ? '' : ` · ${offer.price} ${offer.currency ?? ''}`;
+      const context = turkish ? 'Satış kanıtı doğrulanmadı' : 'Demand unverified';
+      return { url:offer.url, name:`${offer.name}${detail} · ${context}` };
+    }));
+}
+
 export async function runTrendyolArena(url: string, category: string, competitorBrands: string[], competitorProducts: string[],
-  previous: Partial<ArenaSnapshot>, target?: TrendyolCatalogTarget, selection?: ChannelSelection, platform = 'trendyol'): Promise<ArenaSnapshot> {
-  const report = await collectReportProduct(url, target, selection, new ReportBudget(SINGLE_REPORT_USD), competitorProducts);
+  previous: Partial<ArenaSnapshot>, target?: TrendyolCatalogTarget, selection?: ChannelSelection, platform = 'trendyol', publisher?: ReportPublisher): Promise<ArenaSnapshot> {
+  const report = await collectReportProduct(url, target, selection, new ReportBudget(SINGLE_REPORT_USD), competitorProducts, publisher);
   const comparableScope = !selection || !previous.channelEvidence || (selection.market === previous.channelEvidence.selection.market &&
     [...selection.channels].sort().join(',') === [...previous.channelEvidence.selection.channels].sort().join(',') &&
     [...selection.locations].sort().join(',') === [...previous.channelEvidence.selection.locations].sort().join(','));
@@ -148,7 +170,10 @@ export async function runTrendyolArena(url: string, category: string, competitor
         url:item.url, title:item.name, observed_at:item.collectedAt ?? report.observedAt, method:'marketplace' as const,
       })),
       ...(report.channelEvidence?.locations ?? []).map(item => ({
-        url:item.url, title:item.name, observed_at:item.observedAt, method:'web' as const,
+        url:item.url, title:localSourceTitle(item), observed_at:item.observedAt, method:'web' as const,
+      })),
+      ...contextualLinks(report.channelEvidence).map(item => ({
+        url:item.url,title:item.name,observed_at:report.observedAt,method:'web' as const,
       })),
     ],
     warnings,
@@ -175,10 +200,10 @@ Document: ${document}`;
 }
 
 export async function runTrendyolAudit(url: string, type: AuditType, document: string, language: string,
-  target?: TrendyolCatalogTarget, selection?: ChannelSelection): Promise<AuditReportData> {
+  target?: TrendyolCatalogTarget, selection?: ChannelSelection, publisher?: ReportPublisher): Promise<AuditReportData> {
   const budget = new ReportBudget(SINGLE_REPORT_USD);
-  const product = type === 'product' && (publicUrl(url) || !selection) ? await collectReportProduct(url, target, selection, budget) : null;
-  const result = product ?? (selection ? await collectSelectedIdea(url, selection, budget) : await collectTrendyolIdea(url, budget));
+  const product = type === 'product' && (publicUrl(url) || !selection) ? await collectReportProduct(url, target, selection, budget, [], publisher) : null;
+  const result = product ?? (selection ? await collectSelectedIdea(url, selection, budget, publisher) : await collectTrendyolIdea(url, budget));
   const { competitors, evidence } = result;
   const turkish = language === 'Turkish';
   const unavailable = turkish ? 'Kamuya açık veri bulunamadı' : 'No public data verified';
@@ -218,7 +243,8 @@ export async function runTrendyolAudit(url: string, type: AuditType, document: s
     strategicGaps,
     sources:[
       ...(product ? [product.offer] : []), ...competitors,
-      ...(result.channelEvidence ? result.channelEvidence.locations.map(item => ({ url:item.url, name:item.name })) : []),
+      ...(result.channelEvidence ? result.channelEvidence.locations.map(item => ({ url:item.url, name:localSourceTitle(item,turkish) })) : []),
+      ...contextualLinks(result.channelEvidence,turkish),
     ].map(item => ({ url:item.url, title:item.name })),
   };
 }

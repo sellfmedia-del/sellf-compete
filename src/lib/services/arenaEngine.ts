@@ -1,5 +1,6 @@
 // Dosya Yolu: src/services/arenaEngine.ts
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import type { ReportPublisher } from '../publisher-retail-directory';
 import type { ChannelSelection } from '../channel-selection';
 import { ReportBudget, SINGLE_REPORT_USD, generateReportContent } from '../report-budget';
 import { runTrendyolArena, type TrendyolCatalogTarget } from './trendyol-reports';
@@ -16,10 +17,11 @@ export async function runArenaEngine(
   previousData: unknown = null,
   target?: TrendyolCatalogTarget,
   selection?: ChannelSelection,
+  publisher?: ReportPublisher,
 ): Promise<ArenaSnapshot> {
   if (selection || platform.toLowerCase() === 'trendyol') {
     const previous = previousData && typeof previousData === 'object' ? previousData as Partial<ArenaSnapshot> : {};
-    return runTrendyolArena(productLink, category, competitorBrands, competitorProducts, previous, target, selection, platform);
+    return runTrendyolArena(productLink, category, competitorBrands, competitorProducts, previous, target, selection, platform, publisher);
   }
   const budget = new ReportBudget(SINGLE_REPORT_USD);
   let scrapedData = "";

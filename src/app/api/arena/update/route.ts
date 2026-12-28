@@ -14,10 +14,11 @@ export async function POST(request: Request) {
     if (error || !old) return NextResponse.json({ error: 'Product not found.' }, { status: 404 });
     if (!['trendyol', 'amazon', 'website'].includes(String(old.platform).toLowerCase())) return NextResponse.json({ error: 'This saved platform is not supported. Please add the product using a supported platform.' }, { status: 400 });
     const admin = adminClient();
-    const selection = await resolveReportChannels(admin, user.id, brandId, requestedSelection ?? old.latest_data?.channelEvidence?.selection);
+    const scope = await resolveReportChannels(admin, user.id, brandId, requestedSelection ?? old.latest_data?.channelEvidence?.selection);
+    const { selection, publisher } = scope ?? {};
     const target = (String(old.platform).toLowerCase() === 'trendyol' || selection) ? await trendyolCatalogTarget(admin, user.id, brandId, old.product_link) : undefined;
     const data = await withCredit(admin, user.id, true, async () => {
-      const snapshot = await runArenaEngine(old.product_link, old.platform, old.category, old.competitor_brands || [], old.competitor_products || [], old.latest_data, target, selection);
+      const snapshot = await runArenaEngine(old.product_link, old.platform, old.category, old.competitor_brands || [], old.competitor_products || [], old.latest_data, target, selection, publisher);
       const history = [{ ...old.latest_data, archived_at: old.latest_data?.observed_at || old.updated_at }, ...(Array.isArray(old.historical_data) ? old.historical_data : [])];
       let query = client.from('user_products').update({ latest_data: snapshot, historical_data: history, updated_at: new Date().toISOString() }).eq('id', productId).eq('user_id', user.id);
       query = old.updated_at ? query.eq('updated_at', old.updated_at) : query.is('updated_at', null);

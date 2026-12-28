@@ -1,5 +1,7 @@
 import { canonicalUrl } from '@/src/lib/arena-data';
 import { normalizedText, productChannel, type CompetitionEvidence, type Feedback } from '@/src/lib/competition-evidence';
+import type { ChannelReportEvidence, ChannelSourceResult } from '@/src/lib/channel-report-evidence';
+import { channelOptions } from '@/src/lib/channel-selection';
 import type { WeeklyObservation } from '@/src/lib/weekly-competition';
 import { money, panel, ProductSource } from './competition-report-ui';
 
@@ -51,9 +53,21 @@ export function DemandAndPromotion({ item, prior }: { item: WeeklyObservation; p
   </div>;
 }
 
-export default function CompetitionEvidencePanel({ evidence, rivals }: { evidence: CompetitionEvidence; rivals: WeeklyObservation[] }) {
+function sourceStatus(source: ChannelSourceResult) {
+  if (source.verifiedLocations) return `${source.verifiedLocations} locations verified against the publisher’s directory`;
+  if (source.verified) return `${source.verified} listings with public demand evidence`;
+  if (source.status === 'budget') return 'Outside this run’s source budget';
+  if (source.offers) return `${source.offers} observations · required evidence unverified`;
+  if (source.attempts?.some(item => item.status === 'request-failed' || item.status === 'cancelled')) return 'Source could not be read';
+  if (source.attempts?.some(item => item.status === 'unparsed')) return 'Publisher data could not be matched to product fields';
+  return 'No matching observations returned';
+}
+
+export default function CompetitionEvidencePanel({ evidence, rivals, channels }: { evidence: CompetitionEvidence; rivals: WeeklyObservation[]; channels?: ChannelReportEvidence }) {
   const { coverage, ownOffers, previousOwnOffers } = evidence;
   const missing = coverage.selectedChannels.filter(channel => !coverage.channelsWithOffers.includes(channel));
+  const options = channels && channelOptions(channels.selection.market);
+  const label = (id: string) => (options ? [...options.online, ...options.offline].find(item => item.id === id)?.label : undefined) ?? id;
   const currency = ownOffers[0]?.currency;
   const prices = rivals.flatMap(item => item.currency === currency && item.price !== null ? [item.price] : []).sort((a, b) => a - b);
   const middle = Math.floor(prices.length / 2);
@@ -64,7 +78,27 @@ export default function CompetitionEvidencePanel({ evidence, rivals }: { evidenc
       <p className="text-sm text-zinc-300">{coverage.verified} distinct rivals with published sales figures or a best-seller rank.</p>
       <p className="text-sm text-zinc-400">{coverage.candidates} offers checked · {coverage.relevant} matched the product type</p>
       <p className="text-sm text-zinc-400">Observed channels · {coverage.channelsWithOffers.join(', ')}</p>
-      {missing.length > 0 && <p className="text-sm text-zinc-400">No qualifying listing verified · {missing.join(', ')}</p>}
+      {!channels?.sources.length && missing.length > 0 && <p className="text-sm text-zinc-400">No qualifying listing verified · {missing.join(', ')}</p>}
+      {!!channels?.sources.length && <ul className="space-y-2 text-sm text-zinc-400">
+        {channels.sources.map(source => <li key={source.channel}>
+          {label(source.channel)} · {sourceStatus(source)}
+          {source.status === 'incomplete' && !!source.marketOffers?.length && <ul className="ml-3 mt-1 space-y-1 text-xs">
+            {source.marketOffers.slice(0, 3).map(offer => <li key={offer.url}>
+              <ProductSource url={offer.url}>{offer.name}</ProductSource>
+              {offer.price !== null && <> · {money(offer.price,offer.currency)}</>}
+              {offer.availability && <> · {offer.availability}</>}
+              {offer.promotions?.map(promotion => <span className="block" key={promotion}>{promotion}</span>)}
+            </li>)}
+          </ul>}
+        </li>)}
+      </ul>}
+      {!!channels?.locations.length && <ul className="divide-y divide-zinc-800 text-sm text-zinc-300">
+        {channels.locations.slice(0, 12).map(item => <li className="py-2" key={`${item.sourceChannel}|${item.url}|${item.location}`}>
+          <ProductSource url={item.url}>{item.name}</ProductSource>
+          <span> · {label(item.sourceChannel)} · {item.location}{item.rating !== null ? ` · ${item.rating}/5` : ''}{item.reviews !== null ? ` · ${item.reviews} ratings` : ''}</span>
+          <span className="block text-xs text-zinc-400">{item.relationshipVerified ? 'Publisher directory verified' : 'Map listing · affiliation unverified'}</span>
+        </li>)}
+      </ul>}
     </section>
     {prices.length > 0 && currency && <section className={panel + ' space-y-2'}>
       <h3 className="font-bold">Category price and promotion snapshot</h3>

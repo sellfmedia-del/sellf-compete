@@ -185,7 +185,7 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
               {!comparison.category.price && !comparison.category.stock && <p className="text-sm text-zinc-400">A category comparison needs at least two rival listings with the same metric verified in both reports.</p>}
             </section>
           )}
-          {report.competition && <CompetitionEvidencePanel evidence={report.competition} rivals={report.competitors} />}
+          {report.competition && <CompetitionEvidencePanel evidence={report.competition} rivals={report.competitors} channels={report.channelEvidence} />}
           {showActions && (
             <section className={panel + ' space-y-2'}>
               <h3 className="font-bold">Priority actions</h3>

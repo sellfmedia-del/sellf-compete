@@ -17,7 +17,7 @@ export type LocalCompetitor = {
 
 export type SourceAttempt = {
   source: string;
-  status: 'verified' | 'demand-unverified' | 'no-comparable-offers' | 'empty' | 'unparsed' |
+  status: 'verified' | 'demand-unverified' | 'no-comparable-offers' | 'relation-unverified' | 'empty' | 'unparsed' |
     'request-failed' | 'invalid-response' | 'budget' | 'unconfigured' | 'cancelled';
   rows: number;
   offers: number;
@@ -29,9 +29,10 @@ export type ChannelSourceResult = {
   status: 'observed' | 'incomplete' | 'unavailable' | 'budget';
   offers: number;
   verified: number;
+  verifiedLocations?: number;
   source?: string;
   attempts?: SourceAttempt[];
-  marketOffers?: Pick<WeeklyObservation, 'name' | 'url' | 'price' | 'currency' | 'rating' | 'reviewCount' | 'promotions' | 'contextLabel'>[];
+  marketOffers?: Pick<WeeklyObservation, 'name' | 'url' | 'price' | 'currency' | 'availability' | 'rating' | 'reviewCount' | 'promotions' | 'contextLabel'>[];
 };
 
 export type ChannelReportEvidence = {

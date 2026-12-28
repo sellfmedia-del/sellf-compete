@@ -26,13 +26,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: `Choose an audit channel available in ${market.label}.` }, { status: 400 });
     }
     const admin = adminClient();
-    const selection = await resolveReportChannels(admin, user.id, body.brandId, body.selection, market.code);
+    const scope = await resolveReportChannels(admin, user.id, body.brandId, body.selection, market.code);
+    const { selection, publisher } = scope ?? {};
     const targetError = auditTargetError(type, selection && platform !== 'Physical Store' ? 'My Website' : platform, url, market);
     if (targetError) return NextResponse.json({ error: targetError }, { status: 400 });
 
     const target = (platform === 'Trendyol' || selection) && type === 'product' ? await trendyolCatalogTarget(admin, user.id, body.brandId, url) : undefined;
     const report = await withCredit(admin, user.id, false, async () => {
-      const reportData = await runAuditEngine(url, type, platform, market, documentContent, language, target, selection);
+      const reportData = await runAuditEngine(url, type, platform, market, documentContent, language, target, selection, publisher);
       if (!reportData || !Array.isArray(reportData.topSellers) || !reportData.deepSentiment || !reportData.marketEconomics || !reportData.strategicGaps) {
         throw new Error('The report response was incomplete.');
       }

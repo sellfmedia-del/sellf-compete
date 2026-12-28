@@ -6,6 +6,8 @@ import { demandFromText, feedbackFromReviews, hasComparableProductName, hasMarke
 import { publicUrl } from './input-validation';
 import { mergeMarketplaceObservations } from './marketplace-competition-source';
 import { readCappedActor, ReportBudget, runCappedActor, type ActorRead } from './report-budget';
+import { discoverAllegroRanks, discoverSortedCategory, knownSortedCategory, n11CategoryPositions, pazaramaCategoryPositions } from './publisher-category';
+import { lookupPublisherDirectory, type ReportPublisher } from './publisher-retail-directory';
 import { competitionDay, type WeeklyObservation } from './weekly-competition';
 
 type RecordRow = Record<string, unknown>;
@@ -50,16 +52,17 @@ function sourceFor(channel: string, market: AuditMarket, query: string, links: s
   };
   switch (channel) {
     case 'hepsiburada':
-      return { actor:'parsebird~hepsiburada-scraper', cap:weekly ? 0.009 : 0.024,
-        input:{ queries:[query], ...(exact ? { startUrls:[exact] } : {}),
-          limit:weekly ? 4 : 8, enrich_data:!weekly, get_reviews:!weekly, max_reviews:3 } };
+      return { actor:'topapi~hepsiburada-scraper', cap:weekly ? 0.009 : 0.026,
+        input:{ searchQueries:[query], ...(exact ? { startUrls:[exact] } : {}), sort:'best_selling', skipSponsored:true,
+          maxItems:weekly ? 5 : 12, maxItemsPerSource:weekly ? 5 : 10, includeDetails:!weekly,
+          includeReviews:true, maxReviewsPerProduct:weekly ? 1 : 3, includeSellerProfiles:false } };
     case 'n11':
       return { actor:'solidcode~n11-scraper', cap:weekly ? 0.009 : 0.029,
         input:{ searchQueries:[query], ...(exact ? { productUrls:[exact] } : {}),
           maxProductsPerQuery:weekly ? 4 : 8, scrapeProductDetails:true } };
     case 'pazarama':
       return { actor:'dodoflix~pazarama-scraper', cap:weekly ? 0.01 : 0.02,
-        input:{ searchQueries:[query], ...(exact ? { startUrls:[exact] } : {}), sort:'cok-satanlar',
+        input:{ searchQueries:[query], ...(exact ? { startUrls:[{url:exact}] } : {}), sort:'cok-satanlar',
           maxItems:weekly ? 3 : 5, maxItemsPerSource:weekly ? 3 : 5, maxConcurrency:3, scrapeDetails:true } };
     case 'walmart-marketplace':
       return { actor:'topapi~walmart-scraper', cap:weekly ? 0.012 : 0.035,
@@ -74,7 +77,8 @@ function sourceFor(channel: string, market: AuditMarket, query: string, links: s
   }
 }
 
-const alternateAmazonMarkets = new Set(['TR', 'IT', 'GB', 'FR']);
+const alternateAmazonMarkets = new Set(['TR', 'IT', 'GB', 'FR','DE','ES','NL','BE']);
+const verifiedPrimaryAlternates = new Set(['TR','IT','GB','FR']);
 
 function alternateSource(channel: string, market: AuditMarket, query: string, links: string[], weekly: boolean): Source | undefined {
   if (!weekly && channel === market.amazonHost && alternateAmazonMarkets.has(market.code)) {
@@ -84,7 +88,7 @@ function alternateSource(channel: string, market: AuditMarket, query: string, li
     return {
       actor:'junglee~Amazon-crawler', cap:0.069, seconds:45,
       input:{ categoryOrProductUrls:[...(exact ? [{url:exact}] : []), {url:queryUrl.href}],
-        ...(market.code === 'IT' ? {} : { language:({ TR:'tr', FR:'fr', GB:'en' } as Record<string,string>)[market.code] }), maxItemsPerStartUrl:7, maxSearchPagesPerStartUrl:1,
+        ...(market.code === 'IT' ? {} : { language:({ TR:'tr', FR:'fr', GB:'en', DE:'de', ES:'es', NL:'nl', BE:'fr' } as Record<string,string>)[market.code] }), maxItemsPerStartUrl:7, maxSearchPagesPerStartUrl:1,
         maxProductVariantsAsSeparateResults:0, maxOffers:0, scrapeSellers:false, useCaptchaSolver:false },
     };
   }
@@ -109,7 +113,7 @@ function marketplaceCurrency(input: unknown) {
 }
 
 function normalizedListing(channel: string, row: RecordRow): RecordRow {
-  if (channel === 'n11' && value(row.from_url).startsWith('https://www.n11.com/arama?') &&
+  if (channel === 'n11' && https(row.from_url) && productChannel(https(row.from_url)!) === 'n11' &&
     value(row.url).startsWith('/urun/') && /TL$/.test(value(row.display_price_str))) {
     return { ...row, url:new URL(value(row.url),'https://www.n11.com').href, price:row.display_price,
       currency:'TRY', rating:row.score, reviewCount:row.total_review_count,
@@ -154,8 +158,8 @@ function marketplaceProductSignal(row: RecordRow, url: string, market: AuditMark
 
 function classifyReviews(rows: RecordRow[]) {
   return feedbackFromReviews(rows.flatMap(row => {
-    const text = value(row.text ?? row.body ?? row.reviewText ?? row.review_text ?? row.content);
-    const rating = ratingValue(row.rating ?? row.stars ?? row.starsRating);
+    const text = value(row.text ?? row.body ?? row.reviewText ?? row.review_text ?? row.reviewDescription ?? row.content ?? row.comment);
+    const rating = ratingValue(row.rating ?? row.stars ?? row.starsRating ?? row.ratingScore);
     return text && rating !== null ? [{ text, rating }] : [];
   }));
 }
@@ -164,10 +168,10 @@ export function marketplaceSourceOffers(channel: string, market: AuditMarket, ro
   const expectedChannel = channel.replaceAll('-', ' ');
   const today = competitionDay(observedAt.getTime());
   const expectedCurrency = reportCurrency(market.code);
-  const reviews = records(rows).filter(row => row.itemType === 'review');
+  const reviews = records(rows).filter(row => row.itemType === 'review' || row.type === 'review');
   return records(rows).flatMap(raw => {
     const row = normalizedListing(channel, raw);
-    if (row.error || row.error_code || row.errorCode || row.isSponsored || row.sponsored || row.itemType === 'review') return [];
+    if (row.error || row.error_code || row.errorCode || row.isSponsored || row.sponsored || row.itemType === 'review' || row.type === 'review') return [];
     const url = https(row.url ?? row.productUrl);
     const name = value(row.title ?? row.name);
     if (!url?.startsWith('https:') || !name || productChannel(url).toLowerCase() !== expectedChannel ||
@@ -188,7 +192,7 @@ export function marketplaceSourceOffers(channel: string, market: AuditMarket, ro
     const availability = stock === null ? null : stock ? 'in stock' : 'out of stock' as const;
     const oldPrice = finite(row.originalPrice ?? row.wasPrice ?? pricing.original_price ?? record(row.listPrice).value);
     const label = value(row.promoLabel ?? row.lowestPriceBadge);
-    const cartPrice = finite(row.cartPrice);
+    const cartPrice = finite(row.cartPrice ?? row.basketPrice);
     const promotions = [
       ...(oldPrice !== null && oldPrice > price ? [`Published list price: ${oldPrice} ${currency}`] : []),
       ...(cartPrice !== null && cartPrice < price ? [`Published cart price: ${cartPrice} ${currency}`] : []),
@@ -199,7 +203,9 @@ export function marketplaceSourceOffers(channel: string, market: AuditMarket, ro
     const feedback = classifyReviews([
       ...records(row.reviews), ...records(details.topReviews), ...records(row.productPageReviews),
       ...records(row.sampledReviews),
-      ...reviews.filter(review => row.usItemId && review.usItemId === row.usItemId),
+      ...reviews.filter(review =>
+        (row.usItemId && review.usItemId === row.usItemId) ||
+        (channel === 'hepsiburada' && row.productId && review.productId === row.productId)),
     ]);
     const reviewCount = count(row.reviewCount ?? row.reviewsCount ?? row.numberOfReviews ?? row.ratingCount ?? reviewInfo.count ?? row.reviews);
     const brand = value(row.brand ?? record(row.attributes).brand ?? details.brand);
@@ -257,6 +263,29 @@ async function amazonWithReviews(rows: unknown[], request: ChannelRequest) {
   return products.map(row => ({ ...row, sampledReviews:accepted.filter(review => review.asin === row.asin) }));
 }
 
+function walmartPackHint(name: string) {
+  const amount = name.match(/\b(\d+)\s*[- ]?pack\b|\bpack of\s+(\d+)\b/i);
+  return amount ? Number(amount[1] ?? amount[2]) : 1;
+}
+
+async function walmartWithReviews(rows: unknown[], request: ChannelRequest) {
+  const products = records(rows).filter(row => row.itemType !== 'review');
+  const ids = [...new Set(products.filter(row => marketplaceSourceOffers('walmart-marketplace', request.market, [row], request.observedAt)
+    .some(offer => hasMarketEvidence(offer) && hasComparableProductName(offer.name,request.terms)))
+    .map(row => value(row.usItemId)).filter(id => /^\d+$/.test(id)))].slice(0, request.weekly ? 2 : 6);
+  if (!ids.length) return rows;
+  const actor = 'web_wanderer~walmart-reviews-scraper';
+  const results = await runCappedActor(actor, {
+    product_ids:ids,ratings:['1','2'],sort:'submission-desc',limit:1,reg:'US',lang:'en',include_personal_information:false,
+  },request.weekly ? 0.004 : 0.012,request.budget,request.signal,14);
+  const samples = records(results).filter(review => review.walmartDomain === 'US' && typeof review.itemId === 'string');
+  if (!samples.length) return rows;
+  const sampleRows = products.flatMap(row => samples.filter(review => review.itemId === row.usItemId &&
+    value(review.itemName) && walmartPackHint(value(review.itemName)) === walmartPackHint(value(row.name)))
+    .map(review => ({itemType:'review',usItemId:row.usItemId,rating:review.rating,reviewText:review.reviewText})));
+  return [...rows, ...sampleRows];
+}
+
 export async function identifyMarketplaceProduct(url: string, market: AuditMarket, budget: ReportBudget, signal: AbortSignal) {
   const channel = productChannel(url).toLowerCase().replaceAll(' ', '-');
   const source = sourceFor(channel, market, '', [url], false);
@@ -273,7 +302,7 @@ function mapsLocations(rows: unknown[], market: AuditMarket, area: string, sourc
     const url = https(row.googleMapsUri ?? row.url);
     const location = value(row.formattedAddress ?? row.address);
     const name = value(row.title);
-    const matchesArea = [location, value(row.area), value(row.state), value(row.city)]
+    const matchesArea = row.insideSearchArea === true || [location, value(row.area), value(row.state), value(row.city)]
       .some(field => normalizedText(field).includes(normalizedText(area)));
     const mapsUrl = url && (url.startsWith('https://maps.google.com/') || url.startsWith('https://www.google.com/maps/'));
     if (!mapsUrl || !url || row.insideSearchArea === false || row.countryCode !== market.code || !matchesArea ||
@@ -289,7 +318,7 @@ function mapsLocations(rows: unknown[], market: AuditMarket, area: string, sourc
 type ChannelCollection = { offers: WeeklyObservation[]; report: ChannelReportEvidence };
 type ChannelRequest = {
   selection: ChannelSelection; market: AuditMarket; query: string; terms: string[]; links: string[];
-  weekly: boolean; observedAt: Date; budget: ReportBudget; signal: AbortSignal;
+  weekly: boolean; observedAt: Date; budget: ReportBudget; signal: AbortSignal; publisher?: ReportPublisher; priorRankUrls?: string[];
 };
 
 export async function collectChannelSources(input: ChannelRequest): Promise<ChannelCollection> {
@@ -300,8 +329,11 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
   const fetchChannel = async (channel: string) => {
     const original = sourceFor(channel, market, query, links, weekly);
     const alternate = alternateSource(channel, market, query, links, weekly);
-    const preferAlternate = channel === market.amazonHost && !!alternate;
-    const sequence = preferAlternate ? [alternate, original] : [original, alternate];
+    const priorCategory = channel === 'n11' || channel === 'pazarama' ? knownSortedCategory(channel, input.priorRankUrls) : undefined;
+    const preferAlternate = channel === market.amazonHost && !!alternate && verifiedPrimaryAlternates.has(market.code);
+    const rankedWeekly = weekly && priorCategory &&
+      (channel === 'n11' ? budget.remaining >= 0.029 : channel === 'pazarama' && budget.remaining >= 0.009);
+    const sequence = rankedWeekly ? [] : preferAlternate ? [alternate, original] : [original, alternate];
     const attempts: SourceAttempt[] = [];
     let offers: WeeklyObservation[] = [];
     let source: string | undefined;
@@ -313,13 +345,77 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
       const status = attemptStatus(step.actor, read, normalized, comparable);
       attempts.push(status);
       if (!comparable.length) continue;
-      const hydrate = channel.startsWith('amazon.') && budget.remaining >= 0.0018;
-      const withReviews = hydrate ? marketplaceSourceOffers(channel, market, await amazonWithReviews(read.rows, input), observedAt)
-        .filter(item => hasComparableProductName(item.name, terms)) : comparable;
+      const hydrated = channel.startsWith('amazon.') && budget.remaining >= 0.0018 ? await amazonWithReviews(read.rows, input) :
+        channel === 'walmart-marketplace' ? await walmartWithReviews(read.rows,input) : read.rows;
+      const withReviews = hydrated === read.rows ? comparable : marketplaceSourceOffers(channel, market, hydrated, observedAt)
+        .filter(item => hasComparableProductName(item.name, terms));
       offers = reportOffers(offers, withReviews);
       source ??= step.actor;
       if (channel.startsWith('amazon.') ? offers.filter(hasMarketEvidence).length >= MIN_VERIFIED_RIVALS :
         offers.filter(contextualFields).length >= Math.min(MIN_VERIFIED_RIVALS, comparable.length)) break;
+    }
+    if (channel === 'n11' && !signal.aborted && (rankedWeekly || !weekly && (offers.length || priorCategory)) && !offers.some(hasMarketEvidence)) {
+      const category = priorCategory ? {url:priorCategory,attempt:undefined} : await discoverSortedCategory(channel, query, budget, signal);
+      if (category.attempt) attempts.push(category.attempt);
+      if (category.url) {
+        const provider = 'stealth_mode~n11-product-search-scraper';
+        const read = await readCappedActor(provider, {
+          urls:[category.url], sort_by:'SALES_VOLUME', page:1, max_items_per_url:weekly ? 4 : 10,
+        }, weekly ? 0.029 : 0.049, budget, signal, weekly ? 22 : 25);
+        const positions = n11CategoryPositions(category.url, read.rows);
+        const retrieved = marketplaceSourceOffers(channel, market, read.rows, observedAt).map(item => {
+          const id = new URL(item.url).pathname.match(/-(\d+)\/?$/)?.[1];
+          const demand = id && positions.get(id);
+          return demand ? { ...item, demand:[...(item.demand ?? []), demand] } : item;
+        });
+        const comparable = retrieved.filter(item => hasComparableProductName(item.name, terms));
+        attempts.push(attemptStatus(provider,read,retrieved,comparable));
+        offers = reportOffers(offers, comparable);
+        if (comparable.some(hasMarketEvidence)) source = provider;
+      }
+    }
+    if (channel === 'pazarama' && !signal.aborted && (rankedWeekly || offers.length && (!weekly || budget.remaining >= 0.017)) && !offers.some(hasMarketEvidence)) {
+      const category = priorCategory ? {url:priorCategory,attempt:undefined} : await discoverSortedCategory(channel,query,budget,signal);
+      if (category.attempt) attempts.push(category.attempt);
+      if (category.url) {
+        const provider = 'dodoflix~pazarama-scraper';
+        // The lightweight first page preserves publisher order; product-detail requests complete out of order.
+        const read = await readCappedActor(provider, {
+          startUrls:[{url:category.url}],sort:'cok-satanlar',scrapeDetails:false,maxItems:10,maxItemsPerSource:10,maxConcurrency:1,
+        },weekly ? 0.009 : 0.012,budget,signal,18);
+        const positions = pazaramaCategoryPositions(category.url,read.rows);
+        const ranked = marketplaceSourceOffers(channel,market,read.rows,observedAt).map(item => {
+          const id = new URL(item.url).pathname.match(/-p-([\w-]+)\/?$/)?.[1]?.toLowerCase();
+          const demand = id && positions.get(id);
+          return demand ? { ...item, demand:[...(item.demand ?? []),demand] } : item;
+        });
+        const comparable = ranked.filter(item => hasComparableProductName(item.name,terms));
+        attempts.push(attemptStatus(provider,read,ranked,comparable));
+        offers = reportOffers(offers,comparable);
+        if (comparable.some(hasMarketEvidence)) source = provider;
+      }
+    }
+    if (channel === 'allegro' && !weekly && !signal.aborted && !offers.some(hasMarketEvidence)) {
+      const ranked = await discoverAllegroRanks(query, observedAt, budget, signal);
+      attempts.push(ranked.attempt);
+      if (ranked.listings.length) {
+        const provider = 'memo23~allegro-scraper';
+        const read = await readCappedActor(provider, {
+          startUrls:ranked.listings.slice(0,8).map(item => item.productUrl),
+          dataType:'products',market:'pl',maxItems:8,maxItemsPerQuery:2,maxPagesPerUrl:1,scrapeProductDetails:true,
+          maxDetailAgeHours:0,excludeSponsored:true,scrapeSellerContact:false,enrichEmails:false,
+        }, 0.033, budget, signal, 26);
+        const identity = (href: string) => new URL(href).pathname.match(/(?:\/oferta\/(?:.*-)?(\d+)|\/produkt\/(?:.*-)?([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}))$/i)?.slice(1).find(Boolean);
+        const direct = marketplaceSourceOffers(channel, market, read.rows, observedAt);
+        const comparable = reportOffers(offers, direct).filter(item => hasComparableProductName(item.name,terms)).map(item => {
+          const id = identity(item.url);
+          const match = id && ranked.listings.find(row => identity(row.productUrl) === id);
+          return match ? { ...item, demand:[...(item.demand ?? []),match.evidence] } : item;
+        });
+        attempts.push(attemptStatus(provider,read,direct,comparable));
+        offers = comparable;
+        if (offers.some(hasMarketEvidence)) source = provider;
+      }
     }
     const status = offers.length ? 'observed' as const : attempts.length && attempts.every(item => item.status === 'budget') ? 'budget' as const : 'unavailable' as const;
     return { channel, status, offers, source:source ?? attempts[0]?.source, attempts };
@@ -360,7 +456,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
     }));
     const places = found.flatMap(result => result.places);
     const attempts = found.flatMap(result => result.attempted).map(entry =>
-      entry.offers ? { ...entry, status:'demand-unverified' as const } : entry);
+      entry.offers ? { ...entry, status:'relation-unverified' as const } : entry);
     const status = places.length ? 'incomplete' as const : attempts.length && attempts.every(item => item.status === 'budget')
       ? 'budget' as const : 'unavailable' as const;
     return { channel, status, places, attempts };
@@ -370,23 +466,30 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
   // alternate local lookups and offer lookups across weeks.
   const earlyMaps = offline.length && weekly && week % 2 === 0 ? maps() : null;
   const online = [...primary, ...otherChannels.map(fetchChannel)];
-  const [results, localResults] = await Promise.all([Promise.all(online), Promise.all(earlyMaps ?? maps())]);
-  const locations = localResults.flatMap(result => result.places)
-    .filter((item, index, all) => all.findIndex(place => canonicalUrl(place.url) === canonicalUrl(item.url) &&
+  const mapReads = earlyMaps ?? maps();
+  const directoryRead = lookupPublisherDirectory(input.publisher, offline, selection.locations, observedAt, budget, signal, weekly);
+  const [results, localResults, directory] = await Promise.all([Promise.all(online), Promise.all(mapReads), directoryRead]);
+  const locations = [...directory.places, ...localResults.flatMap(result => result.places)]
+    .filter((item, index, all) => all.findIndex(place => normalizedText(place.name) === normalizedText(item.name) &&
+      normalizedText(place.location) === normalizedText(item.location) &&
       place.sourceChannel === item.sourceChannel && place.area === item.area) === index);
   const sources: ChannelSourceResult[] = results.map(result => {
     const verified = result.offers.filter(hasMarketEvidence).length;
     return {
       channel:result.channel, source:result.source, offers:result.offers.length, verified, attempts:result.attempts,
       status:result.status === 'observed' && !verified ? 'incomplete' : result.status,
-      marketOffers:result.offers.slice(0, 5).map(({name, url, price, currency, rating, reviewCount, promotions, contextLabel}) =>
-        ({ name, url, price, currency, rating, reviewCount, promotions, contextLabel })),
+      marketOffers:result.offers.slice(0, 5).map(({name, url, price, currency, availability, rating, reviewCount, promotions, contextLabel}) =>
+        ({ name, url, price, currency, availability, rating, reviewCount, promotions, contextLabel })),
     };
   });
   for (const result of localResults) {
     const offers = locations.filter(place => place.sourceChannel === result.channel).length;
     const source = result.attempts.find(attempt => attempt.offers > 0)?.source ?? result.attempts[0]?.source;
-    sources.push({ channel:result.channel, offers, verified:0, source, status:result.status, attempts:result.attempts });
+    const verifiedLocations = locations.filter(place => place.sourceChannel === result.channel && place.relationshipVerified).length;
+    const directoryAttempts = directory.attempts.map(attempt => attempt.status === 'verified'
+      ? { ...attempt, status:verifiedLocations ? 'verified' as const : 'relation-unverified' as const, offers:verifiedLocations } : attempt);
+    sources.push({ channel:result.channel, offers, verified:0, verifiedLocations, source:verifiedLocations ? 'Official retail directory' : source,
+      status:verifiedLocations ? 'observed' : result.status, attempts:[...result.attempts, ...directoryAttempts] });
   }
   return { offers:results.flatMap(result => result.offers), report:{ selection, locations, sources, reservedUsd:budget.reserved } };
 }
