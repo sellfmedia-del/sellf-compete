@@ -10,6 +10,7 @@ import Link from 'next/link';
 // HATA ÇÖZÜMÜ: auditType ve platform eklendi
 // YENİ: onReset fonksiyonu prop olarak eklendi
 import type { AuditReportData } from '@/src/types/audit';
+import { publicUrl } from '@/src/lib/input-validation';
 import { findAuditMarket } from '@/src/lib/audit-markets';
 
 interface Props {
@@ -50,7 +51,8 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
             ...(data.topSellers || []).map((seller, i) => new Paragraph({
               children: [
                 new TextRun({ text: `#${seller.rank || i + 1} ${seller.brand_product}`, bold: true }),
-                new TextRun({ text: `\nShare: ${seller.est_market_share} | Price: ${seller.price}` }),
+                new TextRun({ text: `\n${seller.demand ? 'Published demand: ' + seller.demand.map(item => item.label).join(' · ') : 'Share: ' + seller.est_market_share} | Price: ${seller.price}` }),
+                ...(seller.source_url ? [new TextRun({ text: `\n${seller.source_url}` })] : []),
                 new TextRun({ text: `\nAdvantage: ${seller.key_advantage}` }),
               ],
               spacing: { after: 200 }
@@ -160,13 +162,18 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
                 <div className="flex items-center gap-4">
                   <div className="w-10 h-10 shrink-0 bg-zinc-800 rounded-xl flex items-center justify-center font-black text-orange-500 italic">#{seller.rank || i + 1}</div>
                   <div>
-                    <span className="text-sm font-bold uppercase text-zinc-300 block">{seller.brand_product}</span>
+                    <span className="text-sm font-bold uppercase text-zinc-300 block">
+                      {seller.source_url && publicUrl(seller.source_url) ? <a href={seller.source_url} target="_blank" rel="noreferrer"
+                        className="underline">{seller.brand_product}</a> : seller.brand_product}
+                    </span>
+                    {seller.demand?.map(signal => publicUrl(signal.url) && <a key={signal.url + signal.label} href={signal.url}
+                      target="_blank" rel="noreferrer" className="block text-sm text-orange-300 underline">{signal.label}</a>)}
                     <span className="text-[10px] text-zinc-500 font-bold uppercase">{seller.key_advantage}</span>
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <p className="text-[10px] font-black text-zinc-500 uppercase tracking-widest">Share / Price</p>
-                  <p className="text-sm font-black italic">{seller.est_market_share} <span className="text-orange-500 mx-1">|</span> {seller.price}</p>
+                  <p className="text-[10px] font-black text-zinc-500 uppercase tracking-widest">{seller.demand ? 'Price' : 'Share / Price'}</p>
+                  <p className="text-sm font-black italic">{!seller.demand && <>{seller.est_market_share} <span className="text-orange-500 mx-1">|</span></>} {seller.price}</p>
                 </div>
               </div>
             ))}
@@ -181,6 +188,11 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
           </div>
           
           <div className="space-y-6 overflow-y-auto pr-2 flex-1">
+            {!!data.deepSentiment?.product_praises?.length && <div>
+              <h4 className="font-semibold">Product review themes</h4>
+              <p className="text-sm text-zinc-300">Positive · {data.deepSentiment.product_praises.join(', ')}</p>
+              <p className="text-sm text-zinc-300">Negative · {data.deepSentiment.product_pain_points?.join(', ')}</p>
+            </div>}
             {/* Altın Madeni: Müşteri Talepleri */}
             <div className="p-4 bg-orange-500/10 border border-orange-500/20 rounded-2xl">
               <p className="text-[10px] font-black uppercase text-orange-500 mb-2 flex items-center gap-1"><Target size={12} /> Feature Requests (Goldmine)</p>

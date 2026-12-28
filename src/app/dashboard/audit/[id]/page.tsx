@@ -1,5 +1,6 @@
 // Dosya Yolu: src/app/(dashboard)/dashboard/audit/[id]/page.tsx
 'use client';
+import { publicUrl } from '@/src/lib/input-validation';
 
 // 'import React from "react";' satırını sildik (Modern Next.js'te gerek yok)
 import { useParams, useRouter } from 'next/navigation';
@@ -178,9 +179,9 @@ export default function SingleAuditPage() {
               {parsedData.topSellers?.map((seller, idx) => (
                 <tr key={idx} className="border-b border-zinc-800/50 hover:bg-white/5 transition-colors group">
                   <td className="py-5 pl-4 text-sm font-bold text-zinc-400 group-hover:text-orange-500 transition-colors">#{seller.rank}</td>
-                  <td className="py-5 text-sm font-bold text-white pr-4">{seller.brand_product}</td>
+                  <td className="py-5 text-sm font-bold text-white pr-4">{seller.source_url && publicUrl(seller.source_url) ? <a href={seller.source_url} target="_blank" rel="noreferrer" className="underline">{seller.brand_product}</a> : seller.brand_product}</td>
                   <td className="py-5 text-sm text-zinc-400 font-medium">{seller.price}</td>
-                  <td className="py-5 text-sm text-zinc-400 font-medium">{seller.est_market_share || 'Unavailable'}</td>
+                  <td className="py-5 text-sm text-zinc-400 font-medium">{seller.demand ? seller.demand.map(signal => publicUrl(signal.url) && <a key={signal.url + signal.label} href={signal.url} target="_blank" rel="noreferrer" className="block underline">{signal.label}</a>) : seller.est_market_share || 'Unavailable'}</td>
                   <td className="py-5 text-xs text-zinc-500 font-medium max-w-xs">{seller.key_advantage}</td>
                 </tr>
               ))}

@@ -4,6 +4,8 @@ import { catalogItems } from './product-hub';
 import { buildCompetitionEvidence, hasComparableProductName, hasReviewThemes, marketAcceptsListing, MIN_VERIFIED_RIVALS, normalizedText, packFromLabel, productChannel, productTerms, selectCompetition } from './competition-evidence';
 import { isTrendyolProduct, mergeMarketplaceObservations, readPublishedMarketplaceBlock, readTrendyolListings, trendyolCompetitionCategory, trendyolCompetitionCategoryName, trendyolCompetitionProductId, trendyolCompetitionReviews } from './marketplace-competition-source';
 import type { BrandProduct } from './brand-catalog';
+import type { BrandDetails } from './brand-workspace';
+import { readChannelSelection, trendyolPreference } from './channel-selection';
 import { canonicalUrl } from './arena-data';
 import { publicUrl } from './input-validation';
 import { AccessError } from './server-access';
@@ -17,6 +19,7 @@ export type CompetitionTarget = {
   categories: string[];
   marketplaces?: string[];
   alternateUrls?: string[];
+  trendyolEnabled?: boolean;
   product: BrandProduct;
   previous_report: WeeklyReport | null;
 };
@@ -189,13 +192,54 @@ async function observeTrendyol(query: string, brand: string, known: string[], ca
   });
 }
 
+async function findTrendyolCategory(query: string, terms: string[], links: string[], market: AuditMarket, signal: AbortSignal) {
+  const productId = links.flatMap(url => trendyolCompetitionProductId(url) ?? [])[0];
+  const seed = await trendyolDataset(productId ? { productIds:[productId], maxResults:1 } :
+    { searchQueries:[query], maxResults:1 }, '0.0004', signal, '12');
+  const name = trendyolCompetitionCategoryName(seed, terms);
+  const key = name && categoryKey(name);
+  const verified = key && Object.hasOwn(verifiedTrendyolCategoryLinks, key) ? verifiedTrendyolCategoryLinks[key] : undefined;
+  const categorySearch = verified ? [] : await discoverCompetitors(query, market, ['Trendyol'], signal, true, name);
+  return { category: verified ?? rankTrendyolCategories(categorySearch, terms, links, name)[0]?.url, categorySearch };
+}
+
+export async function identifyTrendyolProduct(url: string, signal: AbortSignal) {
+  const id = trendyolCompetitionProductId(url);
+  if (!id) return undefined;
+  const rows = await trendyolDataset({ productIds:[id], maxResults:1 }, '0.008', signal, '10');
+  return readTrendyolListings(rows).find(item => trendyolCompetitionProductId(item.url) === id &&
+    !!item.collectedAt && competitionDay(Date.parse(item.collectedAt)) === competitionDay(Date.now()));
+}
+
+export async function collectTrendyolIdea(query: string) {
+  const terms = productTerms(query).slice(0, 5);
+  if (!terms.length) throw new CompetitionCoverageError('Enter a specific product name to find comparable Trendyol listings.');
+  const signal = AbortSignal.timeout(35_000);
+  const market = findAuditMarket('TR')!;
+  const { category } = await findTrendyolCategory(terms.join(' '), terms, [], market, signal);
+  const listings = await observeTrendyol(terms.join(' '), '', [], category, signal, true);
+  const today = competitionDay(Date.now());
+  const found = keepReviewedRivals(selectCompetition(null, listings.filter(item => item.collectedAt &&
+    competitionDay(Date.parse(item.collectedAt)) === today), '', terms, ['Trendyol']));
+  const evidence = buildCompetitionEvidence(found);
+  if (found.competitors.length < MIN_VERIFIED_RIVALS || !hasReviewThemes(evidence.categoryFeedback)) {
+    throw new CompetitionCoverageError('Five comparable Trendyol listings with verified demand and review coverage are required.');
+  }
+  return { competitors: found.competitors, evidence };
+}
+
+function keepReviewedRivals(found: ReturnType<typeof selectCompetition>) {
+  const competitors = found.competitors.filter(item => item.feedback?.sampled);
+  return { ...found, competitors, coverage: { ...found.coverage, verified: competitors.length } };
+}
+
 export class CompetitionCoverageError extends Error {}
 
 export async function collectWeeklyReport(job: CompetitionTarget, onDemand = false): Promise<WeeklyReport> {
   const market = findAuditMarket(job.market);
   if (!market) throw new CompetitionCoverageError('The product market could not be verified.');
   const startedAt = new Date();
-  const signal = AbortSignal.timeout(onDemand ? 35_000 : 26_000);
+  const signal = AbortSignal.timeout(onDemand ? 35_000 : 28_000);
   const initialTerms = productTerms(job.product.name, job.brand_name).slice(0, 5);
   if (!initialTerms.length) throw new CompetitionCoverageError('A product name specific enough to identify direct competitors is required.');
   const query = initialTerms.join(' ');
@@ -209,28 +253,23 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
     ...(previous?.competitors.map(item => item.url) ?? [])]
     .flatMap(value => { const url = publicUrl(value); return url?.startsWith('https:') ? [url] : []; });
   const actorLinks = [job.product_url, ...known.filter(url => canonicalUrl(url) !== canonicalUrl(job.product_url))];
-  const hasTrendyol = market.code === 'TR' && (channels.includes('Trendyol') || isTrendyolProduct(job.product_url));
+  const hasTrendyol = market.code === 'TR' && (job.trendyolEnabled ?? (channels.includes('Trendyol') || isTrendyolProduct(job.product_url)));
   const target = observeWeeklyProduct(job.product_url, signal, job.product.sku);
 
   const priorCategory = hasTrendyol ? priorTrendyolCategory(previous) : undefined;
   const needsCategory = hasTrendyol && !priorCategory;
-  const seed = needsCategory ? trendyolDataset({
-    searchQueries:[query], maxResults:1,
-  }, '0.0004', signal, '6') : Promise.resolve([]);
   const genericDiscovery = !needsCategory || onDemand && channels.some(channel => channel !== 'Trendyol')
     ? discoverCompetitors(query, market, channels, signal) : Promise.resolve([]);
-  const categoryName = trendyolCompetitionCategoryName(await seed, initialTerms);
-  const key = categoryName && categoryKey(categoryName);
-  const verifiedCategory = key && Object.hasOwn(verifiedTrendyolCategoryLinks, key) ? verifiedTrendyolCategoryLinks[key] : undefined;
-  const categorySearch = needsCategory && !verifiedCategory
-    ? await discoverCompetitors(query, market, channels, signal, true, categoryName) : [];
-  const category = priorCategory ?? verifiedCategory ?? rankTrendyolCategories(categorySearch, initialTerms, actorLinks, categoryName)[0]?.url;
+  const { category, categorySearch } = needsCategory
+    ? await findTrendyolCategory(query, initialTerms, actorLinks, market, signal)
+    : { category: priorCategory, categorySearch: [] };
   const actor = hasTrendyol ? observeTrendyol(query, job.brand_name, actorLinks, category, signal, onDemand) : Promise.resolve([]);
   const discovered = [...categorySearch, ...await genericDiscovery];
   const raw = new Map(discovered.map(item => [canonicalUrl(item.url), item.raw]));
   const candidates = [...known, ...discovered.map(item => item.url)].filter((url, index, all) => !trendyolCompetitionCategory(url) &&
     canonicalUrl(url) !== canonicalUrl(job.product_url) && all.findIndex(item => canonicalUrl(item) === canonicalUrl(url)) === index &&
-    marketAcceptsListing(url, market.code, market.amazonHost)).slice(0, 16);
+    marketAcceptsListing(url, market.code, market.amazonHost) &&
+    (job.trendyolEnabled !== false || productChannel(url) !== 'Trendyol')).slice(0, 16);
   const publicOffers = Promise.all(candidates.map(url => observeWeeklyProduct(url, signal)));
   const [own, direct, trendyol] = await Promise.all([target, publicOffers, actor]);
   const hydrate = (item: WeeklyObservation) => {
@@ -255,10 +294,17 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
   if (!product) {
     throw new CompetitionCoverageError('The product price, availability, customer ratings and public promotions could not all be verified.');
   }
-  const found = selectCompetition(product, merged.filter(item => marketAcceptsListing(item.url, market.code, market.amazonHost)),
+  const offers = selectCompetition(product, merged.filter(item => marketAcceptsListing(item.url, market.code, market.amazonHost)),
     job.brand_name, initialTerms, channels);
-  if (found.competitors.length < MIN_VERIFIED_RIVALS) {
-    throw new CompetitionCoverageError(`Only ${found.competitors.length} of ${MIN_VERIFIED_RIVALS} required rivals had verifiable sales or a published sales rank and complete offer data.`);
+  if (offers.competitors.length < MIN_VERIFIED_RIVALS) {
+    throw new CompetitionCoverageError(`Only ${offers.competitors.length} of ${MIN_VERIFIED_RIVALS} required rivals had verifiable sales or a published sales rank and complete offer data.`);
+  }
+  const found = job.trendyolEnabled === true ? keepReviewedRivals(offers) : offers;
+  if (job.trendyolEnabled === true) {
+    const offer = found.ownOffers.find(item => isTrendyolProduct(item.url));
+    if (!offer?.feedback || !hasReviewThemes(offer.feedback)) {
+      throw new CompetitionCoverageError('Positive and negative reviews could not both be verified for this Trendyol offer.');
+    }
   }
   const observedAt = product.collectedAt ? new Date(product.collectedAt) : startedAt;
   const baseline = previous && isPriorCompetitionPeriod(previous.observedAt, observedAt.getTime()) ? previous : null;
@@ -294,17 +340,26 @@ export async function refreshWeeklyReports(admin: SupabaseClient) {
   if (error || !Array.isArray(data)) throw new Error('Weekly report jobs could not be reserved.');
   const jobs = data as WeeklyJob[];
   if (!jobs.length) return { attempted: 0, ready: 0, incomplete: 0, persistErrors: 0 };
-  const { data: brands, error: brandsError } = await admin.from('compete_brands').select('id,details')
-    .in('id', [...new Set(jobs.map(job => job.brand_id))]);
-  if (brandsError) throw new Error('Weekly report channels could not be loaded.');
-  const catalogByBrand = new Map((brands ?? []).map(brand => [brand.id, {
-    channels: brand.details?.marketplaces as string[] | undefined,
+  const ids = [...new Set(jobs.map(job => job.brand_id))];
+  const [brands, preferences] = await Promise.all([
+    admin.from('compete_brands').select('id,details').in('id', ids),
+    admin.from('compete_channel_preferences').select('brand_id,product_key,selection').eq('use_case', 'products').in('brand_id', ids),
+  ]);
+  if (brands.error || preferences.error) throw new Error('Weekly report channels could not be loaded.');
+  const catalogByBrand = new Map((brands.data ?? []).map(brand => [brand.id, {
+    details: brand.details as BrandDetails,
     entries: catalogItems(Array.isArray(brand.details?.products) ? brand.details.products : []),
   }]));
+  const selectionsByProduct = new Map((preferences.data ?? []).map(row => [JSON.stringify([row.brand_id, row.product_key]), row.selection]));
   for (const job of jobs) {
     const catalog = catalogByBrand.get(job.brand_id);
-    job.marketplaces = catalog?.channels;
-    job.alternateUrls = catalog?.entries.find(item => item.urls.includes(job.product_url))?.urls;
+    const entry = catalog?.entries.find(item => item.urls.includes(job.product_url));
+    const selection = entry ? readChannelSelection(selectionsByProduct.get(JSON.stringify([job.brand_id, entry.key])), catalog?.details) : null;
+    const trendyol = trendyolPreference(selection, findAuditMarket(job.market)?.code);
+    job.trendyolEnabled = trendyol;
+    job.marketplaces = trendyol === true ? ['Trendyol'] : trendyol === false
+      ? catalog?.details.marketplaces?.filter(channel => channel !== 'Trendyol') : catalog?.details.marketplaces;
+    job.alternateUrls = entry?.urls;
   }
   let ready = 0;
   let persistErrors = 0;

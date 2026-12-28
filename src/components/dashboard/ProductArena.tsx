@@ -1,18 +1,28 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useCallback, useState, type FormEvent } from 'react';
 import { ArenaSnapshotPanel } from './ArenaSnapshotPanel';
 import { button, field, panel, ProductSource, shortDate } from './WeeklyProductReport';
 import ChannelPreferences from './ChannelPreferences';
+import { findAuditMarket } from '@/src/lib/audit-markets';
+import type { ChannelSelection } from '@/src/lib/channel-selection';
 import { amazonMarketplace } from '@/src/lib/input-validation';
 import type { Brand } from '@/src/lib/brand-workspace';
 import type { UserProduct } from '@/src/hooks/useMyProducts';
 
-export function ArenaForm({ target, categories = [], brand, productKey, demo, onScan }: {
-  target?: string; categories?: string[]; brand?: Brand; productKey?: string; demo: boolean; onScan: (record: UserProduct) => void;
+export function ArenaForm({ target, categories = [], brand, productKey, demo, onScan, title }: {
+  target?: string; categories?: string[]; brand?: Brand; productKey?: string; demo: boolean; onScan: (record: UserProduct) => void; title?: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const market = findAuditMarket(brand?.details.market)?.code;
+  const canUseTrendyol = !market || market === 'TR';
+  const [platform, setPlatform] = useState(() => target && amazonMarketplace(target) ? 'amazon'
+    : canUseTrendyol && (!target || /^https?:\/\/(www\.)?trendyol\.com\//i.test(target)) ? 'trendyol' : 'website');
+  const applySavedSource = useCallback((selection: ChannelSelection) => {
+    if (canUseTrendyol && selection.market === 'TR' && selection.channels.includes('trendyol')) setPlatform('trendyol');
+  }, [canUseTrendyol]);
+
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -25,7 +35,7 @@ export function ArenaForm({ target, categories = [], brand, productKey, demo, on
       const response = await fetch('/api/arena/initialize', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          productLink: target ?? form.get('productLink'), platform: form.get('platform'), category: form.get('category'),
+          productLink: target ?? form.get('productLink'), platform, category: form.get('category'), brandId:brand?.id,
           competitorBrands: lists('competitorBrands'), competitorProducts: lists('competitorProducts'),
         }),
       });
@@ -37,17 +47,15 @@ export function ArenaForm({ target, categories = [], brand, productKey, demo, on
     } finally { setBusy(false); }
   }
 
-  const defaultPlatform = target && amazonMarketplace(target) ? 'amazon'
-    : target && /^https?:\/\/(www\.)?trendyol\.com\//i.test(target) ? 'trendyol' : 'website';
   return <details className={panel}>
-    <summary className="cursor-pointer text-sm font-semibold">{target ? 'Run first Arena scan' : 'Scan a product by link'}</summary>
+    <summary className="cursor-pointer text-sm font-semibold">{title ?? (target ? 'Run first Arena scan' : 'Scan a product by link')}</summary>
     <ChannelPreferences className={panel + ' mt-4'} brand={brand} productKey={productKey}
-      useCase="arena" title="Arena channels" demo={demo} />
+      useCase="arena" title="Arena channels" demo={demo} market={market} onSavedSelection={applySavedSource} />
     <form onSubmit={submit} className="mt-4 space-y-3">
       <fieldset className="grid gap-3 sm:grid-cols-2" disabled={busy || demo}>
         {!target && <label className="sm:col-span-2">Product link<input type="url" name="productLink" required maxLength={2000} className={field} /></label>}
-        <label>Current scan source<select name="platform" className={field} defaultValue={target ? defaultPlatform : 'trendyol'}>
-          <option value="trendyol">Trendyol</option><option value="amazon">Amazon</option><option value="website">Website</option>
+        <label>Current scan source<select name="platform" className={field} value={platform} onChange={event => setPlatform(event.target.value)}>
+          {canUseTrendyol && <option value="trendyol">Trendyol</option>}<option value="amazon">Amazon</option><option value="website">Website</option>
         </select></label>
         <label>Product category
           <input name="category" className={field} defaultValue={categories.length === 1 ? categories[0] : ''} list={target ? 'arena-categories' : undefined} required maxLength={500} />
@@ -87,7 +95,7 @@ export default function ProductArena({ records, canScan, brand, productKey, demo
     setError('');
     try {
       const response = await fetch('/api/arena/update', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ productId: primary.id }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ productId: primary.id, brandId:brand?.id }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'The Arena scan could not be updated.');
@@ -115,7 +123,10 @@ export default function ProductArena({ records, canScan, brand, productKey, demo
       </div>
       {canScan && <button className={button} type="button" onClick={update} disabled={busy || demo}>{busy ? 'Working…' : 'Refresh Arena · 1 Audit credit'}</button>}
     </div>
-    {canScan && <ChannelPreferences brand={brand} productKey={productKey} useCase="arena" title="Arena channels" demo={demo} />}
+    {canScan && primary && primary.platform.toLowerCase() !== 'trendyol' && findAuditMarket(brand?.details.market)?.code === 'TR'
+      ? <ArenaForm target={primary.product_link} categories={brand?.details.categories} brand={brand} productKey={productKey}
+          demo={demo} title="Start a separate Trendyol scan" onScan={replaceProduct} />
+      : canScan && <ChannelPreferences brand={brand} productKey={productKey} useCase="arena" title="Arena channels" demo={demo} />}
     {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
     {selected?.snapshot ? <>
       <div className="flex flex-wrap items-end gap-3">

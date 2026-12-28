@@ -105,7 +105,7 @@ function withMocks(relative, mocks) {
   mod.filename = filename;
   mod.paths = module.paths;
   const requireOriginal = mod.require.bind(mod);
-  mod.require = key => Object.hasOwn(mocks,key) ? mocks[key] : requireOriginal(key);
+  mod.require = key => Object.hasOwn(mocks,key) ? mocks[key] : requireOriginal(key.startsWith('@/') ? require('node:path').resolve(__dirname, '..', key.slice(2)) : key);
   require.extensions['.ts'](mod,filename);
   return mod.exports;
 }
@@ -229,7 +229,9 @@ test('a weekly batch skips stopped watches and makes at most one basic search fo
   const job={brand_id:'brand',product_url:listing,week_start:'2026-12-28',claim_id:'confirmed',brand_name:'Example',market:'GB',
     categories:['Linen'],product:{name:'Linen cover',sku:'LC-1'},previous_report:null};
   const reports=[];
-  const admin={from: () => ({ select: () => ({ in: async () => ({ data: [{ id: 'brand', details: { marketplaces: ['amazon.co.uk'] } }] }) }) }),
+  const admin={from: table => ({ select: () => table === 'compete_channel_preferences'
+    ? { eq: () => ({ in: async () => ({ data: [] }) }) }
+    : { in: async () => ({ data: [{ id: 'brand', details: { marketplaces: ['amazon.co.uk'] } }] }) } }),
     rpc:async (name,args)=>{
     if (name==='compete_weekly_claim') return {data:[job,{...job,claim_id:'stopped'}]};
     if (name==='compete_weekly_run_allowed') return {data:args.p_claim==='confirmed'};
@@ -456,6 +458,7 @@ test('on-demand API only starts a claimed tracked report and verifies the existi
   let baseline;
   const admin = {
     from: table => {
+      if (table === 'compete_channel_preferences') return { select: () => ({ match: () => ({ maybeSingle: async () => ({ data:null }) }) }) };
       assert.equal(table, 'compete_weekly_settings');
       return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { tracked: tracksProduct ? [listing] : [] } }) }) }) };
     },

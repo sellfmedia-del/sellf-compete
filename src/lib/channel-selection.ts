@@ -73,3 +73,7 @@ export function readChannelSelection(value: unknown, brand?: ChannelBrand): Chan
   }
   return { market, channels, locations };
 }
+
+export function trendyolPreference(selection: ChannelSelection | null | undefined, market: string | undefined) {
+  return market === 'TR' && selection?.market === 'TR' ? selection.channels.includes('trendyol') : undefined;
+}

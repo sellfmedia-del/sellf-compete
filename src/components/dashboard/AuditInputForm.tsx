@@ -1,8 +1,8 @@
 'use client';
-import { useState, useRef } from 'react';
+import { useState, useRef, useCallback } from 'react';
 import { FileUp, ArrowLeft, Zap, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
 import { AUDIT_MARKETS, auditChannels, auditTargetError, findAuditMarket, type AuditChannel, type AuditFormData, type AuditType } from '@/src/lib/audit-markets';
-import { CHANNEL_MARKETS } from '@/src/lib/channel-selection';
+import { CHANNEL_MARKETS, type ChannelSelection } from '@/src/lib/channel-selection';
 import type { Brand } from '@/src/lib/brand-workspace';
 import ChannelPreferences from './ChannelPreferences';
 
@@ -27,6 +27,10 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
   const market = findAuditMarket(marketCode);
   const channels = market ? auditChannels(market) : [];
 
+  const applySavedSource = useCallback((selection: ChannelSelection) => {
+    if (selection.market === 'TR' && selection.channels.includes('trendyol')) setPlatform('Trendyol');
+  }, []);
+
   function changeMarket(code: string) {
     const selected = findAuditMarket(code);
     setMarketCode(code);
@@ -48,7 +52,7 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
       return;
     }
     setTargetError('');
-    onStart({ url: target, platform, market: market.code, documentContent });
+    onStart({ url: target, platform, market: market.code, documentContent, brandId: brand?.id });
   }
   
   // YENİ STATES: Dosya yönetimi ve metin çıkarma durumları
@@ -144,7 +148,7 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
           </label>
         </div>
         {CHANNEL_MARKETS.some(option => option.code === marketCode) && <ChannelPreferences key={marketCode}
-          brand={brand} useCase="audit" title="Quick Audit channels" market={marketCode} demo={demo} />}
+          brand={brand} useCase="audit" title="Quick Audit channels" market={marketCode} demo={demo} onSavedSelection={applySavedSource} />}
         <div className="space-y-4">
           <h3 className="text-3xl font-black tracking-tighter uppercase italic">
             {type === 'product' ? (platform === 'Physical Store' ? 'Describe the Store or Product' : 'Paste Product URL') : 'Describe Your Vision'}

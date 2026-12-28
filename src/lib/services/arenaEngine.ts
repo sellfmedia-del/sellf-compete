@@ -1,5 +1,6 @@
 // Dosya Yolu: src/services/arenaEngine.ts
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import { runTrendyolArena, type TrendyolCatalogTarget } from './trendyol-reports';
 import { canonicalUrl, compareObservation, emptyObservation, normalizeMarketplaceDataset, type ArenaSnapshot } from '../arena-data';
 
 const genAI = new GoogleGenerativeAI(process.env.GOOGLE_GENERATIVE_AI_API_KEY!);
@@ -10,8 +11,13 @@ export async function runArenaEngine(
   category: string, 
   competitorBrands: string[], 
   competitorProducts: string[],
-  previousData: unknown = null
+  previousData: unknown = null,
+  target?: TrendyolCatalogTarget
 ): Promise<ArenaSnapshot> {
+  if (platform.toLowerCase() === 'trendyol') {
+    const previous = previousData && typeof previousData === 'object' ? previousData as Partial<ArenaSnapshot> : {};
+    return runTrendyolArena(productLink, category, competitorBrands, competitorProducts, previous, target);
+  }
   let scrapedData = "";
   let marketResearch = "";
   let marketplaceRows: unknown[] = [];
@@ -31,17 +37,6 @@ export async function runArenaEngine(
   let inputPayload = {};
 
   switch (safePlatform) {
-    case 'trendyol':
-      actorId = "fatihtahta~trendyol-scraper";
-      inputPayload = {
-        "startUrls": allTargetUrls, 
-        "limit": 20, 
-        "getReviews": true, 
-        "getQna": false,
-        "couponsOnly": false
-      };
-      break;
-    
     case 'amazon':
       actorId = "junglee~free-amazon-product-scraper"; 
       inputPayload = { 
@@ -98,7 +93,7 @@ export async function runArenaEngine(
     let tavilyQuery = "";
     const brandsContext = competitorBrands.length > 0 ? `Target Brands: ${competitorBrands.join(', ')}.` : '';
     
-    if (safePlatform === 'trendyol' || safePlatform === 'amazon') {
+    if (safePlatform === 'amazon') {
       tavilyQuery = `${platform} ${category} market trends, top selling specific competitor products, annual sales volume, customer feature requests and complaints ${currentYear}. ${brandsContext}`;
     } else {
       tavilyQuery = `"${category}" category Turkey market size (TAM), top traffic competitor websites, customer complaints and digital market share ${currentYear}. ${brandsContext}`;
@@ -125,7 +120,7 @@ export async function runArenaEngine(
     console.error("Tavily Error:", error);
   }
 
-  const directMarketplace = safePlatform === 'trendyol' || safePlatform === 'amazon';
+  const directMarketplace = safePlatform === 'amazon';
   const observations = directMarketplace ? normalizeMarketplaceDataset(marketplaceRows, observedAt) : [];
   const match = (url: string) => observations.find(row => canonicalUrl(row.source_url) === canonicalUrl(url) && row.data_status === 'observed');
   if (directMarketplace && !match(productLink)) {

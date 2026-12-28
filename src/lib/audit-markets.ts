@@ -4,7 +4,7 @@ import { AMAZON_MARKETPLACES, amazonMarketplace, publicUrl } from './input-valid
 export type AuditMarket = { code: string; label: string; amazonHost?: string };
 export type AuditType = 'product' | 'idea';
 export type AuditChannel = 'Trendyol' | 'Amazon' | 'My Website' | 'N11' | 'Physical Store' | 'General';
-export type AuditFormData = { url: string; platform: AuditChannel; market: string; documentContent: string };
+export type AuditFormData = { url: string; platform: AuditChannel; market: string; documentContent: string; brandId?: string };
 
 const countryNames = new Intl.DisplayNames('en', { type: 'region' });
 const marketCodes = [...new Set([...BRAND_MARKETS.map(market => market.code), ...Object.keys(AMAZON_MARKETPLACES)])];

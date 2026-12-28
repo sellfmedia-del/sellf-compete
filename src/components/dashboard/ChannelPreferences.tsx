@@ -9,7 +9,7 @@ import { button, panel } from './competition-report-ui';
 type Result = { selection?: unknown; error?: string };
 const endpoint = '/api/channel-preferences';
 
-export default function ChannelPreferences({ brand, useCase, title, productKey = '', market, demo, oneTime, className = panel }: {
+export default function ChannelPreferences({ brand, useCase, title, productKey = '', market, demo, oneTime, className = panel, onSavedSelection, onOneTimeSelection, oneTimeMarket }: {
   brand?: Brand;
   useCase: ChannelPreferenceUse;
   title: string;
@@ -18,6 +18,9 @@ export default function ChannelPreferences({ brand, useCase, title, productKey =
   demo?: boolean;
   oneTime?: boolean;
   className?: string;
+  onSavedSelection?: (selection: ChannelSelection) => void;
+  onOneTimeSelection?: (selection: ChannelSelection | null) => void;
+  oneTimeMarket?: string;
 }) {
   const brandId = brand?.id ?? '';
   const params = new URLSearchParams({ brandId, useCase, productKey }).toString();
@@ -34,7 +37,8 @@ export default function ChannelPreferences({ brand, useCase, title, productKey =
   const defaultSelection = defaultChannelSelection(brand?.details, market);
   const saved = !market || market === persisted?.market ? persisted : null;
   const selection = draft ?? saved ?? defaultSelection;
-  const oneTimeSelection = once ?? saved ?? defaultSelection;
+  const oneTimeSelection = once ?? (oneTimeMarket && saved?.market !== oneTimeMarket ? null : saved) ??
+    defaultChannelSelection(brand?.details, oneTimeMarket ?? market);
   const loading = loaded !== selectedKey;
   const incompleteLocation = hasOfflineChannel(selection.channels) && !selection.locations.length;
 
@@ -42,14 +46,19 @@ export default function ChannelPreferences({ brand, useCase, title, productKey =
     const controller = new AbortController();
     async function load() {
       try {
+        let stored: ChannelSelection | null;
         if (localOnly) {
           const raw = window.sessionStorage.getItem(storageKey);
-          if (!controller.signal.aborted) setPersisted(readChannelSelection(raw && JSON.parse(raw)));
+          stored = readChannelSelection(raw && JSON.parse(raw));
         } else {
           const response = await fetch(`${endpoint}?${params}`, { signal: controller.signal, cache: 'no-store' });
           const result: Result = await response.json();
           if (!response.ok) throw new Error(result.error ?? 'Could not load channel preferences.');
-          if (!controller.signal.aborted) setPersisted(readChannelSelection(result.selection));
+          stored = readChannelSelection(result.selection);
+        }
+        if (!controller.signal.aborted) {
+          setPersisted(stored);
+          if (stored && (!market || stored.market === market)) onSavedSelection?.(stored);
         }
       } catch (cause) {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Could not load channel preferences.');
@@ -59,7 +68,7 @@ export default function ChannelPreferences({ brand, useCase, title, productKey =
     }
     void Promise.resolve().then(load);
     return () => controller.abort();
-  }, [localOnly, params, selectedKey, storageKey]);
+  }, [localOnly, market, onSavedSelection, params, selectedKey, storageKey]);
 
   async function save() {
     const valid = readChannelSelection(selection);
@@ -79,6 +88,7 @@ export default function ChannelPreferences({ brand, useCase, title, productKey =
         if (!response.ok) throw new Error(result.error ?? 'Could not save channel preferences.');
       }
       setPersisted(valid);
+      onSavedSelection?.(valid);
       setDraft(null);
       setNotice('Channel preferences saved.');
     } catch (cause) {
@@ -89,7 +99,7 @@ export default function ChannelPreferences({ brand, useCase, title, productKey =
   return <details className={className}>
     <summary className="cursor-pointer text-sm font-semibold">{title}</summary>
     <div className="mt-3 space-y-4">
-      <p className="text-sm text-zinc-400">These selections will apply when the new data sources are connected.</p>
+      <p className="text-sm text-zinc-400">Trendyol is connected for Türkiye. Other saved preferences will apply as their sources are connected.</p>
       <ChannelSelectionFields key={selection.market} value={selection} fixedMarket={market !== undefined}
         disabled={loading || saving} savedLocations={savedChannelLocations(selection.market, brand?.details)}
         update={value => { setDraft(value); setNotice(''); setError(''); }} />
@@ -101,9 +111,9 @@ export default function ChannelPreferences({ brand, useCase, title, productKey =
       {oneTime && <details className="border-t border-zinc-800 pt-3">
         <summary className="cursor-pointer text-sm font-semibold">One-time report channels</summary>
         <div className="mt-3 space-y-3">
-          <ChannelSelectionFields key={oneTimeSelection.market} value={oneTimeSelection} update={setOnce}
+          <ChannelSelectionFields key={oneTimeSelection.market} value={oneTimeSelection} fixedMarket={!!oneTimeMarket} update={value => { setOnce(value); onOneTimeSelection?.(value); }}
             savedLocations={savedChannelLocations(oneTimeSelection.market, brand?.details)} />
-          {once && <button className={button} type="button" onClick={() => setOnce(null)}>Use weekly channels</button>}
+          {once && <button className={button} type="button" onClick={() => { setOnce(null); onOneTimeSelection?.(null); }}>Use weekly channels</button>}
         </div>
       </details>}
     </div>

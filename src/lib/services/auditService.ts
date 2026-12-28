@@ -2,6 +2,8 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { amazonMarketplace, publicUrl } from '../input-validation';
 import { normalizeMarketplaceDataset, normalizeMarketplaceItem } from '../arena-data';
+import { runTrendyolAudit, type TrendyolCatalogTarget } from './trendyol-reports';
+import { CompetitionCoverageError } from '../weekly-competition-server';
 import type { AuditChannel, AuditMarket, AuditType } from '../audit-markets';
 
 const genAI = new GoogleGenerativeAI(process.env.GOOGLE_GENERATIVE_AI_API_KEY!);
@@ -9,7 +11,15 @@ const genAI = new GoogleGenerativeAI(process.env.GOOGLE_GENERATIVE_AI_API_KEY!);
 export class AuditSourceError extends Error {}
 
 // YENİ ÖZELLİK: documentContent ve language (TR/EN) parametreleri eklendi
-export async function runAuditEngine(url: string, type: AuditType, platform: AuditChannel, market: AuditMarket, documentContent: string = "", language: string = "English") {
+export async function runAuditEngine(url: string, type: AuditType, platform: AuditChannel, market: AuditMarket, documentContent: string = "", language: string = "English", target?: TrendyolCatalogTarget) {
+  if (platform === 'Trendyol') {
+    if (market.code !== 'TR') throw new AuditSourceError('Trendyol is available for Türkiye.');
+    try { return await runTrendyolAudit(url, type, documentContent, language, target); }
+    catch (error) {
+      if (error instanceof CompetitionCoverageError) throw new AuditSourceError(error.message);
+      throw error;
+    }
+  }
   let scrapedData = "";
   let searchResearch = "";
   
@@ -49,26 +59,6 @@ export async function runAuditEngine(url: string, type: AuditType, platform: Aud
   let inputPayload = {};
 
   switch (safePlatform) { // safePlatform kullanıyoruz
-    case 'trendyol':
-      actorId = "fatihtahta~trendyol-scraper";
-      // Dinamik Kategori URL'si oluşturma
-      const trendyolSearchUrl = `https://www.trendyol.com/sr?q=${encodeURIComponent(searchQuery)}`;
-      
-      // LİNK VARSA: Hem ürünü hem kategoriyi çek. LİNK YOKSA (FİKİR): Sadece kategoriyi çek.
-      // HATA ÇÖZÜMÜ: Trendyol JSON yapısı object değil, direkt string dizisi (array of strings) ister.
-      const trendyolUrls = isUrl 
-        ? [targetInput, trendyolSearchUrl] 
-        : [trendyolSearchUrl];
-
-      inputPayload = {
-        "startUrls": trendyolUrls,
-        "limit": 20, // HATA ÇÖZÜMÜ: 10 kaliteli rakip bulabilmek için havuzu 30'a çıkardık
-        "getReviews": true, // Sentiment analizi için açtık
-        "getQna": false,
-        "couponsOnly": false
-      };
-      break;
-    
     case 'amazon':
       actorId = "junglee~free-amazon-product-scraper"; 
       const amazonSearchUrl = `https://www.${amazonHost}/s?k=${encodeURIComponent(searchQuery)}`;
@@ -131,7 +121,7 @@ export async function runAuditEngine(url: string, type: AuditType, platform: Aud
     let tavilyQuery = "";
     let includeAnswer = false;
 
-    if (platform === 'Trendyol' || platform === 'Amazon' || platform === 'N11') {
+    if (platform === 'Amazon' || platform === 'N11') {
       // Pazar yerleri için makro ekonomi ve kullanıcı talepleri (feature requests) eklendi
       const searchContext = isUrl ? `${searchQuery} category market analysis` : `${searchQuery} product market trends`;
       const marketplace = platform === 'N11' ? 'n11.com' : amazonHost ?? platform;

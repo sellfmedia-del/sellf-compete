@@ -74,7 +74,7 @@ export function productTerms(name: string, brand = '') {
 export function hasComparableProductName(name: string, terms: string[]) {
   const words = productTerms(name);
   const available = new Set(words);
-  const conflictingForms = ['pekmez', 'surup', 'syrup', 'macun', 'toz', 'powder', 'kurusu', 'candy', 'recel'];
+  const conflictingForms = ['pekmez', 'surup', 'surubu', 'syrup', 'macun', 'toz', 'powder', 'kurusu', 'candy', 'recel'];
   if (terms.length === 2 && terms[1] === 'ozu') {
     if (words[words.indexOf(terms[0]) + 1] !== 'ozu') return false;
     if (/\d\s*(?:kg|g|gr|gram|ml|l)\b[^+]*\+\s*[^+]*\d\s*(?:kg|g|gr|gram|ml|l)\b/i.test(name)) return false;
@@ -204,25 +204,26 @@ function sameVariant(main: WeeklyObservation, item: WeeklyObservation, terms: st
     hasComparableProductName(item.name, terms);
 }
 
-export function selectCompetition(main: WeeklyObservation, list: WeeklyObservation[], brand: string, terms: string[], channels: string[]) {
-  const owned = new Map<string, WeeklyObservation>([[productChannel(main.url), main]]);
+export function selectCompetition(main: WeeklyObservation | null, list: WeeklyObservation[], brand: string, terms: string[], channels: string[]) {
+  const owned = new Map<string, WeeklyObservation>(main ? [[productChannel(main.url), main]] : []);
+  const currency = main ? main.currency : 'TRY';
   const selected = new Map<string, WeeklyObservation>();
   let relevant = 0;
   for (const item of list) {
-    if (canonicalUrl(item.url) === canonicalUrl(main.url)) continue;
+    if (canonicalUrl(item.url) === canonicalUrl(main?.url)) continue;
     const channel = productChannel(item.url);
     if (channel !== 'Website' && channels.length && !channels.includes(channel)) continue;
     if (!item.brand || !hasComparableProductName(item.name, terms)) continue;
-    if (sameVariant(main, item, terms, brand)) {
-      if (!owned.has(channel) && fullOffer(item, main.currency)) owned.set(channel, item);
+    if (main && sameVariant(main, item, terms, brand)) {
+      if (!owned.has(channel) && fullOffer(item, currency)) owned.set(channel, item);
       continue;
     }
     const itemBrand = normalizedText(item.brand);
-    if (itemBrand === normalizedText(brand) || itemBrand === normalizedText(main.brand ?? brand)) continue;
-    if (main.netContent && item.netContent && main.netContent.unit !== item.netContent.unit &&
+    if (itemBrand === normalizedText(brand) || itemBrand === normalizedText(main?.brand ?? brand)) continue;
+    if (main?.netContent && item.netContent && main.netContent.unit !== item.netContent.unit &&
       [main.netContent.unit, item.netContent.unit].includes('item')) continue;
     relevant++;
-    if (!fullOffer(item, main.currency) || !hasMarketEvidence(item)) continue;
+    if (!fullOffer(item, currency) || !hasMarketEvidence(item)) continue;
     const identity = [itemBrand, productTerms(item.name, item.brand).sort().join(' ')].join('|');
     if (!selected.has(identity) && ![...selected.values()].some(old => old.gtin && item.gtin === old.gtin)) selected.set(identity, item);
   }
@@ -277,7 +278,7 @@ export function buildCompetitionEvidence(current: ReturnType<typeof selectCompet
     .map(item => canonicalUrl(item.url)));
   let matchedRivals = 0;
   const tracked = ownOffers[0];
-  const trackedPrice = comparableWindow && canonicalUrl(tracked.url) === canonicalUrl(previous?.product.url) && priceComparable(tracked, previous?.product);
+  const trackedPrice = comparableWindow && !!tracked && canonicalUrl(tracked.url) === canonicalUrl(previous?.product.url) && priceComparable(tracked, previous?.product);
   if (comparableWindow) {
     for (const item of trendListings) {
       const key = canonicalUrl(item.url);
