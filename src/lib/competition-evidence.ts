@@ -68,18 +68,21 @@ export function productTerms(name: string, brand = '') {
   let clean = normalizedText(name);
   const brandName = normalizedText(brand).trim();
   if (brandName && clean.includes(brandName)) clean = clean.replace(brandName, ' ');
-  return [...new Set((clean.match(/[a-z]+[a-z0-9]*/g) ?? []).filter(term => term.length > 1 && !stopwords.has(term)))];
+  clean = clean.replace(/\b(\d+)\s+w(?:atts?)?\b/g, '$1w');
+  return [...new Set((clean.match(/\b\d+w\b|[a-z]+[a-z0-9]*/g) ?? []).filter(term => term.length > 1 && !stopwords.has(term)))];
 }
 
 export function hasComparableProductName(name: string, terms: string[]) {
-  const words = productTerms(name);
+  const chargerTerms = new Set(['sarj', 'chargeur', 'caricatore', 'ladegerat', 'carregador', 'ladowarka']);
+  const term = (word: string) => chargerTerms.has(word) ? 'charger' : word;
+  const words = productTerms(name).map(term);
   const available = new Set(words);
   const conflictingForms = ['pekmez', 'surup', 'surubu', 'syrup', 'macun', 'toz', 'powder', 'kurusu', 'candy', 'recel'];
   if (terms.length === 2 && terms[1] === 'ozu') {
     if (words[words.indexOf(terms[0]) + 1] !== 'ozu') return false;
     if (/\d\s*(?:kg|g|gr|gram|ml|l)\b[^+]*\+\s*[^+]*\d\s*(?:kg|g|gr|gram|ml|l)\b/i.test(name)) return false;
   }
-  return terms.length > 0 && terms.every(term => available.has(term)) &&
+  return terms.length > 0 && terms.every(word => available.has(term(word))) &&
     !conflictingForms.some(form => available.has(form) && !terms.includes(form));
 }
 
@@ -111,6 +114,15 @@ export function demandFromText(text: string, url: string): DemandEvidence | unde
   if (enRank && amazonMarketplace(url)) {
     const position = publicInteger(enRank[1]);
     if (position) return { kind: 'rank', position, scope: enRank[2].trim(), metric: 'bestselling', url };
+  }
+  if (productChannel(url) === 'Walmart Marketplace') {
+    // A product-scoped publisher badge may contain subscription or promotion copy after the count.
+    const badge = clean.match(/^([\d,.]+)([km])?\s*(\+)? bought since yesterday(?=\s|[,!.]|$)/i);
+    const scale = badge?.[2] === 'k' ? 1000 : badge?.[2] === 'm' ? 1_000_000 : 1;
+    const units = badge && (scale === 1 ? publicInteger(badge[1]) : Number(badge[1].replaceAll(',', '')) * scale);
+    if (badge && units && Number.isSafeInteger(units)) {
+      return { kind:'sales', units, atLeast:!!badge[3], period:'Since yesterday', url };
+    }
   }
   const english = clean.match(/^([\d,.]+)([kKmM])?\s*(\+)?\s+bought in (?:the )?past (month|week)\b/);
   const turkish = clean.match(/^son\s+(\d{1,3})\s+gunde\s+([\d.]+)\s*(\+)?\s*(?:adet\s+)?(?:satildi|satin alindi)\b/);

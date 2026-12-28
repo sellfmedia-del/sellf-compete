@@ -4,6 +4,7 @@ import { BlockList, isIPv4 } from 'node:net';
 import { checkServerIdentity } from 'node:tls';
 import { demandFromText, feedbackFromReviews, packFromLabel } from './competition-evidence';
 import { publicUrl } from './input-validation';
+import type { SourceAttempt } from './channel-report-evidence';
 import type { Availability, WeeklyObservation } from './weekly-competition';
 
 const privateAddresses = new BlockList();
@@ -235,7 +236,8 @@ function getDocument(url: URL, address: string, signal: AbortSignal): Promise<Do
   });
 }
 
-export async function observeWeeklyProduct(link: string, signal: AbortSignal, sku?: string): Promise<WeeklyObservation | null> {
+export async function observeWeeklyProduct(link: string, signal: AbortSignal, sku?: string,
+  diagnostic?: (attempt: SourceAttempt) => void): Promise<WeeklyObservation | null> {
   try {
     let next = link;
     for (let redirects = 0; redirects <= 2; redirects++) {
@@ -246,10 +248,17 @@ export async function observeWeeklyProduct(link: string, signal: AbortSignal, sk
       const addresses = await lookup(url.hostname, { family: 4, all: true });
       if (signal.aborted || !addresses.length || addresses.some(item => !isPublicProductAddress(item.address))) return null;
       const response = await getDocument(url, addresses[0].address, signal);
-      if (!response) return null;
-      if ('body' in response) return readWeeklyProduct(response.body, url, sku);
+      if (!response) break;
+      if ('body' in response) {
+        const blocked = /^[\s\S]{0,5000}<title[^>]*>\s*(?:robot or human\?|access denied|attention required)/i.test(response.body);
+        const offer = !blocked ? readWeeklyProduct(response.body, url, sku) : null;
+        diagnostic?.({ source:'Public product page', status:offer ? 'demand-unverified' : blocked ? 'request-failed' : 'unparsed',
+          rows:blocked ? 0 : 1, offers:offer ? 1 : 0 });
+        return offer;
+      }
       next = new URL(response.redirect, url).href;
     }
   } catch { /* Unreachable or unverified product pages are skipped. */ }
+  diagnostic?.({ source:'Public product page', status:signal.aborted ? 'cancelled' : 'request-failed', rows:0, offers:0 });
   return null;
 }

@@ -24,10 +24,18 @@ export class ReportBudget {
   }
 }
 
-export async function runCappedActor(actor: string, input: object, dollars: number, budget: ReportBudget,
-  signal: AbortSignal, seconds: number): Promise<unknown[]> {
+export type ActorRead = {
+  status: 'rows' | 'empty' | 'request-failed' | 'invalid-response' | 'budget' | 'unconfigured' | 'cancelled';
+  rows: unknown[];
+  httpStatus?: number;
+};
+
+export async function readCappedActor(actor: string, input: object, dollars: number, budget: ReportBudget,
+  signal: AbortSignal, seconds: number): Promise<ActorRead> {
   const key = process.env.APIFY_API_TOKEN;
-  if (!key || signal.aborted || !budget.reserve(dollars)) return [];
+  if (!key) return { status:'unconfigured', rows:[] };
+  if (signal.aborted) return { status:'cancelled', rows:[] };
+  if (!budget.reserve(dollars)) return { status:'budget', rows:[] };
   const options = new URLSearchParams({
     maxTotalChargeUsd: String(dollars), timeout: String(seconds),
     restartOnError: 'false', forcePermissionLevel: 'LIMITED_PERMISSIONS',
@@ -39,14 +47,21 @@ export async function runCappedActor(actor: string, input: object, dollars: numb
     });
     if (!response.ok) {
       console.warn('Competition source request failed', { source:actor,status:response.status });
-      return [];
+      return { status:'request-failed', rows:[], httpStatus:response.status };
     }
-    const rows: unknown = await response.json();
-    return Array.isArray(rows) ? rows.slice(0, 200) : [];
+    const payload: unknown = await response.json().catch(() => null);
+    if (!Array.isArray(payload)) return { status:'invalid-response', rows:[] };
+    const rows = payload.slice(0, 200);
+    return { status:rows.length ? 'rows' : 'empty', rows };
   } catch {
     console.warn('Competition source did not respond', { source:actor,timedOut:signal.aborted });
-    return [];
+    return { status:signal.aborted ? 'cancelled' : 'request-failed', rows:[] };
   }
+}
+
+export async function runCappedActor(actor: string, input: object, dollars: number, budget: ReportBudget,
+  signal: AbortSignal, seconds: number): Promise<unknown[]> {
+  return (await readCappedActor(actor, input, dollars, budget, signal, seconds)).rows;
 }
 
 // Flash-Lite, with minimal thinking. The reservation includes the maximum input and response.

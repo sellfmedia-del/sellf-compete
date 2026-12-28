@@ -15,12 +15,22 @@ export type LocalCompetitor = {
   feedback?: Feedback;
 };
 
+export type SourceAttempt = {
+  source: string;
+  status: 'verified' | 'demand-unverified' | 'no-comparable-offers' | 'empty' | 'unparsed' |
+    'request-failed' | 'invalid-response' | 'budget' | 'unconfigured' | 'cancelled';
+  rows: number;
+  offers: number;
+  httpStatus?: number;
+};
+
 export type ChannelSourceResult = {
   channel: string;
   status: 'observed' | 'incomplete' | 'unavailable' | 'budget';
   offers: number;
   verified: number;
   source?: string;
+  attempts?: SourceAttempt[];
   marketOffers?: Pick<WeeklyObservation, 'name' | 'url' | 'price' | 'currency' | 'rating' | 'reviewCount' | 'promotions' | 'contextLabel'>[];
 };
 

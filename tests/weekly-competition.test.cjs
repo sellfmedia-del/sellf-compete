@@ -947,3 +947,71 @@ test('mixed-channel actors and failed attempts all use the same hard weekly rese
     else process.env.APIFY_API_TOKEN = key;
   }
 });
+
+test('published local currency symbols and Walmart badge suffixes are normalized without accepting search rank', () => {
+  const { findAuditMarket } = require('../src/lib/audit-markets.ts');
+  const { marketplaceSourceOffers } = require('../src/lib/verified-channel-sources.ts');
+  const { hasComparableProductName, productTerms } = require('../src/lib/competition-evidence.ts');
+  const observed = new Date('2026-12-28T13:00:00Z');
+  for (const [code, host, symbol, iso] of [
+    ['TR', 'amazon.com.tr', 'TL', 'TRY'], ['FR', 'amazon.fr', '€', 'EUR'], ['GB', 'amazon.co.uk', '£', 'GBP'],
+  ]) {
+    const [offer] = marketplaceSourceOffers(host, findAuditMarket(code), [{
+      title:'USB Charger 65W', brand:'Example', url:`https://www.${host}/dp/B012345678`, loadedCountryCode:code,
+      price:{value:99,currency:symbol}, inStock:true, stars:'4.5', reviewsCount:'100',
+      bestsellerRanks:[{ rank:12, category:'Chargers', url:`https://www.${host}/gp/bestsellers/pc/` }],
+    }], observed);
+    assert.equal(offer.currency, iso);
+    assert.equal(offer.demand[0].position, 12);
+  }
+  const [badge, badgeOnly] = marketplaceSourceOffers('walmart-marketplace', findAuditMarket('US'), [
+    {name:'Spring water',url:'https://www.walmart.com/ip/17551105035',price:1.47,currency:'USD',
+      boughtSinceYesterdayText:'10K+ bought since yesterday, try a subscription'},
+    {name:'Spring water',url:'https://www.walmart.com/ip/10315383',price:1.47,currency:'USD',bestSeller:true,position:1},
+  ], observed);
+  assert.deepEqual(badge.demand, [{kind:'sales',units:10000,atLeast:true,period:'Since yesterday',url:badge.url}]);
+  assert.equal(badgeOnly.demand.length, 0);
+  assert.ok(hasComparableProductName('Anker USB C Charger 65 W', productTerms('Caricatore USB C 65W')));
+  assert.equal(hasComparableProductName('Anker USB C Charger 45 W', productTerms('Caricatore USB C 65W')), false);
+});
+
+test('a successful reading without rank is distinct from a storefront failure and an unparseable extractor', async () => {
+  const { findAuditMarket } = require('../src/lib/audit-markets.ts');
+  const { ReportBudget } = require('../src/lib/report-budget.ts');
+  const { collectChannelSources } = require('../src/lib/verified-channel-sources.ts');
+  const originalFetch = global.fetch;
+  const key = process.env.APIFY_API_TOKEN;
+  process.env.APIFY_API_TOKEN = 'fixture';
+  const row = {url:'https://www.hepsiburada.com/karadut-ozu-pm-HBC000017LZ5V',name:'Karadut Özü',brand:'Example',
+    price:190,currency:'TRY',rating:4.5,reviews:28,stock:'in_stock'};
+  const descriptors = [
+    ['request-failed', new Response(null,{status:403})],
+    ['empty', Response.json([])],
+    ['unparsed', Response.json([{...row,currency:'UNSUPPORTED'}])],
+    ['demand-unverified',Response.json([row])],
+  ];
+  try {
+    for (const [expected, given] of descriptors) {
+      global.fetch = async url => {
+        const parsed = new URL(url);
+        return parsed.pathname.includes('parsebird') ? given : Response.json([row]);
+      };
+      const budget = new ReportBudget(.1);
+      const selection = {market:'TR',channels:['hepsiburada'],locations:[]};
+      const result = await collectChannelSources({ selection, market:findAuditMarket('TR'), query:'karadut ozu',
+        terms:['karadut','ozu'], links:[], weekly:false, observedAt:new Date('2026-12-28T13:00:00Z'),
+        budget, signal:new AbortController().signal });
+      const source = result.report.sources[0];
+      assert.equal(source.attempts[0].status, expected);
+      assert.equal(source.status, 'incomplete');
+      assert.equal(source.verified, 0);
+      assert.equal(source.offers, 1);
+      if (expected === 'request-failed') assert.equal(source.attempts[0].httpStatus, 403);
+      assert.ok(result.report.reservedUsd <= .072);
+    }
+  } finally {
+    global.fetch = originalFetch;
+    if (key === undefined) delete process.env.APIFY_API_TOKEN;
+    else process.env.APIFY_API_TOKEN = key;
+  }
+});
