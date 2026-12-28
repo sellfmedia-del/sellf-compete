@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { ImageOff } from 'lucide-react';
 import { useBrandWorkspace } from './BrandWorkspaceProvider';
 import ProductArena, { ArenaForm } from './ProductArena';
+import ChannelPreferences from './ChannelPreferences';
 import WeeklyProductReport, { button, money, panel, ProductSource, shortDate } from './WeeklyProductReport';
 import RunProductReport from './RunProductReport';
 import { previewArena, previewWeekly } from './product-hub-fixtures';
@@ -141,14 +142,19 @@ function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack
       <button type="button" aria-pressed={tab === 'arena'} className={button + (tab === 'arena' ? ' border-orange-400 bg-orange-500/10' : '')}
         onClick={() => setTab('arena')}>Arena deep analysis</button>
     </nav>
+    {tab === 'weekly' && brand.status === 'active' && brand.tier === 'pro' &&
+      <ChannelPreferences brand={brand} productKey={item.key} useCase="products"
+        title="Weekly report channels" demo={demo} oneTime />}
     {tab === 'weekly' && (canRead ? (
       <WeeklyProductReport key={revision} entries={reports} next={history?.next ?? null} loadMore={() => void loadMore()}
         isLoading={loadingMore || (!demo && !history && !historyError)} error={historyError} tracked={isTracked}
         categoryLabel={records[0]?.category || (brand.details.categories.length === 1 ? brand.details.categories[0] : undefined)} />
     ) : <p className={panel + ' text-sm text-zinc-300'}>{item.sharedListing ? 'Add a distinct link for each variant to track it separately.'
       : !item.urls.length ? 'Add an HTTPS product link in the brand catalog to enable weekly tracking.' : 'Weekly reports require an active Pro brand.'}</p>)}
-    {tab === 'arena' && (records.length > 0 ? <ProductArena records={records} demo={demo} canScan={arena.canScan} replaceProduct={arena.replaceProduct} deleteProduct={arena.deleteProduct} />
-      : showScanForm ? <ArenaForm target={item.product.url} categories={brand.details.categories} demo={demo} onScan={arena.replaceProduct} />
+    {tab === 'arena' && (records.length > 0 ? <ProductArena records={records} brand={brand} productKey={item.key}
+      demo={demo} canScan={arena.canScan} replaceProduct={arena.replaceProduct} deleteProduct={arena.deleteProduct} />
+      : showScanForm ? <ArenaForm target={item.product.url} categories={brand.details.categories} brand={brand}
+        productKey={item.key} demo={demo} onScan={arena.replaceProduct} />
       : <p className={panel + ' text-sm text-zinc-400'}>{arena.isLoading ? 'Loading Arena records…' : item.product.url && !arenaCanLink
         ? 'A unique catalog listing in this brand’s market is needed to link an Arena scan.'
         : 'No Arena scans are available for this product.'}</p>)}
@@ -321,13 +327,14 @@ export default function ProductHubPage({ legacyId }: { legacyId?: string }) {
             <p className="text-sm text-zinc-400">{legacy[0].category} · Saved Arena product</p>
             <h1 className="mt-1 break-words text-3xl font-bold">{legacy[0].latest_data?.my_product?.name || 'Arena product'}</h1>
           </div>
-          <ProductArena records={legacy} demo={demo} canScan={arena.canScan} replaceProduct={arena.replaceProduct} deleteProduct={arena.deleteProduct} />
+          <ProductArena key={brand?.id} records={legacy} brand={brand} demo={demo}
+            canScan={arena.canScan} replaceProduct={arena.replaceProduct} deleteProduct={arena.deleteProduct} />
         </> : <p role="status" className="text-sm text-zinc-400">{arena.isLoading || redirect || legacyCanonical ? 'Opening product…' : 'Arena product unavailable.'} <Link href={base} className="text-orange-300 underline">My Products</Link></p>
       ) : <>
         {brand ? <BrandProducts key={brand.id} brand={brand} brands={brands} productKey={productKey} demo={demo} base={base} arena={arena} groups={linked} />
           : productKey ? <p className="text-sm text-zinc-300">This product is unavailable. <Link href={base} className="text-orange-300 underline">Back to My Products</Link></p>
           : <><h1 className="text-3xl font-bold">My Products</h1><p className="text-sm text-zinc-400">Select a brand to open its product catalog.</p></>}
-        {!productKey && arena.canScan && !arena.isLoading && <ArenaForm demo={demo} onScan={record => {
+        {!productKey && arena.canScan && !arena.isLoading && <ArenaForm key={brand?.id} brand={brand} demo={demo} onScan={record => {
           arena.replaceProduct(record);
           router.push(hubPath + '/' + record.id);
         }} />}

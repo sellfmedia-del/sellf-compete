@@ -392,3 +392,32 @@ test('daily reports save the first verified observation without a credit and bil
   assert.equal(await usage(), 1);
   assert.equal(await result('select count(*)::int result from compete_weekly_budget'), 0);
 });
+
+test('channel preferences are service-only and isolate weekly and Arena choices', async t => {
+  const db = await migratedFixture(t);
+  for (const name of ['20261223114742_brand_workspaces', '20261228112109_compete_channel_preferences']) {
+    await db.exec(fs.readFileSync(path.join(__dirname, '../supabase/migrations/' + name + '.sql'), 'utf8'));
+  }
+  const brand = 'bbbbbbbb-bbbb-4bbb-8bbb-000000000001';
+  await db.query(`insert into compete_brands(id,user_id,is_primary,details,tier,billing_status,first_payment_at,paddle_subscription_id)
+    values($1,$2,true,$3,'pro','active',now(),'sub_channels')`,
+    [brand, owner, { name: 'Pilot', market: 'Türkiye' }]);
+  await db.exec('set role authenticated');
+  await assert.rejects(db.query('select * from compete_channel_preferences'), error => error.code === '42501');
+  await db.exec('reset role; set role service_role');
+  const save = (useCase, product, channels) => db.query(`insert into compete_channel_preferences
+    (brand_id,use_case,product_key,selection) values($1,$2,$3,$4)
+    on conflict (brand_id,use_case,product_key) do update set selection=excluded.selection`,
+    [brand, useCase, product, { market:'TR', channels, locations:[] }]);
+  await assert.rejects(save('products', '', ['trendyol']), error => error.code === '23514');
+  await save('arena', 'SKU-1', ['trendyol']);
+  await save('products', 'SKU-1', ['amazon.com.tr']);
+  await save('products', 'SKU-1', ['hepsiburada']);
+  await save('products', 'SKU-2', ['pazarama']);
+  const { rows } = await db.query('select use_case,product_key,selection from compete_channel_preferences order by use_case,product_key');
+  assert.deepEqual(rows.map(row => [row.use_case,row.product_key,row.selection.channels]), [
+    ['arena','SKU-1',['trendyol']],
+    ['products','SKU-1',['hepsiburada']],
+    ['products','SKU-2',['pazarama']],
+  ]);
+});
