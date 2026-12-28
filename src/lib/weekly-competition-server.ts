@@ -6,7 +6,7 @@ import { isTrendyolProduct, mergeMarketplaceObservations, readPublishedMarketpla
 import type { BrandProduct } from './brand-catalog';
 import type { BrandDetails } from './brand-workspace';
 import { readChannelSelection, trendyolPreference } from './channel-selection';
-import { canonicalUrl } from './arena-data';
+import { canonicalUrl, type ProductObservation } from './arena-data';
 import { publicUrl } from './input-validation';
 import { AccessError } from './server-access';
 import { observeWeeklyProduct } from './weekly-product-source';
@@ -20,6 +20,7 @@ export type CompetitionTarget = {
   marketplaces?: string[];
   alternateUrls?: string[];
   trendyolEnabled?: boolean;
+  trendyolReference?: { url: string; category?: string };
   product: BrandProduct;
   previous_report: WeeklyReport | null;
 };
@@ -119,13 +120,21 @@ async function trendyolDataset(input: Record<string, unknown>, cap: string, sign
   }
 }
 
+function rankedTrendyolCategory(demand: unknown) {
+  if (!Array.isArray(demand)) return undefined;
+  for (const item of demand) {
+    if (item?.kind !== 'rank' || item.metric !== 'bestselling' || !Number.isSafeInteger(item.position) ||
+      item.position < 1 || typeof item.url !== 'string' || typeof item.scope !== 'string' || !item.scope.trim()) continue;
+    const category = trendyolCompetitionCategory(item.url);
+    if (category && new URL(item.url).searchParams.get('sst') === 'BEST_SELLER') return category;
+  }
+}
+
 function priorTrendyolCategory(previous: WeeklyReport | null) {
   if (!previous?.competition) return undefined;
   for (const offer of [...previous.competition.ownOffers, ...previous.competitors]) {
-    for (const item of offer.demand ?? []) {
-      const category = item.kind === 'rank' && item.metric === 'bestselling' && trendyolCompetitionCategory(item.url);
-      if (category && new URL(item.url).searchParams.get('sst') === 'BEST_SELLER') return category;
-    }
+    const category = rankedTrendyolCategory(offer.demand);
+    if (category) return category;
   }
 }
 
@@ -152,38 +161,67 @@ export function rankTrendyolCategories(discovered: Discovery[], terms: string[],
   }).sort((left, right) => Number(right.includesOwned) - Number(left.includesOwned) || right.listings - left.listings);
 }
 
-async function observeTrendyol(query: string, brand: string, known: string[], category: string | undefined, signal: AbortSignal, onDemand: boolean) {
-  // Leave part of the existing search allowance for the tracked product's own reviews.
+async function observeTrendyol(query: string, brand: string, known: string[], category: string | undefined, signal: AbortSignal,
+  onDemand: boolean, scheduled?: { productId?: string; seed: Promise<unknown[]> }) {
+  const reviewInput = { reviewsOnly:true, includeReviews:true, reviewSort:'newest' };
+  const lowRatingInput = { ...reviewInput, reviewRatings:['1', '2'] };
+  function ownLowReviews(productId: string) {
+    return trendyolDataset({ ...lowRatingInput, productIds:[productId], maxResults:1, maxReviewsPerProduct:onDemand ? 5 : 2 },
+      onDemand ? '0.001' : '0.0004', signal, onDemand ? '16' : '12');
+  }
+  function ownRecentReviews(productId: string) {
+    return trendyolDataset({ ...reviewInput, productIds:[productId],
+      maxResults:1, maxReviewsPerProduct:5 }, '0.0009', signal, '14');
+  }
+  const pinnedId = scheduled?.productId;
+  const terms = query.split(' ');
+  const keyword = terms.length === 2 && terms[1] === 'ozu' ? query : terms[0];
+  // Start both product review samples while the category is still being read.
+  const earlyOwnReviews = pinnedId && category ? ownLowReviews(pinnedId) : undefined;
+  const earlyOwnRecent = pinnedId && category ? ownRecentReviews(pinnedId) : undefined;
   const data = category ? await trendyolDataset({
-    startUrls:[category], sort:'bestSeller', maxResults:onDemand ? 100 : 48,
-  }, onDemand ? '0.038' : '0.0192', signal, onDemand ? '17' : '12') : await trendyolDataset({
+    startUrls:[category], sort:'bestSeller', maxResults:onDemand ? 100 : 16,
+    // The actor retains the original unfiltered category position for matching rows.
+    ...(onDemand ? {} : { includeKeywords:[keyword] }),
+  }, onDemand ? '0.038' : '0.0183', signal, onDemand ? '17' : '14') : await trendyolDataset({
     searchQueries:[query], startUrls:known.filter(isTrendyolProduct).slice(0, 5), maxResults:onDemand ? 16 : 10,
     includeReviews:true, maxReviewsPerProduct:onDemand ? 5 : 2, reviewSort:'newest',
   }, onDemand ? '0.062' : '0.0196', signal, onDemand ? '24' : '16');
   const listings = readTrendyolListings(data, category);
-  const comparable = listings.filter(item => hasComparableProductName(item.name, query.split(' ')));
+  const comparable = listings.filter(item => hasComparableProductName(item.name, terms));
   const owned = comparable.filter(item => normalizedText(item.brand ?? '') === normalizedText(brand));
+  // A pinned listing may be below the first page. Use only a fresh response for the same ID and brand.
+  const supplemental = pinnedId && !owned.some(item => trendyolCompetitionProductId(item.url) === pinnedId)
+    ? readTrendyolListings(await scheduled?.seed).find(item =>
+      trendyolCompetitionProductId(item.url) === pinnedId && normalizedText(item.brand ?? '') === normalizedText(brand) &&
+      hasComparableProductName(item.name, terms)) : undefined;
+  if (supplemental) { listings.push(supplemental); owned.push(supplemental); }
   const ownedIds = owned.flatMap(item => trendyolCompetitionProductId(item.url) ?? []);
   const ownId = known.flatMap(url => trendyolCompetitionProductId(url) ?? []).find(id => ownedIds.includes(id)) ?? ownedIds[0];
-  const rivalIds = category ? [...new Set(comparable.filter(item => !owned.includes(item))
-    .slice(0, onDemand ? 8 : 5)
-    .flatMap(item => trendyolCompetitionProductId(item.url) ?? []))]
-    : [];
-  const ids = ownId ? [ownId, ...rivalIds] : rivalIds;
-  const reviewInput = { reviewsOnly:true, includeReviews:true, reviewSort:'newest' };
-  const lowRatingInput = { ...reviewInput, reviewRatings:['1', '2'] };
-  // The review caps still total $0.0024 weekly and $0.025 on demand.
-  const [ownLowRated, recent, rivalLowRated] = await Promise.all([
-    ownId ? trendyolDataset({ ...lowRatingInput, productIds:[ownId], maxResults:1, maxReviewsPerProduct:onDemand ? 5 : 2 },
-      onDemand ? '0.001' : '0.0004', signal, onDemand ? '16' : '12') : [],
+  const rivals = onDemand ? comparable.filter(item => !owned.includes(item))
+    : selectCompetition(owned[0] ?? null, comparable, brand, terms, ['Trendyol']).competitors;
+  const rivalIds = category ? [...new Set(rivals.slice(0, onDemand ? 8 : MIN_VERIFIED_RIVALS)
+    .flatMap(item => trendyolCompetitionProductId(item.url) ?? []))] : [];
+  const ids = ownId && onDemand ? [ownId, ...rivalIds] : rivalIds;
+  // Split the same $0.0009 weekly allowance across two listings with the most published reviews.
+  // A slow listing no longer consumes the entire low-rating lookup.
+  const weeklyLowRatedIds = onDemand ? [] : rivals.filter(item => rivalIds.includes(trendyolCompetitionProductId(item.url) ?? ''))
+    .sort((a, b) => (b.reviewCount ?? 0) - (a.reviewCount ?? 0)).slice(0, 2)
+    .flatMap(item => trendyolCompetitionProductId(item.url) ?? []);
+  const [ownLowRated, productRecent, recent, rivalLowRated] = await Promise.all([
+    earlyOwnReviews ?? (ownId ? ownLowReviews(ownId) : []),
+    earlyOwnRecent ?? (!onDemand && category && ownId ? ownRecentReviews(ownId) : []),
     category && ids.length ? trendyolDataset({ ...reviewInput, productIds:ids, maxResults:ids.length, maxReviewsPerProduct:onDemand ? 5 : 1 },
-      onDemand ? '0.015' : '0.0011', signal, onDemand ? '14' : '10') : [],
-    rivalIds.length ? trendyolDataset({ ...lowRatingInput, productIds:rivalIds, maxResults:rivalIds.length, maxReviewsPerProduct:onDemand ? 3 : 1 },
-      onDemand ? '0.009' : '0.0009', signal, onDemand ? '14' : '10') : [],
+      onDemand ? '0.015' : '0.0011', signal, onDemand ? '14' : '16') : [],
+    onDemand && rivalIds.length
+      ? trendyolDataset({ ...lowRatingInput, productIds:rivalIds, maxResults:rivalIds.length, maxReviewsPerProduct:3 }, '0.009', signal, '14')
+      : Promise.all(weeklyLowRatedIds.map(productId => trendyolDataset({
+        ...lowRatingInput, productIds:[productId], maxResults:1, maxReviewsPerProduct:2,
+      }, '0.00045', signal, '16'))).then(results => results.flat()),
   ]);
   const lowRated = [...ownLowRated, ...rivalLowRated];
   const lowRatings = trendyolCompetitionReviews(lowRated);
-  const reviews = trendyolCompetitionReviews([...data, ...recent, ...lowRated]);
+  const reviews = trendyolCompetitionReviews([...data, ...recent, ...productRecent, ...lowRated]);
   return listings.map(item => {
     const id = trendyolCompetitionProductId(item.url) ?? '';
     const feedback = reviews.get(id);
@@ -201,6 +239,22 @@ async function findTrendyolCategory(query: string, terms: string[], links: strin
   const verified = key && Object.hasOwn(verifiedTrendyolCategoryLinks, key) ? verifiedTrendyolCategoryLinks[key] : undefined;
   const categorySearch = verified ? [] : await discoverCompetitors(query, market, ['Trendyol'], signal, true, name);
   return { category: verified ?? rankTrendyolCategories(categorySearch, terms, links, name)[0]?.url, categorySearch };
+}
+
+async function resolveScheduledCategory(seed: Promise<unknown[]>, earlySearch: Promise<Discovery[]>, terms: string[], links: string[]) {
+  // A conclusive source can start the ranked run without waiting for the other lookup.
+  const fromSeed = seed.then(rows => {
+    const name = trendyolCompetitionCategoryName(rows, terms);
+    const key = name && categoryKey(name);
+    return key && Object.hasOwn(verifiedTrendyolCategoryLinks, key) ? verifiedTrendyolCategoryLinks[key] : undefined;
+  });
+  const fromSearch = earlySearch.then(items => rankTrendyolCategories(items, terms, links)
+    .find(item => item.includesOwned || item.listings >= MIN_VERIFIED_RIVALS)?.url);
+  return Promise.any([fromSeed, fromSearch].map(async category => {
+    const url = await category;
+    if (!url) throw new Error('Category unavailable from this source.');
+    return url;
+  })).catch(() => undefined);
 }
 
 export async function identifyTrendyolProduct(url: string, signal: AbortSignal) {
@@ -230,7 +284,10 @@ export async function collectTrendyolIdea(query: string) {
 
 function keepReviewedRivals(found: ReturnType<typeof selectCompetition>) {
   const competitors = found.competitors.filter(item => item.feedback?.sampled);
-  return { ...found, competitors, coverage: { ...found.coverage, verified: competitors.length } };
+  return { ...found, competitors, coverage: {
+    ...found.coverage, verified: competitors.length,
+    channelsWithOffers:[...new Set([...competitors, ...found.ownOffers].map(item => productChannel(item.url)))],
+  } };
 }
 
 export class CompetitionCoverageError extends Error {}
@@ -249,22 +306,35 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
   if (onDemand && previous && !isPriorCompetitionPeriod(previous.observedAt, startedAt.getTime())) {
     throw new CompetitionCoverageError('A verified observation from a different day in the past 31 days is needed for comparison.');
   }
-  const known = [...(job.alternateUrls ?? []), ...(previous?.competition?.ownOffers.map(item => item.url) ?? []),
-    ...(previous?.competitors.map(item => item.url) ?? [])]
+  const ownedLinks = [job.product_url, ...(job.alternateUrls ?? []), ...(job.trendyolReference ? [job.trendyolReference.url] : []),
+    ...(previous?.competition?.ownOffers.map(item => item.url) ?? [])]
     .flatMap(value => { const url = publicUrl(value); return url?.startsWith('https:') ? [url] : []; });
-  const actorLinks = [job.product_url, ...known.filter(url => canonicalUrl(url) !== canonicalUrl(job.product_url))];
+  const known = [...new Set([...ownedLinks.filter(url => canonicalUrl(url) !== canonicalUrl(job.product_url)),
+    ...(previous?.competitors.map(item => item.url) ?? []).flatMap(value => {
+      const url = publicUrl(value);
+      return url?.startsWith('https:') ? [url] : [];
+    })])];
+  const actorLinks = [...new Set(onDemand ? [job.product_url, ...known] : ownedLinks)];
   const hasTrendyol = market.code === 'TR' && (job.trendyolEnabled ?? (channels.includes('Trendyol') || isTrendyolProduct(job.product_url)));
   const target = observeWeeklyProduct(job.product_url, signal, job.product.sku);
 
-  const priorCategory = hasTrendyol ? priorTrendyolCategory(previous) : undefined;
-  const needsCategory = hasTrendyol && !priorCategory;
+  const knownCategory = hasTrendyol ? priorTrendyolCategory(previous) ?? job.trendyolReference?.category : undefined;
+  const needsCategory = hasTrendyol && !knownCategory;
   const genericDiscovery = !needsCategory || onDemand && channels.some(channel => channel !== 'Trendyol')
     ? discoverCompetitors(query, market, channels, signal) : Promise.resolve([]);
-  const { category, categorySearch } = needsCategory
-    ? await findTrendyolCategory(query, initialTerms, actorLinks, market, signal)
-    : { category: priorCategory, categorySearch: [] };
-  const actor = hasTrendyol ? observeTrendyol(query, job.brand_name, actorLinks, category, signal, onDemand) : Promise.resolve([]);
-  const discovered = [...categorySearch, ...await genericDiscovery];
+  const categorySearch = !onDemand && needsCategory ? discoverCompetitors(query, market, ['Trendyol'],
+    AbortSignal.any([signal, AbortSignal.timeout(8_000)]), true) : undefined;
+  // A scheduled attempt has one seed ($0.0004), at most one Basic search ($0.008),
+  // one listing run (up to $0.0196) and review calls within the $0.03 reservation.
+  const productId = !onDemand && hasTrendyol ? actorLinks.flatMap(url => trendyolCompetitionProductId(url) ?? [])[0] : undefined;
+  const scheduled = !onDemand && hasTrendyol ? { productId, seed: productId || needsCategory
+    ? trendyolDataset(productId ? { productIds:[productId], maxResults:1 } : { searchQueries:[query], maxResults:1 }, '0.0004', signal,
+      knownCategory ? '12' : '9') : Promise.resolve([]) } : undefined;
+  const onDemandCategory = needsCategory && onDemand ? await findTrendyolCategory(query, initialTerms, actorLinks, market, signal) : undefined;
+  const category = knownCategory ?? onDemandCategory?.category ?? (categorySearch && scheduled
+    ? await resolveScheduledCategory(scheduled.seed, categorySearch, initialTerms, actorLinks) : undefined);
+  const actor = hasTrendyol ? observeTrendyol(query, job.brand_name, actorLinks, category, signal, onDemand, scheduled) : Promise.resolve([]);
+  const discovered = [...(await categorySearch ?? onDemandCategory?.categorySearch ?? []), ...await genericDiscovery];
   const raw = new Map(discovered.map(item => [canonicalUrl(item.url), item.raw]));
   const candidates = [...known, ...discovered.map(item => item.url)].filter((url, index, all) => !trendyolCompetitionCategory(url) &&
     canonicalUrl(url) !== canonicalUrl(job.product_url) && all.findIndex(item => canonicalUrl(item) === canonicalUrl(url)) === index &&
@@ -299,7 +369,7 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
   if (offers.competitors.length < MIN_VERIFIED_RIVALS) {
     throw new CompetitionCoverageError(`Only ${offers.competitors.length} of ${MIN_VERIFIED_RIVALS} required rivals had verifiable sales or a published sales rank and complete offer data.`);
   }
-  const found = job.trendyolEnabled === true ? keepReviewedRivals(offers) : offers;
+  const found = job.trendyolEnabled === true || (!onDemand && hasTrendyol) ? keepReviewedRivals(offers) : offers;
   if (job.trendyolEnabled === true) {
     const offer = found.ownOffers.find(item => isTrendyolProduct(item.url));
     if (!offer?.feedback || !hasReviewThemes(offer.feedback)) {
@@ -335,6 +405,54 @@ async function finishWeeklyJob(admin: SupabaseClient, job: WeeklyJob) {
   return data === 'ready' && report?.phase === 'report';
 }
 
+function arenaTrendyolReference(job: WeeklyJob, version: unknown, product: unknown): CompetitionTarget['trendyolReference'] {
+  if (String(version) !== '2' || !product || typeof product !== 'object') return;
+  const own = product as Partial<ProductObservation>;
+  const url = publicUrl(own.source_url);
+  if (!url?.startsWith('https:') || !isTrendyolProduct(url) || own.data_status !== 'observed' ||
+    typeof own.name !== 'string' || !Number.isFinite(Date.parse(own.observed_at ?? '')) ||
+    !hasComparableProductName(own.name, productTerms(job.product.name, job.brand_name).slice(0, 5))) return;
+  const explicitId = [job.product_url, ...(job.alternateUrls ?? [])].flatMap(link => {
+    const publicLink = publicUrl(link);
+    const id = publicLink && trendyolCompetitionProductId(publicLink);
+    return id ? [id] : [];
+  });
+  if (explicitId.length && !explicitId.includes(trendyolCompetitionProductId(url)!)) return;
+  const pack = packFromLabel(job.product.name);
+  const measuredPack = packFromLabel(own.name);
+  if (pack && (measuredPack?.amount !== pack.amount || measuredPack.unit !== pack.unit)) return;
+  return { url, category: rankedTrendyolCategory(own.demand) };
+}
+
+async function loadWeeklyArenaReferences(admin: SupabaseClient, byOwner: Map<string, WeeklyJob[]>) {
+  await Promise.all([...byOwner].map(async ([userId, jobs]) => {
+    const byUrl = new Map<string, WeeklyJob>();
+    const ambiguous = new Set<string>();
+    for (const job of jobs) {
+      for (const url of new Set([job.product_url, ...(job.alternateUrls ?? [])])) {
+        const key = canonicalUrl(url);
+        if (byUrl.has(key) && byUrl.get(key) !== job) ambiguous.add(key);
+        byUrl.set(key, job);
+      }
+    }
+    const urls = [...new Set(jobs.flatMap(job => [job.product_url, ...(job.alternateUrls ?? [])]))]
+      .filter(url => !ambiguous.has(canonicalUrl(url)));
+    if (!urls.length) return;
+    const { data, error } = await admin.from('user_products')
+      .select('product_link,version:latest_data->>schema_version,product:latest_data->my_product')
+      .eq('user_id', userId).eq('platform', 'trendyol').in('product_link', urls)
+      .order('updated_at', { ascending:false }).limit(Math.max(12, urls.length * 3));
+    if (error) {
+      console.warn('Verified Arena listings could not be loaded for weekly reports.');
+      return;
+    }
+    for (const row of data ?? []) {
+      const job = byUrl.get(canonicalUrl(row.product_link));
+      if (job && !job.trendyolReference) job.trendyolReference = arenaTrendyolReference(job, row.version, row.product);
+    }
+  }));
+}
+
 export async function refreshWeeklyReports(admin: SupabaseClient) {
   const { data, error } = await admin.rpc('compete_weekly_claim', { p_now: new Date().toISOString(), p_limit: 20 });
   if (error || !Array.isArray(data)) throw new Error('Weekly report jobs could not be reserved.');
@@ -342,14 +460,16 @@ export async function refreshWeeklyReports(admin: SupabaseClient) {
   if (!jobs.length) return { attempted: 0, ready: 0, incomplete: 0, persistErrors: 0 };
   const ids = [...new Set(jobs.map(job => job.brand_id))];
   const [brands, preferences] = await Promise.all([
-    admin.from('compete_brands').select('id,details').in('id', ids),
+    admin.from('compete_brands').select('id,user_id,details').in('id', ids),
     admin.from('compete_channel_preferences').select('brand_id,product_key,selection').eq('use_case', 'products').in('brand_id', ids),
   ]);
   if (brands.error || preferences.error) throw new Error('Weekly report channels could not be loaded.');
   const catalogByBrand = new Map((brands.data ?? []).map(brand => [brand.id, {
+    owner: brand.user_id as string,
     details: brand.details as BrandDetails,
     entries: catalogItems(Array.isArray(brand.details?.products) ? brand.details.products : []),
   }]));
+  const arenaJobsByOwner = new Map<string, WeeklyJob[]>();
   const selectionsByProduct = new Map((preferences.data ?? []).map(row => [JSON.stringify([row.brand_id, row.product_key]), row.selection]));
   for (const job of jobs) {
     const catalog = catalogByBrand.get(job.brand_id);
@@ -360,7 +480,15 @@ export async function refreshWeeklyReports(admin: SupabaseClient) {
     job.marketplaces = trendyol === true ? ['Trendyol'] : trendyol === false
       ? catalog?.details.marketplaces?.filter(channel => channel !== 'Trendyol') : catalog?.details.marketplaces;
     job.alternateUrls = entry?.urls;
+    const needsTrendyol = findAuditMarket(job.market)?.code === 'TR' &&
+      (trendyol ?? (job.marketplaces?.includes('Trendyol') || isTrendyolProduct(job.product_url)));
+    if (needsTrendyol && catalog?.owner && entry && !entry.sharedListing) {
+      const ownerJobs = arenaJobsByOwner.get(catalog.owner) ?? [];
+      ownerJobs.push(job);
+      arenaJobsByOwner.set(catalog.owner, ownerJobs);
+    }
   }
+  await loadWeeklyArenaReferences(admin, arenaJobsByOwner);
   let ready = 0;
   let persistErrors = 0;
   for (let offset = 0; offset < jobs.length; offset += 5) {

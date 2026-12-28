@@ -668,6 +668,7 @@ test('weekly Trendyol and web discovery fit one scheduled reservation', async t 
     product_url: listing, brand_name: 'Example', market: 'TR', marketplaces: ['Trendyol'],
     product: { name:'Example Karadut Özü 670 gr', sku:'K-1' },
   }), /Only 0 of 5 required rivals/);
+  assert.equal(calls[0][0].hostname, 'api.tavily.com', 'fallback begins before the actor can time out');
   assert.deepEqual(calls.map(([url]) => url.hostname).sort(), ['api.apify.com', 'api.apify.com', 'api.tavily.com']);
   const [actor] = calls.find(([url, input]) => url.hostname === 'api.apify.com' && input.includeReviews);
   const [, search] = calls.find(([url]) => url.hostname === 'api.tavily.com');
@@ -696,6 +697,7 @@ test('the product gets low-rated reviews separately from rivals within both repo
   const offerUrl = id => id === ownId ? own : `https://www.trendyol.com/brand-${id}/karadut-ozu-670-gr-p-${id}`;
   const caps = [];
   const reviewCalls = [];
+  const productCalls = [];
   let scrapedAt = new Date().toISOString();
   global.fetch = async (input, options) => {
     const url = new URL(input);
@@ -710,20 +712,22 @@ test('the product gets low-rated reviews separately from rivals within both repo
       reviewCalls.push(body);
       assert.equal(body.maxResults, body.productIds.length);
       // The provider delivered only one rival complaint before its batch stopped.
-      const returned = body.reviewRatings ? body.productIds.slice(0, 1) : body.productIds;
+      const lowRating = body.reviewRatings?.[0] === '1';
+      const returned = lowRating ? body.productIds.slice(0, 1) : body.productIds;
       return Response.json(returned.map(productId => ({ recordType:'review', storefront:'TR', productId,
-        productUrl:offerUrl(productId), rating:body.reviewRatings ? 1 : 5,
-        comment:body.reviewRatings ? 'Tadı çok bozuk geldi' : 'Lezzeti çok güzeldi' })));
+        productUrl:offerUrl(productId), rating:lowRating ? 1 : 5,
+        comment:lowRating ? 'Tadı çok bozuk geldi' : 'Lezzeti çok güzeldi' })));
     }
+    productCalls.push(body);
     if (body.sort !== 'bestSeller') return Response.json([]);
-    return Response.json(ids.slice(0, body.maxResults === 48 ? 6 : 9).map((productId, index) => ({
+    return Response.json(ids.slice(0, body.maxResults === 16 ? 6 : 9).map((productId, index) => ({
       recordType:'product', storefront:'TR', sourceType:'categoryUrl', sourceInput:category,
       isSponsored:false, productId, name:'Karadut Özü 670 gr', brand:productId === ownId ? 'Example' : `Brand ${index}`, url:offerUrl(productId),
       categoryName:'Gurme', position:index + 1, currency:'TRY', price:350 + index, rating:4.7, reviewCount:24,
       inStock:true, hasCoupon:false, promotions:[], scrapedAt,
     })));
   };
-  const { collectWeeklyReport } = withMocks('../src/lib/weekly-competition-server.ts', {
+  const { collectWeeklyReport, refreshWeeklyReports } = withMocks('../src/lib/weekly-competition-server.ts', {
     './weekly-product-source': { observeWeeklyProduct: async () => null },
   });
   const job = {product_url:own,brand_name:'Example',market:'TR',marketplaces:['Trendyol'],
@@ -732,9 +736,9 @@ test('the product gets low-rated reviews separately from rivals within both repo
   assert.equal(observation.phase, 'observation');
   assert.equal(observation.competitors.length, 5);
   assert.equal(observation.competition.productFeedback.negative, 1);
-  assert.equal(observation.competition.categoryFeedback.negative, 1);
-  assert.deepEqual(reviewCalls.filter(input => input.reviewRatings).map(input => input.productIds), [[ownId], rivalIds.slice(0, 5)]);
-  assert.deepEqual(caps.sort((a,b) => a-b), [0.0004,0.0004,0.0009,0.0011,0.008,0.0192]);
+  assert.equal(observation.competition.categoryFeedback.negative, 2);
+  assert.deepEqual(reviewCalls.filter(input => input.reviewRatings?.[0] === '1').map(input => input.productIds), [[ownId], [rivalIds[0]], [rivalIds[1]]]);
+  assert.deepEqual(caps.sort((a,b) => a-b), [0.0004,0.0004,0.00045,0.00045,0.0009,0.0011,0.008,0.0183]);
   assert.ok(caps.reduce((a,b) => a+b,0) <= 0.03 + Number.EPSILON);
   assert.ok(caps.reduce((a,b) => a+b,0) * 20 * 2 <= 2);
   caps.length = 0;
@@ -743,9 +747,62 @@ test('the product gets low-rated reviews separately from rivals within both repo
     competition: { ownOffers: [] } };
   await assert.rejects(collectWeeklyReport({ ...job, marketplaces: ['Trendyol','Hepsiburada'], previous_report: prior }, true),
     /history for your product and at least 5 rival products/);
-  assert.deepEqual(reviewCalls.filter(input => input.reviewRatings).map(input => input.productIds), [[ownId], rivalIds]);
+  assert.deepEqual(reviewCalls.filter(input => input.reviewRatings?.[0] === '1').map(input => input.productIds), [[ownId], rivalIds]);
   assert.deepEqual(caps.sort((a,b) => a-b), [0.0004,0.001,0.008,0.008,0.009,0.015,0.038]);
   assert.ok(caps.reduce((a,b) => a+b,0) <= 0.60);
+  caps.length = 0;
+  productCalls.length = 0;
+  const trackedUrl = 'https://example.test/products/karadut-ozu';
+  const brandId = 'pilot';
+  const trackedJob = { ...job, brand_id:brandId, product_url:trackedUrl, product:{...job.product,url:trackedUrl},
+    claim_id:'verified-claim', week_start:'2026-12-28' };
+  let saved;
+  let authorizedArenaRead = false;
+  const admin = {
+    from(table) {
+      if (table === 'compete_brands') return {select:()=>({ in:async()=>({data:[{
+        id:brandId, user_id:'owner',details:{market:'TR',marketplaces:['Trendyol'],products:[trackedJob.product]},
+      }]}) })};
+      if (table === 'compete_channel_preferences') return {select:()=>({ eq:()=>({ in:async()=>({data:[]}) }) })};
+      assert.equal(table,'user_products');
+      const filters = [];
+      const chain = {
+        eq:(field,value)=>{filters.push([field,value]);return chain;},
+        in:(field,values)=>{assert.deepEqual([field,values],['product_link',[trackedUrl]]);return chain;},
+        order:()=>chain,
+        limit:async()=>{
+          assert.deepEqual(filters,[['user_id','owner'],['platform','trendyol']]);
+          authorizedArenaRead = true;
+          const demand = [{ kind:'rank', metric:'bestselling', position:8, scope:'Gurme',
+            url:category + '?sst=BEST_SELLER' }];
+          return {data:[
+            { product_link:trackedUrl,version:'2',product:{ name:'Karadut Özü 350 gr',source_url:offerUrl('999'),
+              data_status:'observed',observed_at:scrapedAt,demand } },
+            { product_link:trackedUrl,version:'2',product:{ name:'Karadut Özü 670 gr',source_url:own,
+              data_status:'observed',observed_at:scrapedAt,demand } },
+          ]};
+        },
+      };
+      return {select:()=>chain};
+    },
+    async rpc(name,args) {
+      if (name === 'compete_weekly_claim') return {data:[trackedJob]};
+      if (name === 'compete_weekly_run_allowed') return {data:true};
+      assert.equal(name,'compete_weekly_finish');
+      saved = args.p_report;
+      return {data:saved ? 'ready' : 'failed'};
+    },
+  };
+  assert.deepEqual(await refreshWeeklyReports(admin),{attempted:1,ready:0,incomplete:1,persistErrors:0});
+  assert.ok(authorizedArenaRead);
+  assert.equal(saved.product.url,own);
+  assert.equal(saved.competitors.length,5);
+  assert.equal(saved.competition.coverage.verified,5);
+  assert.ok(productCalls.some(input=>input.productIds?.[0] === ownId && !input.searchQueries));
+  const ranked = productCalls.find(input=>input.sort === 'bestSeller');
+  assert.deepEqual(ranked.startUrls,[category]);
+  assert.deepEqual(ranked.includeKeywords,['karadut ozu']);
+  assert.ok(caps.reduce((a,b) => a+b,0) <= 0.03 + Number.EPSILON);
   scrapedAt = prior.observedAt;
   await assert.rejects(collectWeeklyReport(job), /product price, availability/);
 });
