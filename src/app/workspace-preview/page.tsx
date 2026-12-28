@@ -23,7 +23,7 @@ const exampleBrands: Brand[] = [
     details: {
       name: 'Northline Home', categories: ['Home textiles', 'Furniture'], market: 'United Kingdom',
       website: 'https://northline.example', salesModel: 'both', sellsOnWebsite: true,
-      marketplaces: ['Amazon UK'], locations: ['London showroom'],
+      marketplaces: ['Amazon UK'], locations: ['London · Northline showroom'],
       assets: [{ label: 'Google Business Profile', url: 'https://northline.example/showroom' }],
     },
   },

@@ -110,6 +110,85 @@ function withMocks(relative, mocks) {
   return mod.exports;
 }
 
+test('shared report channel choices retain the agreed countries and clear incompatible selections', () => {
+  const { channelOptions, changeChannelMarket, defaultChannelSelection, readChannelSelection } = require('../src/lib/channel-selection.ts');
+  assert.deepEqual(channelOptions('TR').online.map(option => option.id),
+    ['website', 'trendyol', 'hepsiburada', 'amazon.com.tr', 'pazarama', 'n11', 'boyner']);
+  assert.deepEqual(channelOptions('US').online.map(option => option.id), ['website', 'amazon.com', 'walmart-marketplace']);
+  assert.deepEqual(channelOptions('DE').online.map(option => option.id), ['website', 'amazon.de']);
+  assert.deepEqual(channelOptions('PL').online.map(option => option.id), ['website', 'allegro']);
+  assert.deepEqual(channelOptions('US').offline.map(option => option.id), ['physical-store', 'franchise', 'dealer', 'retail-partner']);
+  const brand = { market: 'Turkey', marketplaces: ['Amazon TR', 'Trendyol'], sellsOnWebsite: true,
+    salesModel: 'both', locations: ['İstanbul · Flagship'] };
+  const initial = defaultChannelSelection(brand);
+  assert.deepEqual(initial, { market: 'TR', channels: ['website', 'amazon.com.tr', 'trendyol', 'physical-store'],
+    locations: ['İstanbul · Flagship'] });
+  assert.deepEqual(readChannelSelection(initial, brand), initial);
+  const changed = changeChannelMarket(initial, 'US');
+  assert.deepEqual(changed, { market: 'US', channels: ['website', 'physical-store'], locations: [] });
+  assert.equal(readChannelSelection(changed), null);
+  assert.ok(readChannelSelection({ ...changed, locations: ['New York'] }, brand));
+  assert.equal(readChannelSelection({ ...changed, locations: ['İstanbul'] }, brand), null);
+  assert.equal(readChannelSelection({ ...initial, locations: ['İstanbul · Unsaved branch'] }, brand), null);
+  assert.equal(readChannelSelection({ market:'GB', channels:['amazon.de'], locations:[] }), null);
+});
+
+test('channel preferences save independently by owned brand and catalog product', async () => {
+  const workspace = '11111111-1111-4111-8111-111111111111';
+  const owner = '33333333-3333-4333-8333-333333333333';
+  const other = '44444444-4444-4444-8444-444444444444';
+  const catalog = require('../src/lib/product-hub.ts');
+  const product = { name:'Linen cover', sku:'LC-1', url:listing };
+  const itemKey = catalog.catalogItems([product])[0].key;
+  const values = new Map();
+  class AccessError extends Error {
+    constructor(message, status, code) { super(message); this.status = status; this.code = code; }
+  }
+  const keyFor = ({ brand_id, use_case, product_key }) => JSON.stringify([brand_id, use_case, product_key]);
+  const admin = { from(table) {
+    assert.equal(table, 'compete_channel_preferences');
+    return { select: () => ({ match: key => ({
+      maybeSingle: async () => ({ data: values.has(keyFor(key)) ? { selection: values.get(keyFor(key)) } : null }),
+    }) }), upsert: async (row, options) => {
+      assert.equal(options.onConflict, 'brand_id,use_case,product_key');
+      values.set(keyFor(row), row.selection);
+      return { error: null };
+    } };
+  } };
+  const { GET, PUT } = withMocks('../src/app/api/channel-preferences/route.ts', {
+    '@/src/lib/brand-workspace': require('../src/lib/brand-workspace.ts'),
+    '@/src/lib/channel-selection': require('../src/lib/channel-selection.ts'),
+    '@/src/lib/product-hub': catalog,
+    '@/src/lib/server-access': {
+      AccessError, adminClient: () => admin,
+      authenticatedClient: async request => {
+        if (!request.headers.has('authorization')) throw new AccessError('Sign in.', 401, 'UNAUTHORIZED');
+        return { user: { id: request.headers.get('authorization') } };
+      },
+    },
+    '@/src/lib/brand-workspace-server': { ownedBrand: async (_admin, user, brand) => {
+      if (user !== owner || brand !== workspace) throw new AccessError('Brand not found.', 404, 'BRAND_NOT_FOUND');
+      return { details: { market:'United Kingdom', locations:['London · Flagship'], products:[product] } };
+    } },
+  });
+  const url = 'https://sellf.example.test/api/channel-preferences';
+  const put = (input, user = owner) => PUT(new Request(url, { method:'PUT',
+    headers:{ authorization:user, 'Content-Type':'application/json' }, body:JSON.stringify({ brandId:workspace, ...input }) }));
+  const get = useCase => GET(new Request(url + '?' + new URLSearchParams({ brandId: workspace, useCase, productKey: itemKey }),
+    { headers: { authorization: owner } }));
+  const weekly = { market:'GB', channels:['amazon.co.uk', 'physical-store'], locations:['London · Flagship'] };
+  const arena = { market:'US', channels:['walmart-marketplace'], locations:[] };
+  assert.deepEqual(await (await get('products')).json(), { selection:null });
+  assert.equal((await put({ useCase:'products', productKey:itemKey, selection:weekly }, other)).status, 404);
+  assert.equal((await PUT(new Request(url, { method:'PUT', body:'{}' }))).status, 401);
+  assert.equal((await put({ useCase:'products', productKey:'unrelated-product', selection:weekly })).status, 404);
+  assert.equal((await put({ useCase:'products', productKey:itemKey, selection:{ ...weekly, locations:['London · Unknown'] } })).status, 422);
+  assert.equal((await put({ useCase:'arena', productKey:itemKey, selection:arena })).status, 200);
+  assert.equal((await put({ useCase:'products', productKey:itemKey, selection:weekly })).status, 200);
+  assert.deepEqual(await (await get('products')).json(), { selection:weekly });
+  assert.deepEqual(await (await get('arena')).json(), { selection:arena });
+});
+
 function verifiedFixture() {
   const sample = readWeeklyProduct(html(), new URL(listing));
   const { feedbackFromReviews } = require('../src/lib/competition-evidence.ts');

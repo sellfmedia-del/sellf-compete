@@ -3,11 +3,13 @@
 import { useState, type FormEvent } from 'react';
 import { ArenaSnapshotPanel } from './ArenaSnapshotPanel';
 import { button, field, panel, ProductSource, shortDate } from './WeeklyProductReport';
+import ChannelPreferences from './ChannelPreferences';
 import { amazonMarketplace } from '@/src/lib/input-validation';
+import type { Brand } from '@/src/lib/brand-workspace';
 import type { UserProduct } from '@/src/hooks/useMyProducts';
 
-export function ArenaForm({ target, categories = [], demo, onScan }: {
-  target?: string; categories?: string[]; demo: boolean; onScan: (record: UserProduct) => void;
+export function ArenaForm({ target, categories = [], brand, productKey, demo, onScan }: {
+  target?: string; categories?: string[]; brand?: Brand; productKey?: string; demo: boolean; onScan: (record: UserProduct) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -39,10 +41,12 @@ export function ArenaForm({ target, categories = [], demo, onScan }: {
     : target && /^https?:\/\/(www\.)?trendyol\.com\//i.test(target) ? 'trendyol' : 'website';
   return <details className={panel}>
     <summary className="cursor-pointer text-sm font-semibold">{target ? 'Run first Arena scan' : 'Scan a product by link'}</summary>
+    <ChannelPreferences className={panel + ' mt-4'} brand={brand} productKey={productKey}
+      useCase="arena" title="Arena channels" demo={demo} />
     <form onSubmit={submit} className="mt-4 space-y-3">
       <fieldset className="grid gap-3 sm:grid-cols-2" disabled={busy || demo}>
         {!target && <label className="sm:col-span-2">Product link<input type="url" name="productLink" required maxLength={2000} className={field} /></label>}
-        <label>Platform<select name="platform" className={field} defaultValue={target ? defaultPlatform : 'trendyol'}>
+        <label>Current scan source<select name="platform" className={field} defaultValue={target ? defaultPlatform : 'trendyol'}>
           <option value="trendyol">Trendyol</option><option value="amazon">Amazon</option><option value="website">Website</option>
         </select></label>
         <label>Product category
@@ -59,8 +63,8 @@ export function ArenaForm({ target, categories = [], demo, onScan }: {
   </details>;
 }
 
-export default function ProductArena({ records, canScan, demo, replaceProduct, deleteProduct }: {
-  records: UserProduct[]; canScan: boolean; demo: boolean; replaceProduct: (product: UserProduct) => void;
+export default function ProductArena({ records, canScan, brand, productKey, demo, replaceProduct, deleteProduct }: {
+  records: UserProduct[]; canScan: boolean; brand?: Brand; productKey?: string; demo: boolean; replaceProduct: (product: UserProduct) => void;
   deleteProduct: (id: string) => Promise<void>;
 }) {
   const [selection, setSelection] = useState('');
@@ -111,6 +115,7 @@ export default function ProductArena({ records, canScan, demo, replaceProduct, d
       </div>
       {canScan && <button className={button} type="button" onClick={update} disabled={busy || demo}>{busy ? 'Working…' : 'Refresh Arena · 1 Audit credit'}</button>}
     </div>
+    {canScan && <ChannelPreferences brand={brand} productKey={productKey} useCase="arena" title="Arena channels" demo={demo} />}
     {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
     {selected?.snapshot ? <>
       <div className="flex flex-wrap items-end gap-3">

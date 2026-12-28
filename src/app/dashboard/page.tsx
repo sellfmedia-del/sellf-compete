@@ -8,6 +8,7 @@ import AuditReport from '@/src/components/dashboard/AuditReport';
 import BrandWorkspacePanel from '@/src/components/dashboard/BrandWorkspacePanel';
 import { useBrandWorkspace } from '@/src/components/dashboard/BrandWorkspaceProvider';
 import type { AuditFormData } from '@/src/lib/audit-markets';
+import type { Brand } from '@/src/lib/brand-workspace';
 import type { AuditReportData } from '@/src/types/audit';
 import { isUnpaidTrial } from '@/src/lib/payment-policy';
 import { Globe, Lock, Clock } from 'lucide-react';
@@ -25,10 +26,10 @@ interface Profile {
 export default function DashboardPage() {
   const workspace = useBrandWorkspace()?.state;
   const brand = workspace?.brands.find(item => item.id === workspace.selectedId);
-  return <BrandWorkspacePanel><AuditDashboard key={`${brand?.id ?? ''}:${brand?.details.market ?? ''}`} primaryMarket={brand?.details.market} /></BrandWorkspacePanel>;
+  return <BrandWorkspacePanel><AuditDashboard key={`${brand?.id ?? ''}:${brand?.details.market ?? ''}`} brand={brand} /></BrandWorkspacePanel>;
 }
 
-function AuditDashboard({ primaryMarket }: { primaryMarket?: string }) {
+function AuditDashboard({ brand }: { brand?: Brand }) {
   const [step, setStep] = useState(1); 
   const [auditType, setAuditType] = useState<'product' | 'idea' | null>(null);
   
@@ -187,7 +188,8 @@ function AuditDashboard({ primaryMarket }: { primaryMarket?: string }) {
           <div className={`animate-in fade-in slide-in-from-bottom-4 duration-700 ${step === 3 ? 'opacity-50 pointer-events-none grayscale' : ''}`}>
             <AuditInputForm 
               type={auditType!} 
-              primaryMarket={primaryMarket}
+              primaryMarket={brand?.details.market}
+              brand={brand}
               onBack={() => setStep(1)} 
               onStart={startAudit}
               isLoading={isLoading} 

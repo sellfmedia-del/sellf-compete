@@ -2,10 +2,15 @@
 import { useState, useRef } from 'react';
 import { FileUp, ArrowLeft, Zap, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
 import { AUDIT_MARKETS, auditChannels, auditTargetError, findAuditMarket, type AuditChannel, type AuditFormData, type AuditType } from '@/src/lib/audit-markets';
+import { CHANNEL_MARKETS } from '@/src/lib/channel-selection';
+import type { Brand } from '@/src/lib/brand-workspace';
+import ChannelPreferences from './ChannelPreferences';
 
 interface Props {
   type: AuditType;
   primaryMarket?: string;
+  brand?: Brand;
+  demo?: boolean;
   onBack: () => void;
   onStart: (formData: AuditFormData) => void;
   isLoading: boolean;
@@ -13,7 +18,7 @@ interface Props {
 
 const selectClass = 'mt-2 w-full rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-3 text-sm text-white focus:border-orange-500 focus:outline-none disabled:opacity-50';
 
-export default function AuditInputForm({ type, primaryMarket, onBack, onStart, isLoading }: Props) {
+export default function AuditInputForm({ type, primaryMarket, brand, demo, onBack, onStart, isLoading }: Props) {
   const [url, setUrl] = useState('');
   const defaultMarket = findAuditMarket(primaryMarket);
   const [marketCode, setMarketCode] = useState(defaultMarket?.code ?? '');
@@ -128,7 +133,7 @@ export default function AuditInputForm({ type, primaryMarket, onBack, onStart, i
               {AUDIT_MARKETS.map(option => <option key={option.code} value={option.code}>{option.label}</option>)}
             </select>
           </label>
-          <label className="text-sm font-medium text-zinc-200">Audit channel
+          <label className="text-sm font-medium text-zinc-200">Current audit source
             <select className={selectClass} value={platform} onChange={e => {
               setPlatform(channels.find(channel => channel.id === e.target.value)?.id ?? '');
               setTargetError('');
@@ -138,6 +143,8 @@ export default function AuditInputForm({ type, primaryMarket, onBack, onStart, i
             </select>
           </label>
         </div>
+        {CHANNEL_MARKETS.some(option => option.code === marketCode) && <ChannelPreferences key={marketCode}
+          brand={brand} useCase="audit" title="Quick Audit channels" market={marketCode} demo={demo} />}
         <div className="space-y-4">
           <h3 className="text-3xl font-black tracking-tighter uppercase italic">
             {type === 'product' ? (platform === 'Physical Store' ? 'Describe the Store or Product' : 'Paste Product URL') : 'Describe Your Vision'}
