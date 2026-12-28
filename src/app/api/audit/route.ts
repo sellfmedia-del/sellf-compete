@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { trendyolCatalogTarget } from '@/src/lib/services/trendyol-reports';
 import { AuditSourceError, runAuditEngine } from '@/src/lib/services/auditService';
 import { auditChannels, auditTargetError, findAuditMarket, legacyAuditMarket } from '@/src/lib/audit-markets';
 import { AccessError, adminClient, authenticatedClient, withCredit } from '@/src/lib/server-access';
@@ -27,8 +28,10 @@ export async function POST(request: Request) {
     const targetError = auditTargetError(type, platform, url, market);
     if (targetError) return NextResponse.json({ error: targetError }, { status: 400 });
 
-    const report = await withCredit(adminClient(), user.id, false, async () => {
-      const reportData = await runAuditEngine(url, type, platform, market, documentContent, language);
+    const admin = adminClient();
+    const target = platform === 'Trendyol' && type === 'product' ? await trendyolCatalogTarget(admin, user.id, body.brandId, url) : undefined;
+    const report = await withCredit(admin, user.id, false, async () => {
+      const reportData = await runAuditEngine(url, type, platform, market, documentContent, language, target);
       if (!reportData || !Array.isArray(reportData.topSellers) || !reportData.deepSentiment || !reportData.marketEconomics || !reportData.strategicGaps) {
         throw new Error('The report response was incomplete.');
       }
@@ -58,7 +61,7 @@ export async function POST(request: Request) {
         const words = url.trim().split(/\s+/);
         productName = words.slice(0, 5).join(' ').toUpperCase() + (words.length > 5 ? '...' : '');
       }
-      return { ...reportData, topSellers, market_code: market.code, product_name: productName || 'UNNAMED INTEL ASSET', report_id: crypto.randomUUID(), created_at: new Date().toISOString() };
+      return { ...reportData, topSellers, market_code: market.code, product_name: reportData.product_name || productName || 'UNNAMED INTEL ASSET', report_id: crypto.randomUUID(), created_at: new Date().toISOString() };
     });
     return NextResponse.json(report);
   } catch (error) {

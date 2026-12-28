@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { CheckoutEventNames, initializePaddle } from '@paddle/paddle-js';
+import { readChannelSelection, type ChannelSelection } from '@/src/lib/channel-selection';
 import { button } from './WeeklyProductReport';
 
-type Intent = { requestId: string; transaction?: string };
+type Intent = { requestId: string; transaction?: string; channels?: ChannelSelection };
 type Status = 'idle' | 'running' | 'checkout' | 'payment' | 'purchase' | 'demo-checkout';
 const api = '/api/product-reports';
 
@@ -12,8 +13,8 @@ function delay(ms: number) {
   return new Promise<void>(resolve => window.setTimeout(resolve, ms));
 }
 
-export default function RunProductReport({ brandId, productKey, demo, demoReady, onSaved }: {
-  brandId: string; productKey: string; demo: boolean; demoReady?: boolean; onSaved: () => void;
+export default function RunProductReport({ brandId, productKey, demo, demoReady, onSaved, channels }: {
+  brandId: string; productKey: string; demo: boolean; demoReady?: boolean; channels: ChannelSelection | null; onSaved: () => void;
 }) {
   const [intent, setIntent] = useState<Intent | null>(null);
   const [status, setStatus] = useState<Status>('idle');
@@ -41,10 +42,10 @@ export default function RunProductReport({ brandId, productKey, demo, demoReady,
     } catch { /* Keep the current request ID in memory if storage is blocked. */ }
   }
 
-  function post(action: 'run' | 'checkout', requestId: string) {
+  function post(action: 'run' | 'checkout', requestId: string, selection?: ChannelSelection) {
     return fetch(api, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ brandId, product: productKey, action, requestId }),
+      body: JSON.stringify({ brandId, product: productKey, action, requestId, channels:selection }),
     });
   }
 
@@ -76,13 +77,13 @@ export default function RunProductReport({ brandId, productKey, demo, demoReady,
         }
         if (!confirmed) throw new Error('Waiting for Paddle to confirm payment. Check payment and continue.');
         // Recover an interrupted report run without reopening a paid checkout.
-        remember({ requestId: next.requestId });
+        remember({ requestId: next.requestId, channels:next.channels });
         setStatus('running');
       }
 
       for (let attempt = 0; attempt < 8; attempt++) {
         if (attempt) await delay(1600);
-        const response = await post('run', next.requestId);
+        const response = await post('run', next.requestId, next.channels);
         const result = await response.json();
         if (response.status === 202) continue;
         if (response.ok && ['ready', 'observation', 'observed_today'].includes(result.status)) {
@@ -121,6 +122,7 @@ export default function RunProductReport({ brandId, productKey, demo, demoReady,
     setFeedback(null);
     setStatus('checkout');
     const requestId = crypto.randomUUID();
+    const selection = channels ?? undefined;
     try {
       const token = process.env.NEXT_PUBLIC_PADDLE_CLIENT_TOKEN;
       if (!token) throw new Error('Checkout is temporarily unavailable.');
@@ -138,7 +140,7 @@ export default function RunProductReport({ brandId, productKey, demo, demoReady,
             const transaction = event.data?.transaction_id;
             busy.current = false;
             paddle?.Checkout.close();
-            if (transaction) void run({ requestId, transaction });
+            if (transaction) void run({ requestId, transaction, channels:selection });
             else {
               remember({ requestId });
               setStatus('idle');
@@ -170,12 +172,12 @@ export default function RunProductReport({ brandId, productKey, demo, demoReady,
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-        <button type="button" className={button + ' border-orange-500/70 bg-orange-500/10'} disabled={working}
-          onClick={() => void run(intent ?? { requestId: crypto.randomUUID() })}>
+        <button type="button" className={button + ' border-orange-500/70 bg-orange-500/10'} disabled={working || (!intent && !!channels && !readChannelSelection(channels))}
+          onClick={() => void run(intent ?? { requestId: crypto.randomUUID(), channels: channels ?? undefined })}>
           {status === 'running' ? 'Running report…' : status === 'payment' ? 'Confirming payment…' :
             intent?.transaction ? 'Check payment and continue' : intent ? 'Check report status' : 'Run report now'}
         </button>
-        {status === 'purchase' && <button type="button" className={button} onClick={() => void checkout()}>Buy 1 credit and run · $1.90</button>}
+        {status === 'purchase' && <button type="button" className={button} disabled={!!channels && !readChannelSelection(channels)} onClick={() => void checkout()}>Buy 1 credit and run · $1.90</button>}
         {status === 'demo-checkout' && (
           <button type="button" className={button} onClick={() => {
             onSaved();

@@ -6,6 +6,8 @@ import Link from 'next/link';
 import { ImageOff } from 'lucide-react';
 import { useBrandWorkspace } from './BrandWorkspaceProvider';
 import ProductArena, { ArenaForm } from './ProductArena';
+import { findAuditMarket } from '@/src/lib/audit-markets';
+import type { ChannelSelection } from '@/src/lib/channel-selection';
 import ChannelPreferences from './ChannelPreferences';
 import WeeklyProductReport, { button, money, panel, ProductSource, shortDate } from './WeeklyProductReport';
 import RunProductReport from './RunProductReport';
@@ -55,6 +57,7 @@ function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack
   const [revision, setRevision] = useState(0);
   const [historyError, setHistoryError] = useState('');
   const [loadingMore, setLoadingMore] = useState(false);
+  const [oneTimeChannels, setOneTimeChannels] = useState<ChannelSelection | null>(null);
   const [tab, setTab] = useState<'weekly' | 'arena'>(brand.status === 'active' ? 'weekly' : 'arena');
   const canRead = brand.status === 'active' && brand.tier === 'pro' && item.urls.length > 0 && !item.sharedListing;
   const endpoint = '/api/weekly-competition?' + new URLSearchParams({ brandId: brand.id, product: item.key });
@@ -133,7 +136,7 @@ function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack
       <div className="space-y-1 sm:text-right">
         {canRead && <p className="text-sm text-zinc-300">{weeklyStatus(reports, isTracked)}</p>}
         {canRead && <button type="button" className={button} disabled={!canTrack || tracking} onClick={setTracking}>{isTracked ? 'Stop weekly tracking' : 'Start weekly tracking'}</button>}
-        {canRead && isTracked && <RunProductReport brandId={brand.id} productKey={item.key} demo={demo} demoReady={reports.some(entry => (entry.report?.competition?.coverage.verified ?? 0) >= MIN_VERIFIED_RIVALS)} onSaved={reportSaved} />}
+        {canRead && isTracked && <RunProductReport brandId={brand.id} productKey={item.key} channels={oneTimeChannels} demo={demo} demoReady={reports.some(entry => (entry.report?.competition?.coverage.verified ?? 0) >= MIN_VERIFIED_RIVALS)} onSaved={reportSaved} />}
       </div>
     </div>
     <nav className="flex flex-wrap gap-2" aria-label="Product reports">
@@ -144,7 +147,8 @@ function CatalogProductDetail({ brand, item, initialReports, isTracked, canTrack
     </nav>
     {tab === 'weekly' && brand.status === 'active' && brand.tier === 'pro' &&
       <ChannelPreferences brand={brand} productKey={item.key} useCase="products"
-        title="Weekly report channels" demo={demo} oneTime />}
+        title="Weekly report channels" demo={demo} oneTime
+        oneTimeMarket={findAuditMarket(brand.details.market)?.code} onOneTimeSelection={setOneTimeChannels} />}
     {tab === 'weekly' && (canRead ? (
       <WeeklyProductReport key={revision} entries={reports} next={history?.next ?? null} loadMore={() => void loadMore()}
         isLoading={loadingMore || (!demo && !history && !historyError)} error={historyError} tracked={isTracked}

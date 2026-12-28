@@ -2,8 +2,26 @@
 
 import { useState } from 'react';
 import { Package, ShoppingCart, Store, LineChart, AlertCircle, MessageSquare, Tag, Award, Users, Search, TrendingUp } from 'lucide-react';
+import type { DemandEvidence, Feedback } from '@/src/lib/competition-evidence';
 import type { ArenaSnapshot } from '@/src/lib/arena-data';
 import { publicUrl } from '@/src/lib/input-validation';
+
+function PublishedDemand({ signals }: { signals?: DemandEvidence[] }) {
+  return signals?.filter(signal => signal.kind === 'sales' || signal.metric === 'bestselling').map(signal => {
+    const url = publicUrl(signal.url);
+    if (!url) return null;
+    return <a key={url + (signal.kind === 'sales' ? signal.period : signal.scope)} href={url} target="_blank" rel="noreferrer"
+      className="block text-sm text-orange-300 underline">
+      {signal.kind === 'sales' ? `${signal.units}${signal.atLeast ? '+' : ''} units · ${signal.period}` : `#${signal.position} · ${signal.scope}`}
+    </a>;
+  });
+}
+
+function ReviewThemes({ feedback }: { feedback: Feedback }) {
+  return <ul className="mt-3 space-y-1 text-sm text-zinc-300">
+    {feedback.topics.map(topic => <li key={topic.topic}>{topic.topic} · {topic.positive} positive / {topic.negative} negative</li>)}
+  </ul>;
+}
 
 export function ArenaSnapshotPanel({ snapshot: latest_data, baseline: isDayZero }: { snapshot: ArenaSnapshot; baseline: boolean }) {
   const [activeTab, setActiveTab] = useState<'my_product' | 'competitors' | 'brands' | 'market'>('my_product');
@@ -53,8 +71,9 @@ export function ArenaSnapshotPanel({ snapshot: latest_data, baseline: isDayZero 
                  <p className="text-xs text-zinc-600 mt-2 line-through">{latest_data?.my_product?.original_price}</p>
               </div>
               <div className="bg-zinc-900/40 border border-zinc-800 rounded-3xl p-6">
-                 <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500 mb-2">Sales Growth Est.</p>
-                 <h3 className="text-xl font-bold text-white mt-2">{latest_data?.my_product?.sales_growth_estimate || "Unavailable"}</h3>
+                 <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500 mb-2">{latest_data.my_product?.demand ? 'Published demand' : 'Sales Growth Est.'}</p>
+                 {latest_data.my_product?.demand ? <PublishedDemand signals={latest_data.my_product.demand} /> :
+                   <h3 className="text-xl font-bold text-white mt-2">{latest_data?.my_product?.sales_growth_estimate || "Unavailable"}</h3>}
               </div>
               <div className="bg-zinc-900/40 border border-zinc-800 rounded-3xl p-6">
                  <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500 mb-2">New Reviews</p>
@@ -81,8 +100,9 @@ export function ArenaSnapshotPanel({ snapshot: latest_data, baseline: isDayZero 
             <div className="bg-zinc-900/40 border border-zinc-800 rounded-3xl p-6">
               <h4 className="text-sm font-black uppercase tracking-widest text-zinc-400 mb-4 flex items-center gap-2"><MessageSquare size={16}/> Recent Feedback</h4>
               {latest_data?.my_product?.data_status === 'observed' && (
-                <p className="text-sm text-zinc-500 mb-3">Total reviews: {latest_data.my_product.total_reviews ?? 'Unavailable'} · Collected: {latest_data.my_product.analyzed_reviews_count} · Showing: {(latest_data.my_product.recent_10_reviews?.length ?? 0)} · Rating: {latest_data.my_product.average_rating ?? 'Unavailable'}</p>
+                <p className="text-sm text-zinc-500 mb-3">{latest_data.my_product.review_count_kind === 'ratings' ? 'Total ratings' : 'Total reviews'}: {latest_data.my_product.total_reviews ?? 'Unavailable'} · Sample: {latest_data.my_product.analyzed_reviews_count} · Rating: {latest_data.my_product.average_rating ?? 'Unavailable'}</p>
               )}
+              {latest_data.my_product?.feedback && <ReviewThemes feedback={latest_data.my_product.feedback} />}
               <ul className="space-y-3">
                 {latest_data?.my_product?.recent_10_reviews?.map((review: string, i: number) => (
                   <li key={i} className="text-sm text-zinc-300 bg-zinc-900/50 p-4 rounded-2xl border border-zinc-800/50">&ldquo;{review}&rdquo;</li>
@@ -101,6 +121,7 @@ export function ArenaSnapshotPanel({ snapshot: latest_data, baseline: isDayZero 
                     <div>
                       <span className="text-[9px] font-black text-zinc-500 uppercase tracking-widest mb-1 block">Rival Asset {i + 1}</span>
                       <h3 className="text-lg font-bold text-white leading-tight">{comp.name}</h3>
+                      <PublishedDemand signals={comp.demand} />
                     </div>
                     <div className="text-right shrink-0">
                       <p className="text-2xl font-black italic text-white">{comp.current_price ?? 'Unavailable'}</p>
@@ -116,12 +137,12 @@ export function ArenaSnapshotPanel({ snapshot: latest_data, baseline: isDayZero 
                       <div className="flex flex-wrap gap-2">
                         {!!comp.badges_and_campaigns?.length ? comp.badges_and_campaigns.map((badge: string, idx: number) => (
                           <span key={idx} className="px-2 py-1 bg-zinc-800 rounded-md text-[10px] font-bold text-zinc-300">{badge}</span>
-                        )) : <span className="text-xs text-zinc-600">No campaign data in this scan</span>}
+                        )) : <span className="text-xs text-zinc-600">{comp.demand ? 'No published campaign' : 'No campaign data in this scan'}</span>}
                       </div>
                     </div>
                     <div>
-                      <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500 mb-2">Sentiment Shift</p>
-                      <p className="text-sm text-zinc-300">{comp.sentiment_shift}</p>
+                      <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500 mb-2">{comp.feedback ? 'Review themes' : 'Sentiment Shift'}</p>
+                      {comp.feedback ? <ReviewThemes feedback={comp.feedback} /> : <p className="text-sm text-zinc-300">{comp.sentiment_shift}</p>}
                       <p className="text-xs text-zinc-500 mt-1">Rating: {comp.average_rating ?? 'Unavailable'}</p>
                     </div>
                   </div>
@@ -166,6 +187,10 @@ export function ArenaSnapshotPanel({ snapshot: latest_data, baseline: isDayZero 
         {/* TAB 4: MARKET INTELLIGENCE */}
         {activeTab === 'market' && (
           <div className="space-y-4">
+            {latest_data.category_feedback && <section className="rounded-3xl border border-zinc-800 p-6">
+              <h3 className="font-semibold text-white">Category review themes</h3>
+              <ReviewThemes feedback={latest_data.category_feedback} />
+            </section>}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="bg-zinc-900/40 border border-zinc-800 rounded-3xl p-6">
                 <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500 mb-2 flex items-center gap-1"><TrendingUp size={14}/> Market Momentum</p>

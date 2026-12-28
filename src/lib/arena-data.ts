@@ -1,3 +1,6 @@
+import type { DemandEvidence, Feedback } from './competition-evidence';
+import type { WeeklyObservation } from './weekly-competition';
+
 export type Source = { url: string; title: string; observed_at: string; method: 'marketplace' | 'web' };
 export type MetricDelta = { previous: number; current: number; change: number; percent: number | null };
 export type ProductObservation = {
@@ -8,6 +11,10 @@ export type ProductObservation = {
   price_amount: number | null;
   currency: string | null;
   total_reviews: number | null;
+  review_count_kind?: WeeklyObservation['reviewCountKind'];
+  availability?: WeeklyObservation['availability'];
+  demand?: DemandEvidence[];
+  feedback?: Feedback;
   average_rating: number | null;
   recent_10_reviews: string[];
   review_sample?: string[];
@@ -33,6 +40,7 @@ export type ArenaSnapshot = {
   competitor_brands: { name: string; store_rating: string; general_campaigns: string[]; new_product_variations: string[]; estimated_traffic_or_followers: string }[];
   market_intelligence: { top_3_keywords: string[]; market_momentum: string; top_5_complaints_and_insights: string[]; top_3_market_leaders: string[] };
   sources: Source[];
+  category_feedback?: Feedback;
   warnings: string[];
 };
 

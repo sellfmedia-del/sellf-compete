@@ -3,8 +3,8 @@ export interface AuditReportData {
   report_id?: string;
   created_at?: string;
   market_code?: string;
-  topSellers?: { rank?: number | string; brand_product: string; price: string; est_market_share: string; key_advantage: string }[];
-  deepSentiment?: { overall_score?: string; feature_requests?: string[]; top_praises?: string[]; critical_pain_points?: string[] };
+  topSellers?: { rank?: number | string; brand_product: string; price: string; est_market_share: string; key_advantage: string; source_url?: string; demand?: {url: string; label: string}[] }[];
+  deepSentiment?: { overall_score?: string; feature_requests?: string[]; top_praises?: string[]; critical_pain_points?: string[]; product_praises?: string[]; product_pain_points?: string[] };
   marketEconomics?: { est_annual_volume?: string; average_commission?: string; category_trend?: string; barrier_to_entry?: string };
   strategicGaps?: { pricing_opportunity?: string; product_improvement?: string; marketing_angle?: string };
   sources?: { url: string; title: string }[];

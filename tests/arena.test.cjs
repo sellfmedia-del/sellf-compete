@@ -82,7 +82,7 @@ function loadRoute(overrides, relative = '../src/app/api/arena/update/route.ts')
   const filename=path.resolve(__dirname,relative);
   const mod=new Module(filename,module);mod.filename=filename;mod.paths=module.paths;
   const original=mod.require.bind(mod);
-  mod.require=id=>id in overrides?overrides[id]:original(id);
+  mod.require=id=>id in overrides ? overrides[id] : original(id.startsWith('@/') ? path.resolve(__dirname, '..', id.slice(2)) : id);
   mod._compile(ts.transpileModule(fs.readFileSync(filename,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,filename);
   return mod.exports;
 }
@@ -106,7 +106,7 @@ test('collection failure preserves previous snapshot and refunds the credit',asy
 });
 
 test('Arena refresh replaces old metrics with the direct product observation', async () => {
-  const url = 'https://trendyol.com/main-item-p-123';
+  const url = 'https://amazon.com/dp/B09X7MPX8L';
   const generated = {
     my_product: { name: 'Model reply', current_price: '9999 TRY', new_reviews_count: 900 },
     competitor_products: [], competitor_brands: [], market_intelligence: { top_3_keywords: [] },
@@ -129,13 +129,13 @@ test('Arena refresh replaces old metrics with the direct product observation', a
     ? Response.json([{ type: 'product', url, title: 'Current product', pricing: { current_price: 899, currency: 'TRY' }, metrics: { rating: { comment_count: 35, average_rating: 4.4 } } }])
     : Response.json({ results: [] });
   try {
-    const updated = await runArenaEngine(url, 'trendyol', 'Test', [], [], previous);
+    const updated = await runArenaEngine(url, 'amazon', 'Test', [], [], previous);
     assert.equal(updated.my_product.name, 'Current product');
     assert.equal(updated.my_product.current_price, '899 TRY');
     assert.equal(updated.my_product.new_reviews_count, 5);
     assert.equal(updated.my_product.delta.price.change, -100);
     assert.equal(updated.my_product.delta.rating.change, 0.2);
-    await assert.rejects(runArenaEngine('https://trendyol.com/unavailable-p-456', 'trendyol', 'Test', [], [], updated), /No current marketplace data/);
+    await assert.rejects(runArenaEngine('https://amazon.com/dp/B00TEST456', 'amazon', 'Test', [], [], updated), /No current marketplace data/);
   } finally {
     global.fetch = originalFetch;
   }
@@ -143,9 +143,9 @@ test('Arena refresh replaces old metrics with the direct product observation', a
 const { paymentEntitlement, CREDIT_PRICE_ID, SUBSCRIPTION_PRICE_ID } = require('../src/lib/payment-policy.ts');
 
 test('Arena joins each competitor commentary to its listing when the model reorders its answer', async () => {
-  const target = 'https://trendyol.com/target-p-100';
-  const first = 'https://trendyol.com/first-p-101';
-  const second = 'https://trendyol.com/second-p-102';
+  const target = 'https://amazon.com/dp/B00TEST100';
+  const first = 'https://amazon.com/dp/B00TEST101';
+  const second = 'https://amazon.com/dp/B00TEST102';
   const generated = {
     my_product: { name: 'Target' },
     competitor_products: [
@@ -168,7 +168,7 @@ test('Arena joins each competitor commentary to its listing when the model reord
     ? Response.json([target, first, second].map((link, index) => ({ url: link, price: 100 + index })))
     : Response.json({ results: [] });
   try {
-    const report = await runArenaEngine(target, 'trendyol', 'test', [], [first, second]);
+    const report = await runArenaEngine(target, 'amazon', 'test', [], [first, second]);
     assert.deepEqual(report.competitor_products.map(row => [row.price_amount, row.sentiment_shift]), [
       [101, 'First product comment'],
       [102, 'Second product comment'],
@@ -345,4 +345,57 @@ test('existing subscribers with a legacy trial flag retain paid audit and Arena 
   const { checkEntitlement } = require('../src/lib/server-access.ts');
   const legacy = { credits: 5, is_trial: true, trial_ends_at: '2026-10-01', paddle_status: 'active', paddle_subscription_id: 'sub_legacy' };
   assert.doesNotThrow(() => checkEntitlement(legacy, true, Date.parse('2026-12-18')));
+});
+
+test('Arena and Quick Audit use verified Trendyol rows from the same capped collector as product reports', async t => {
+  const previousApify = process.env.APIFY_API_TOKEN;
+  const realFetch = global.fetch;
+  process.env.APIFY_API_TOKEN = 'test-token';
+  t.after(() => {
+    global.fetch = realFetch;
+    if (previousApify === undefined) delete process.env.APIFY_API_TOKEN;
+    else process.env.APIFY_API_TOKEN = previousApify;
+  });
+  const category = 'https://www.trendyol.com/gurme-ve-organik-urunler-x-c103996';
+  const brands = ['Pilot Brand', 'First Brand', 'Second Brand', 'Third Brand', 'Fourth Brand', 'Fifth Brand'];
+  const productRows = brands.map((brand, index) => ({
+    recordType:'product', storefront:'TR', productId:String(index + 200), name:'Karadut Özü 670 Gr',
+    url:`https://www.trendyol.com/shop/karadut-ozu-p-${index + 200}`, brand, price:100 + index,
+    rating:4.5, ratingCount:20, hasCoupon:false, promotions:[], inStock:true, currency:'TRY',
+    categoryName:'Gurme & Organik Ürünler', scrapedAt:new Date().toISOString(), isSponsored:false,
+    sourceInput:category, sourceType:'categoryUrl', position:index + 1,
+  }));
+  const allCalls = [];
+  let truncated = false;
+  global.fetch = async (source, options) => {
+    const url = new URL(source);
+    const input = JSON.parse(options.body);
+    assert.equal(url.pathname,'/v2/acts/scrapersdelight~trendyol-scraper/run-sync-get-dataset-items');
+    const limit = Number(url.searchParams.get('maxTotalChargeUsd'));
+    assert.ok(limit > 0);
+    allCalls.push(limit);
+    if (input.sort === 'bestSeller') return Response.json(truncated ? productRows.slice(0, 4) : productRows);
+    if (!input.reviewsOnly) return Response.json(productRows.slice(0, 1));
+    return Response.json(productRows.filter(row => input.productIds.includes(row.productId)).map(row => ({
+      productId:row.productId, productUrl:row.url, recordType:'review', storefront:'TR',
+      rating:input.reviewRatings ? 1 : 5, comment:input.reviewRatings ? 'Kargo paketi dökülmüş.' : 'Tadı ve kıvamı güzel.',
+    })));
+  };
+  const { runArenaEngine } = require('../src/lib/services/arenaEngine.ts');
+  const { runAuditEngine } = require('../src/lib/services/auditService.ts');
+  const listing = productRows[0].url;
+  const arena = await runArenaEngine(listing,'trendyol','Karadut Özü',[],[]);
+  assert.equal(arena.my_product.price_amount,100);
+  assert.deepEqual(arena.competitor_products.map(item => item.demand[0].position),[2,3,4,5,6]);
+  assert.ok(arena.category_feedback.negative > 0);
+  assert.ok(allCalls.splice(0).reduce((sum, amount)=>sum + amount,0) < 0.60);
+  const market = auditMarketOptions.findAuditMarket('TR');
+  const audit = await runAuditEngine(listing,'product','Trendyol',market);
+  assert.deepEqual(audit.topSellers.map(item => item.source_url),arena.competitor_products.map(item => item.source_url));
+  assert.ok(audit.topSellers.every(item => item.demand[0].url === category + '?sst=BEST_SELLER'));
+  assert.ok(audit.deepSentiment.product_praises.length);
+  assert.ok(audit.deepSentiment.product_pain_points.length);
+  assert.ok(allCalls.splice(0).reduce((sum, amount)=>sum + amount,0) < 0.60);
+  truncated = true;
+  await assert.rejects(runAuditEngine(listing,'product','Trendyol',market), /Only 3 of 5/);
 });
