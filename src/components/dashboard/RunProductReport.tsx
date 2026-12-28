@@ -85,10 +85,15 @@ export default function RunProductReport({ brandId, productKey, demo, demoReady,
         const response = await post('run', next.requestId);
         const result = await response.json();
         if (response.status === 202) continue;
-        if (response.ok && result.status === 'ready') {
+        if (response.ok && ['ready', 'observation', 'observed_today'].includes(result.status)) {
           remember(null);
           onSaved();
-          setFeedback({ error: false, message: 'Report saved. One Audit credit used.' });
+          const messages = {
+            ready: 'Report saved. One Audit credit used.',
+            observation: 'First verified observation saved. No credit used. Run again on a later day to compare.',
+            observed_today: 'Today’s observation is already saved. Run again on a later day to compare. No credit used.',
+          };
+          setFeedback({ error: false, message: messages[result.status as keyof typeof messages] });
           return;
         }
         if (result.code === 'CREDITS_EXHAUSTED') {
@@ -97,7 +102,7 @@ export default function RunProductReport({ brandId, productKey, demo, demoReady,
           setFeedback({ error: false, message: 'Add one Audit credit to run this report.' });
           return;
         }
-        if (['REPORT_FAILED', 'REPORT_BUSY', 'TRACKED_PRO_REQUIRED', 'PRODUCT_NOT_FOUND'].includes(result.code)) remember(null);
+        if (['REPORT_FAILED', 'REPORT_BUSY', 'TRACKED_PRO_REQUIRED', 'PRODUCT_NOT_FOUND', 'OBSERVATION_LIMIT'].includes(result.code)) remember(null);
         throw new Error(result.error || 'The report could not be confirmed. Check the result.');
       }
       throw new Error('The report is still running. Check its status shortly.');
@@ -168,7 +173,7 @@ export default function RunProductReport({ brandId, productKey, demo, demoReady,
         <button type="button" className={button + ' border-orange-500/70 bg-orange-500/10'} disabled={working}
           onClick={() => void run(intent ?? { requestId: crypto.randomUUID() })}>
           {status === 'running' ? 'Running report…' : status === 'payment' ? 'Confirming payment…' :
-            intent?.transaction ? 'Check payment and continue' : intent ? 'Check report status' : 'Run report now · 1 credit'}
+            intent?.transaction ? 'Check payment and continue' : intent ? 'Check report status' : 'Run report now'}
         </button>
         {status === 'purchase' && <button type="button" className={button} onClick={() => void checkout()}>Buy 1 credit and run · $1.90</button>}
         {status === 'demo-checkout' && (
@@ -179,6 +184,7 @@ export default function RunProductReport({ brandId, productKey, demo, demoReady,
           }}>Confirm demo checkout</button>
         )}
       </div>
+      {status === 'idle' && !feedback && <p className="text-xs text-zinc-400">First observation is free. A saved comparison uses 1 Audit credit.</p>}
       {status === 'checkout' && <p role="status" className="text-xs text-zinc-400">Complete payment in Paddle to run the report.</p>}
       {status === 'purchase' && <p className="text-xs text-zinc-400">Applicable taxes are shown at checkout. The credit stays in your balance if the report cannot be saved.</p>}
       {status === 'demo-checkout' && <p className="text-xs text-zinc-400">Preview checkout simulation.</p>}

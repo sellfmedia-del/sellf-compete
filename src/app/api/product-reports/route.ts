@@ -1,5 +1,5 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
 import { NextResponse } from 'next/server';
+import { findAuditMarket } from '@/src/lib/audit-markets';
 import { readBrandId } from '@/src/lib/brand-workspace';
 import { ownedBrand } from '@/src/lib/brand-workspace-server';
 import { checkoutAuthorization } from '@/src/lib/checkout-authorization';
@@ -8,41 +8,21 @@ import { paddleClient } from '@/src/lib/paddle-subscription';
 import { CREDIT_PRICE_ID } from '@/src/lib/payment-policy';
 import { catalogItems } from '@/src/lib/product-hub';
 import { AccessError, adminClient, authenticatedClient } from '@/src/lib/server-access';
-import { competitionDay, isPriorCompetitionPeriod, type WeeklyReportEntry } from '@/src/lib/weekly-competition';
 import { collectWeeklyReport, CompetitionCoverageError, type CompetitionTarget } from '@/src/lib/weekly-competition-server';
 
 export const maxDuration = 45;
 
 const headers = { 'Cache-Control': 'private, no-store' };
-type State = 'claimed' | 'running' | 'busy' | 'ready' | 'failed' | 'no_credit' | 'forbidden';
+type State = 'claimed' | 'running' | 'busy' | 'ready' | 'failed' | 'no_credit' | 'forbidden' | 'observation' | 'observed_today' | 'observation_limit';
 
 function runOutcome(state: State) {
-  if (state === 'ready' || state === 'running') return NextResponse.json({ status: state }, { status: state === 'running' ? 202 : 200, headers });
+  if (state === 'ready' || state === 'running' || state === 'observation' || state === 'observed_today') return NextResponse.json({ status: state }, { status: state === 'running' ? 202 : 200, headers });
   if (state === 'no_credit') throw new AccessError('One Audit credit is needed to save a report.', 402, 'CREDITS_EXHAUSTED');
   if (state === 'failed') throw new AccessError('The report could not be saved. No credit was used for this run.', 422, 'REPORT_FAILED');
+  if (state === 'observation_limit') throw new AccessError('The evidence could not be confirmed after two attempts today. Try again on the next reporting day. No credit was used.', 429, 'OBSERVATION_LIMIT');
   if (state === 'busy') throw new AccessError('A product report is already running on this account. Try again once it finishes.', 409, 'REPORT_BUSY');
   if (state === 'forbidden') throw new AccessError('Run report now requires a tracked product on an active Pro brand.', 403, 'TRACKED_PRO_REQUIRED');
   throw new Error('Unexpected report status.');
-}
-
-async function comparisonBaseline(admin: SupabaseClient, userId: string, brandId: string, job: CompetitionTarget) {
-  const latest = job.previous_report;
-  const now = Date.now();
-  if (!latest || competitionDay(Date.parse(latest.observedAt)) !== competitionDay(now)) return latest;
-  let offset = 0;
-  while (true) {
-    const { data, error } = await admin.rpc('compete_product_report_history', {
-      p_user_id: userId, p_brand_id: brandId, p_urls: [job.product_url], p_offset: offset,
-    });
-    if (error) throw error;
-    const page = data as { reports: WeeklyReportEntry[]; next: number | null };
-    const previous = page.reports.find(({ status, report }) => status === 'ready' && report?.competition &&
-      report.market === latest.market && (!report.sku || report.sku === job.product.sku) &&
-      isPriorCompetitionPeriod(report.observedAt, now))?.report;
-    if (previous) return previous;
-    if (page.next === null) return latest;
-    offset = page.next;
-  }
 }
 
 export async function POST(request: Request) {
@@ -82,22 +62,23 @@ export async function POST(request: Request) {
       }, { headers });
     }
 
+    const market = findAuditMarket(brand.details.market);
+    if (!market) throw new AccessError('The product market could not be verified.', 422, 'REPORT_FAILED');
     const { data, error } = await admin.rpc('compete_on_demand_request', {
-      p_user_id: user.id, p_brand_id: brandId, p_url: url, p_sku: item.product.sku, p_request_id: requestId,
+      p_user_id: user.id, p_brand_id: brandId, p_url: url, p_sku: item.product.sku, p_request_id: requestId, p_market: market.code,
     });
     if (error) throw error;
     const claim = data as { state: State; job?: CompetitionTarget };
     if (claim.state !== 'claimed' || !claim.job) return runOutcome(claim.state);
     let coverageFailure = '';
-    const job = claim.job;
-    const report = await comparisonBaseline(admin, user.id, brandId, job).then(previous => collectWeeklyReport({
-      ...job, previous_report: previous, marketplaces: brand.details.marketplaces, alternateUrls: item.urls,
-    }, true)).catch(cause => {
+    const report = await collectWeeklyReport({
+      ...claim.job, marketplaces: brand.details.marketplaces, alternateUrls: item.urls,
+    }, true).catch(cause => {
       if (cause instanceof CompetitionCoverageError) coverageFailure = cause.message;
       return null;
     });
     const { data: final, error: saveError } = await admin.rpc('compete_on_demand_finish', {
-      p_user_id: user.id, p_request_id: requestId, p_report: report?.phase === 'report' ? report : null,
+      p_user_id: user.id, p_request_id: requestId, p_report: report,
     });
     if (saveError) throw saveError;
     if (final === 'failed' && coverageFailure) throw new AccessError(coverageFailure + ' No credit was used for this run.', 422, 'REPORT_FAILED');
