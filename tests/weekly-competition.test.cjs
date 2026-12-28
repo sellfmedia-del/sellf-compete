@@ -1077,4 +1077,21 @@ Yenikent Mah. Bozkurt Cad. No:14 Ankara`};
   assert.equal(places[0].sourceChannel,'dealer');
   assert.equal(places[0].relationshipVerified,true);
   assert.equal(readOfficialRetailDirectory({...directory,url:'https://directory.com/bayilerimiz'},publisher,['dealer'],['İstanbul'],time).length,0);
+  const stores = {url:'https://www.brand.com/magazalarimiz',markdown:`Mağazalarımız – Example [Skip to content](https://www.brand.com/magazalarimiz/#main)
+#### Gayrettepe
+Yıldız Posta Caddesi No:46/B Gayrettepe / İstanbul
+#### Çankaya
+Kocatepe Mah. Ankara Cad. No:10 Ankara`};
+  assert.deepEqual(readOfficialRetailDirectory(stores,publisher,['physical-store','franchise'],['İstanbul'],time)
+    .map(location => [location.name, location.sourceChannel]),[['Gayrettepe','physical-store']]);
+  const stockists = {url:'https://www.brand.com/stockists',markdown:`# Stockists
+# Shop North
+400 Wardour Street, London, W1A 1AB
+# Shop South
+34 High Street, Norwich, NR1 1AB
+## Become a stockist
+### Example application office
+1 London Road, London, W1A 1AB`};
+  assert.deepEqual(readOfficialRetailDirectory(stockists,publisher,['retail-partner','physical-store'],['London'],time)
+    .map(location => [location.name, location.sourceChannel]),[['Shop North','retail-partner']]);
 });

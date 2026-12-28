@@ -15,7 +15,9 @@ const locationTypes = {
 
 type LocationChannel = keyof typeof locationTypes;
 const directoryPattern = /(?:^|\/|[-_])(?:stores?|storelocator|find-retailer|store-locator|stockists?|dealers?|franchise|standorte|filialen|points-de-vente|magasins|magazalarimiz|bayilerimiz|satis-noktalari)(?:[/_.-]|$)/i;
-const streetPattern = /\b(cad(?:de(?:si)?)?|sok(?:ak)?|bulvar[iı]?|mah(?:allesi)?|no|rue|street|st|road|rd|lane|avenue|ave|strasse|straße|straat|via|calle|plaza|ulica|ul|boulevard|blvd)\b/;
+const streetPattern = /\b(cad(?:de(?:si)?)?|sok(?:ak)?|bulvar[iı]?|mah(?:allesi)?|no|rue|street|st|road|rd|lane|avenue|ave|strasse|straße|straat|via|calle|plaza|ulica|ul|boulevard|blvd|shopping cent(?:re|er))\b/;
+const postcodePattern = /\b[a-z]{1,2}\d[a-z\d]?\s+\d[a-z]{2}\b/;
+const addressWords = (text: string) => normalizedText(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 function onPublisher(value: string, website: string) {
   const url = publicUrl(value);
@@ -39,35 +41,52 @@ export function readOfficialRetailDirectory(page: Directory, publisher: ReportPu
   const lines = page.markdown.slice(0, 100_000).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   const found: LocalCompetitor[] = [];
   const used = new Set<string>();
+  // Some extractors put the publisher's page title on its own line without a Markdown heading.
+  const title = addressWords(lines[0]?.split(/\s+[–—-]\s+|\s*\[/)[0] ?? '');
+  let pageRole = /^(?:magazalarimiz|our stores|our stockists|stockists)$/.test(title) ? title : '';
   let section = '';
+  let sectionDepth = 0;
   for (const [i, line] of lines.entries()) {
     const heading = line.match(/^(?:[*-]\s+)?(#{1,5})\s+([^#].{1,130})$/);
     if (!heading) continue;
+    const depth = heading[1].length;
     const name = heading[2].replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[\*_]/g, '').trim();
     const label = normalizedText(name);
-    if (Object.values(locationTypes).some(pattern => pattern.test(label))) { section = label; continue; }
-    if (heading[1].length <= 2) section = '';
+    if (depth <= sectionDepth) { section = ''; sectionDepth = 0; }
+    if (/\b(?:become a|apply to be a|work with us)\b/.test(label)) { pageRole = ''; section = ''; sectionDepth = 0; continue; }
+    if (Object.values(locationTypes).some(pattern => pattern.test(label))) { section = label; sectionDepth = depth; continue; }
     const within = lines.slice(i + 1, i + 10);
-    const next = within.findIndex(item => /^(?:[*-]\s+)?#{1,5}\s/.test(item));
-    const block = next < 0 ? within : within.slice(0, next);
-    const surrounding = normalizedText(block.filter(content => !content.startsWith('[') && !content.startsWith('!')).join(' '));
-    const addressLines = block.filter(content => !content.startsWith('[') && !content.startsWith('!') &&
-      /\d/.test(content) && streetPattern.test(normalizedText(content)));
-    const scope = locations.find(area => {
-      const name = normalizedText(area.split(' · ')[0]);
-      return addressLines.some(address => normalizedText(address).includes(name)) ||
-        (addressLines.length && block.some(text => (normalizedText(text).startsWith(name + ' ') || normalizedText(text).startsWith(name + ','))));
-    })?.split(' · ')[0];
-    if (!scope || !addressLines.length) continue;
-    const location = addressLines.slice(0, 2).join(', ').slice(0, 240);
-    for (const channel of channels) {
-      const role = locationTypes[channel as LocationChannel];
-      if (!role || !role.test(section + ' ' + surrounding)) continue;
-      const key = [channel, normalizedText(name), normalizedText(location)].join('|');
-      if (used.has(key)) continue;
-      used.add(key);
-      found.push({ name, url:page.url, location, area:scope, sourceChannel:channel, observedAt:observedAt.toISOString(),
-        rating:null, reviews:null, relationshipVerified:true });
+    const block: string[] = [];
+    const addresses: { text: string; addressHeading: boolean }[] = [];
+    for (const content of within) {
+      if (/^(?:[*-]\s+)?[\[!]/.test(content)) continue;
+      const child = content.match(/^(?:[*-]\s+)?(#{1,5})\s+(.+)$/);
+      const address = child?.[2] ?? content;
+      const addressText = addressWords(address);
+      const hasStreet = /\d/.test(addressText) && (streetPattern.test(addressText) || postcodePattern.test(addressText));
+      if (child && (child[1].length <= depth || !hasStreet)) break;
+      if (hasStreet) addresses.push({ text:address, addressHeading:!!child });
+      block.push(address);
+    }
+    const surrounding = normalizedText(block.join(' '));
+    for (const {text, addressHeading} of addresses) {
+      const normalizedAddress = addressWords(text);
+      const scope = locations.find(area => {
+        const city = addressWords(area.split(' · ')[0]);
+        return ` ${normalizedAddress} `.includes(` ${city} `) || !addressHeading &&
+          block.some(line => addressWords(line) === city || addressWords(line).startsWith(city + ' '));
+      })?.split(' · ')[0];
+      if (!scope) continue;
+      const location = text.slice(0, 240);
+      for (const channel of channels) {
+        const role = locationTypes[channel as LocationChannel];
+        if (!role || !role.test(`${section || pageRole} ${surrounding}`)) continue;
+        const key = [channel, normalizedText(name), normalizedText(location)].join('|');
+        if (used.has(key)) continue;
+        used.add(key);
+        found.push({ name, url:page.url, location, area:scope, sourceChannel:channel, observedAt:observedAt.toISOString(),
+          rating:null, reviews:null, relationshipVerified:true });
+      }
     }
   }
   return found.slice(0, 20);
