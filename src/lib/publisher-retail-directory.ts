@@ -4,7 +4,7 @@ import { publicUrl } from './input-validation';
 import { readCappedActor, ReportBudget, TAVILY_BASIC_USD } from './report-budget';
 
 export type ReportPublisher = { name: string; website: string };
-type Directory = { url: string; markdown: string };
+type Directory = { url: string; markdown: string; html?: string };
 
 const locationTypes = {
   'physical-store': /\b(magazalarimiz|our stores|our boutiques|offiziellen [a-z]+-store|filialen|nos boutiques|nuestros establecimientos|onze winkels|nasze sklepy)\b/,
@@ -18,6 +18,11 @@ const directoryPattern = /(?:^|\/|[-_])(?:stores?|storelocator|find-retailer|sto
 const streetPattern = /\b(cad(?:de(?:si)?)?|sok(?:ak)?|bulvar[iı]?|mah(?:allesi)?|no|rue|street|st|road|rd|lane|avenue|ave|strasse|straße|straat|via|calle|plaza|ulica|ul|boulevard|blvd|shopping cent(?:re|er))\b/;
 const postcodePattern = /\b[a-z]{1,2}\d[a-z\d]?\s+\d[a-z]{2}\b/;
 const addressWords = (text: string) => normalizedText(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const franchisePolicy = /\b(?:all |each )?(?:retail |store )?locations? (?:are|is) independently owned and operated by franchise(?:es| owners)\b/i;
+
+function isBranchPage(url: URL) {
+  return /^locations\./.test(url.hostname) && /^\/[a-z]{2}\/[a-z0-9-]+\/\d+[a-z0-9-]+(?:\/[^/]+)?\/?$/i.test(url.pathname);
+}
 
 function onPublisher(value: string, website: string) {
   const url = publicUrl(value);
@@ -31,8 +36,9 @@ function onPublisher(value: string, website: string) {
 }
 
 function directoryUrl(value: unknown, publisher: ReportPublisher) {
-  return typeof value === 'string' && onPublisher(value, publisher.website) &&
-    directoryPattern.test(new URL(value).pathname) ? value : undefined;
+  if (typeof value !== 'string' || !onPublisher(value,publisher.website)) return undefined;
+  const url = new URL(value);
+  return directoryPattern.test(url.pathname) || isBranchPage(url) ? value : undefined;
 }
 
 export function readOfficialRetailDirectory(page: Directory, publisher: ReportPublisher, channels: string[],
@@ -44,6 +50,21 @@ export function readOfficialRetailDirectory(page: Directory, publisher: ReportPu
   // Some extractors put the publisher's page title on its own line without a Markdown heading.
   const title = addressWords(lines[0]?.split(/\s+[–—-]\s+|\s*\[/)[0] ?? '');
   let pageRole = /^(?:magazalarimiz|our stores|our stockists|stockists)$/.test(title) ? title : '';
+  const branch = new URL(page.url);
+  const branchNumber = branch.pathname.split('/')[3]?.match(/^\d+/)?.[0];
+  const franchiseBranch = isBranchPage(branch) && !!branchNumber && [page.markdown, page.html ?? ''].some(value =>
+    franchisePolicy.test(value.slice(0, 180_000).replace(/<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|style)>/gi,' ').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ')));
+  if (franchiseBranch && channels.includes('franchise') && page.html) {
+    const addressLines = [...page.html.slice(0,180_000).matchAll(/<div class="address-line">([^]*?)<\/div>/gi)]
+      .map(match => match[1].replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').replace(/\s+,/g,',').trim());
+    const start = addressLines.findIndex(line => addressWords(line).split(' ')[0] === branchNumber);
+    const address = start < 0 ? [] : addressLines.slice(start,start + 3);
+    const area = locations.map(value => value.split(' · ')[0]).find(city => address.slice(1).some(line =>
+      addressWords(line).startsWith(addressWords(city) + ' ')));
+    // When both the explicit franchise policy and the local address are present, the branch is verified.
+    if (area && address.length > 1) found.push({ name:publisher.name, url:page.url, location:address.join(', '), area,
+      sourceChannel:'franchise', observedAt:observedAt.toISOString(), rating:null, reviews:null, relationshipVerified:true });
+  }
   let section = '';
   let sectionDepth = 0;
   for (const [i, line] of lines.entries()) {
@@ -79,8 +100,10 @@ export function readOfficialRetailDirectory(page: Directory, publisher: ReportPu
       if (!scope) continue;
       const location = text.slice(0, 240);
       for (const channel of channels) {
+        if (channel === 'franchise' && franchiseBranch && found.some(place => place.sourceChannel === channel)) continue;
         const role = locationTypes[channel as LocationChannel];
-        if (!role || !role.test(`${section || pageRole} ${surrounding}`)) continue;
+        const roleConfirmed = role?.test(`${section || pageRole} ${surrounding}`) || channel === 'franchise' && franchiseBranch && normalizedAddress.split(' ')[0] === branchNumber;
+        if (!roleConfirmed) continue;
         const key = [channel, normalizedText(name), normalizedText(location)].join('|');
         if (used.has(key)) continue;
         used.add(key);
@@ -125,17 +148,20 @@ export async function lookupPublisherDirectory(publisher: ReportPublisher | unde
     }
 
     for (const page of pages) places.push(...readOfficialRetailDirectory(page,publisher,channels,locations,observedAt));
-    if (!places.length && !weekly && pages.length && !signal.aborted) {
-      const page = pages[0];
+    const exactFranchise = pages.find(page => channels.includes('franchise') && isBranchPage(new URL(page.url)));
+    const missingFranchise = exactFranchise && !places.some(place => place.sourceChannel === 'franchise');
+    if ((missingFranchise || !weekly && !places.length) && pages.length && !signal.aborted) {
+      const page = missingFranchise ? exactFranchise : pages[0];
       const attempt = await readCappedActor('apify~rag-web-browser', {
-        query:page.url, maxResults:1, outputFormats:['markdown'], scrapingTool:'raw-http', maxRequestRetries:1,
+        query:page.url, maxResults:1, outputFormats:missingFranchise ? ['markdown','html'] : ['markdown'],
+        scrapingTool:'raw-http', maxRequestRetries:1,
       }, 0.01, budget, signal, 17);
       if (attempt.status !== 'rows') note(attempt.status);
-      else for (const item of attempt.rows as { crawl?: {httpStatusCode?: number}; metadata?: {url?: string}; markdown?: string }[]) {
+      else for (const item of attempt.rows as { crawl?: {httpStatusCode?: number}; metadata?: {url?: string}; markdown?: string; html?: string }[]) {
         const status = item?.crawl?.httpStatusCode;
         if (status !== 200 || typeof item.markdown !== 'string' || !directoryUrl(item.metadata?.url, publisher)) {
           note('request-failed',0,0,status);
-        } else places.push(...readOfficialRetailDirectory({url:item.metadata!.url!, markdown:item.markdown},publisher,channels,locations,observedAt));
+        } else places.push(...readOfficialRetailDirectory({url:item.metadata!.url!, markdown:item.markdown, html:item.html},publisher,channels,locations,observedAt));
       }
     }
     if (!places.length && !weekly && pages.length && !signal.aborted && budget.remaining >= 0.071) {

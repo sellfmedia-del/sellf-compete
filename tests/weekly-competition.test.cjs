@@ -1094,4 +1094,12 @@ Kocatepe Mah. Ankara Cad. No:10 Ankara`};
 1 London Road, London, W1A 1AB`};
   assert.deepEqual(readOfficialRetailDirectory(stockists,publisher,['retail-partner','physical-store'],['London'],time)
     .map(location => [location.name, location.sourceChannel]),[['Shop North','retail-partner']]);
+  const franchise = {url:'https://locations.brand.com/tx/conroe/3915-w-davis-st/notary',markdown:'## Conroe Market',html:`
+<div class="address-line"><span> 3915 W Davis St</span></div><div class="address-line">Ste 130</div>
+<div class="address-line"><span>Conroe</span><span>,</span> TX 77304</div>
+<p>Retail locations are independently owned and operated by franchisees.</p>`};
+  assert.deepEqual(readOfficialRetailDirectory(franchise,publisher,['franchise','physical-store'],['Conroe'],time)
+    .map(location => [location.location,location.sourceChannel]),[['3915 W Davis St, Ste 130, Conroe, TX 77304','franchise']]);
+  assert.deepEqual(readOfficialRetailDirectory(franchise,publisher,['franchise'],['Dallas'],time),[]);
+  assert.deepEqual(readOfficialRetailDirectory({...franchise,html:franchise.html.split('<p>')[0]},publisher,['franchise'],['Conroe'],time),[]);
 });
