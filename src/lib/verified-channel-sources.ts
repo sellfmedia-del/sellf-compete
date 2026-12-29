@@ -304,27 +304,52 @@ function walmartListingId(raw: unknown) {
   return url && productChannel(url) === 'Walmart Marketplace' ? new URL(url).pathname.match(/^\/ip\/(?:[^/]+\/)?(\d+)\/?$/)?.[1] : undefined;
 }
 
-async function walmartWithReviews(rows: unknown[], request: ChannelRequest, attempts: SourceAttempt[]) {
+const WALMART_WEEKLY_REVIEW_COST = { favorable:0.007, critical:0.0035 };
+
+async function readWalmartCriticalReviews(ids: string[], request: ChannelRequest, attempts: SourceAttempt[]) {
+  const actor = 's_actors~walmart-reviews-scraper';
+  const read = await readCappedActor(actor,{
+    products:ids,maxReviewsPerProduct:2,sortBy:'lowest',stars:[1,2],country:'US',
+  },WALMART_WEEKLY_REVIEW_COST.critical,request.budget,request.signal,18);
+  const exact = records(read.rows).flatMap(row => {
+    const id = value(row.productId);
+    const rating = ratingValue(row.rating);
+    const text = value(row.reviewText);
+    if (!ids.includes(id) || row.country !== 'US' || row.variantId !== id || walmartListingId(row.productUrl) !== id ||
+      row.syndicatedFrom || rating === null || rating < 1 || rating > 2 || !text) return [];
+    return [{ itemType:'review',usItemId:id,reviewedItemId:id,rating,text }];
+  });
+  attempts.push({ source:actor + ' · critical reviews',status:read.status !== 'rows' ? read.status :
+    exact.length ? 'verified' : 'no-comparable-offers', rows:read.rows.length,offers:new Set(exact.map(row => row.usItemId)).size,
+    ...(read.httpStatus ? {httpStatus:read.httpStatus} : {}) });
+  return exact;
+}
+
+async function walmartWithReviews(rows: unknown[], request: ChannelRequest, attempts: SourceAttempt[], detailIds = new Set<string>()) {
   const products = records(rows).filter(row => walmartListingId(row.url) === value(row.usItemId));
   const owned = request.links.flatMap(link => walmartListingId(link) ?? []);
   const comparableIds = products.filter(row => marketplaceSourceOffers('walmart-marketplace', request.market, [row], request.observedAt)
-    .some(offer => owned.includes(value(row.usItemId)) || hasMarketEvidence(offer) && hasComparableProductName(offer.name,request.terms)))
+    .some(offer => owned.includes(value(row.usItemId)) ||
+      (hasMarketEvidence(offer) || detailIds.has(value(row.usItemId))) && hasComparableProductName(offer.name,request.terms)))
     .map(row => value(row.usItemId));
   const ids = [...new Set([...owned.filter(id => comparableIds.includes(id)), ...comparableIds])].slice(0, 7);
   if (!ids.length) return rows;
   const actor = 'hyperbach~walmart-reviews-scraper';
-  const lowFirst = !request.weekly || !records(rows).some(row => row.type === 'review' && row.reviewedItemId === row.usItemId &&
-    ids.includes(value(row.usItemId)) && (ratingValue(row.rating) ?? 5) <= 2 && value(row.text));
+  const missingCritical = ids.filter(id => !records(rows).some(row => row.type === 'review' &&
+    row.usItemId === id && row.reviewedItemId === id && (ratingValue(row.rating) ?? 5) <= 2 && value(row.text)));
   const includeProductDetails = products.some(row => !value(row.brand));
-  const reads = await Promise.all([lowFirst,!lowFirst].map(async (low,index) => ({
+  const nativePolarities = request.weekly ? [false] : [true,false];
+  const native = Promise.all(nativePolarities.map(async (low,index) => ({
     low,read:await readCappedActor(actor,{
       startUrls:ids,country:'US',stars:low ? ['1','2'] : ['4','5'],sort:low ? 'rating-asc' : 'rating-desc',
       maxReviewsPerProduct:2,maxItems:ids.length * 3,includeProductDetails:index === 0 && includeProductDetails,
       includeReviewerNames:false,
-    },request.weekly ? 0.007 : 0.012,request.budget,request.signal,request.weekly ? 16 : 25),
+    },request.weekly ? WALMART_WEEKLY_REVIEW_COST.favorable : 0.012,request.budget,request.signal,request.weekly ? 17 : 25),
   })));
+  const [reads, critical] = await Promise.all([native, request.weekly && missingCritical.length
+    ? readWalmartCriticalReviews(missingCritical,request,attempts) : []]);
   const productRows = new Map<string,RecordRow>();
-  const sampleRows: RecordRow[] = [];
+  const sampleRows: RecordRow[] = [...critical];
   for (const {low,read} of reads) {
     const polarity = low ? 'critical' : 'favorable';
     const matched = new Set<string>();
@@ -433,34 +458,39 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
         offers.filter(contextualFields).length >= MIN_VERIFIED_RIVALS) break;
     }
     const knownDemand = offers.filter(hasMarketEvidence).length;
-    if (channel === 'walmart-marketplace' && knownDemand < MIN_VERIFIED_RIVALS && !signal.aborted && (!weekly || knownDemand >= 3)) {
+    let prefetchedWalmart: Promise<unknown[]> | undefined;
+    let walmartDetailRows: unknown[] = [];
+    if (channel === 'walmart-marketplace' && knownDemand < MIN_VERIFIED_RIVALS && !signal.aborted && (!weekly || knownDemand === MIN_VERIFIED_RIVALS - 1)) {
       const priorIds = new Set((input.priorRivalUrls ?? []).flatMap(url => walmartListingId(url) ?? []));
       const candidates = offers.filter(item => !hasMarketEvidence(item) && walmartListingId(item.url))
         .sort((a,b) => Number(priorIds.has(walmartListingId(b.url)!)) - Number(priorIds.has(walmartListingId(a.url)!)))
-        .slice(0,weekly ? 2 : 7);
-      const cap = weekly ? 0.009 : 0.03;
-      if (candidates.length && budget.remaining >= cap + (weekly ? 0.007 : 0)) {
-        const ids = new Set(candidates.map(item => walmartListingId(item.url)));
+        .slice(0,weekly ? 1 : 7);
+      const cap = weekly ? 0.0055 : 0.03;
+      const reviewCost = WALMART_WEEKLY_REVIEW_COST.favorable + WALMART_WEEKLY_REVIEW_COST.critical;
+      if (candidates.length && budget.remaining >= (weekly ? Math.round((cap + reviewCost) * 1_000_000) / 1_000_000 : cap)) {
+        const ids = new Set(candidates.flatMap(item => walmartListingId(item.url) ?? []));
         const provider = 'tortuga~walmart-scraper';
-        const read = await readCappedActor(provider,{
-          startUrls:candidates.map(item => ({url:item.url})),maxItems:candidates.length * (weekly ? 2 : 1),includeSponsored:false,
-          includeDetails:true,includeReviews:weekly,...(weekly ? {maxReviewsPerProduct:1,reviewSort:'rating_low'} : {}),
-        },cap,budget,signal,weekly ? 13 : 23);
+        const detail = readCappedActor(provider,{
+          startUrls:candidates.map(item => ({url:item.url})),maxItems:candidates.length,includeSponsored:false,
+          includeDetails:true,includeReviews:false,
+        },cap,budget,signal,weekly ? 16 : 23);
+        if (weekly) prefetchedWalmart = walmartWithReviews(reviewableRows,input,attempts,ids);
+        const read = await detail;
         const exact = records(read.rows).filter(row => {
           const id = walmartListingId(row.url);
           return !!id && ids.has(id) && id === row.usItemId && id === walmartListingId(row.sourceUrl);
         });
         const selected = marketplaceSourceOffers(channel,market,exact,observedAt).filter(item => hasComparableProductName(item.name,terms));
         attempts.push(attemptStatus(`${provider} · product details`,read,selected,selected));
-        const exactReviews = records(read.rows).filter(row => row.type === 'review' && row.reviewedItemId === row.usItemId &&
-          ids.has(walmartListingId(row.productUrl)) && walmartListingId(row.productUrl) === row.usItemId);
-        reviewableRows.push(...exact,...exactReviews);
+        walmartDetailRows = exact;
+        reviewableRows.push(...walmartDetailRows);
         offers = reportOffers(offers,selected);
       }
     }
-    if (reviewableRows.length && budget.remaining >= 0.0018) {
-      const hydrated = channel === 'walmart-marketplace' ? await walmartWithReviews(reviewableRows,input,attempts) :
-        await amazonWithReviews(reviewableRows,input,attempts);
+    if (prefetchedWalmart || reviewableRows.length && budget.remaining >= 0.0018) {
+      const hydrated = prefetchedWalmart ? [...await prefetchedWalmart,...walmartDetailRows] :
+        channel === 'walmart-marketplace' ? await walmartWithReviews(reviewableRows,input,attempts) :
+          await amazonWithReviews(reviewableRows,input,attempts);
       offers = reportOffers(offers,marketplaceSourceOffers(channel,market,hydrated,observedAt)
         .filter(item => hasComparableProductName(item.name,terms)));
     }

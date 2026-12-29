@@ -1035,36 +1035,63 @@ test('Walmart joins published sales, brand and both review samples by the exact 
   const originalFetch = global.fetch;
   const ids = ['1101','1102','1103','1104','1105'];
   const urlFor = id => `https://www.walmart.com/ip/dish-soap/${id}`;
+  const salesBadge = '2K+ bought since yesterday';
+  let needsDetail = false;
+  let reviewReads = 0;
+  const listing = (usItemId,hasSales) => ({ usItemId,url:urlFor(usItemId),name:'Dish Soap',price:10,currency:'USD',
+    inStock:true,rating:4.5,reviewCount:50,badges:hasSales ? [salesBadge,'Rollback'] : ['Rollback'] });
   process.env.APIFY_API_TOKEN = 'fixture';
   global.fetch = async (url,init) => {
-    if (new URL(url).pathname.includes('tortuga~walmart')) return Response.json(ids.map(usItemId => ({
-      usItemId,url:urlFor(usItemId),name:'Dish Soap',price:10,currency:'USD',inStock:true,rating:4.5,reviewCount:50,
-      badges:['2K+ bought since yesterday','Rollback'],
-    })));
     const input = JSON.parse(init.body);
+    if (new URL(url).pathname.includes('tortuga~walmart')) {
+      if (!input.includeDetails) return Response.json(ids.map((id,index) => listing(id,!needsDetail || index < 4)));
+      assert.deepEqual(input.startUrls,[{url:urlFor(ids[4])}]);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(reviewReads,2);
+      return Response.json([{...listing(ids[4],true),sourceUrl:urlFor(ids[4])}]);
+    }
+    reviewReads++;
+    if (new URL(url).pathname.includes('s_actors~walmart')) {
+      assert.deepEqual(input.products,ids);
+      assert.equal(input.country,'US');
+      assert.deepEqual(input.stars,[1,2]);
+      return Response.json(ids.flatMap(id => {
+        const exact = {country:'US',productId:id,variantId:id,productUrl:urlFor(id),rating:1,reviewText:'The bottle leaked in transit'};
+        return [
+          exact,
+          {...exact,variantId:'9999',reviewText:'This different size arrived damaged'},
+          {...exact,country:'CA',reviewText:'Another country had a different package'},
+          {...exact,syndicatedFrom:'brand.example',reviewText:'This external review was duplicated'},
+        ];
+      }));
+    }
     assert.deepEqual(input.startUrls,ids);
     assert.equal(input.includeReviewerNames,false);
-    const low = input.stars[0] === '1';
+    assert.deepEqual(input.stars,['4','5']);
     return Response.json(ids.flatMap(id => {
       const base = {status:'ok',country:'US',product_id:id,product_url:urlFor(id)};
       return [
-        { ...base,record_type:'product',brand:low ? `Brand ${id}` : null },
-        { ...base,record_type:'review',reviewed_item_id:id,rating:low ? 1 : 5,text:low ? 'The bottle leaked in transit' : 'Good cleaning quality' },
+        { ...base,record_type:'product',brand:`Brand ${id}` },
+        { ...base,record_type:'review',reviewed_item_id:id,rating:5,text:'Good cleaning quality' },
         { ...base,record_type:'review',reviewed_item_id:'9999',rating:1,text:'This different size arrived damaged' },
       ];
     }));
   };
   try {
-    const budget = new ReportBudget(.03);
-    const result = await collectChannelSources({ selection:{market:'US',channels:['walmart-marketplace'],locations:[]},market:findAuditMarket('US'),
-      query:'dish soap',terms:['dish','soap'],links:[],weekly:true,observedAt:new Date('2026-12-29T07:19:00Z'),budget,signal:new AbortController().signal });
-    assert.equal(result.report.sources[0].verified,5);
-    assert.equal(budget.reserved,.028);
-    for (const [index,offer] of result.offers.entries()) {
-      assert.equal(offer.brand,`Brand ${ids[index]}`);
-      assert.equal(offer.demand[0].units,2000);
-      assert.deepEqual([offer.feedback.positive,offer.feedback.negative],[1,1]);
-      assert.deepEqual(offer.promotions,['Rollback']);
+    for (const [lookupDetail,expectedBudget] of [[false,.0245],[true,.03]]) {
+      needsDetail = lookupDetail;
+      reviewReads = 0;
+      const budget = new ReportBudget(.03);
+      const result = await collectChannelSources({ selection:{market:'US',channels:['walmart-marketplace'],locations:[]},market:findAuditMarket('US'),
+        query:'dish soap',terms:['dish','soap'],links:[],weekly:true,observedAt:new Date('2026-12-29T07:19:00Z'),budget,signal:new AbortController().signal });
+      assert.equal(result.report.sources[0].verified,5);
+      assert.equal(budget.reserved,expectedBudget);
+      for (const [index,offer] of result.offers.entries()) {
+        assert.equal(offer.brand,`Brand ${ids[index]}`);
+        assert.equal(offer.demand[0].units,2000);
+        assert.deepEqual([offer.feedback.positive,offer.feedback.negative],[1,1]);
+        assert.deepEqual(offer.promotions,['Rollback']);
+      }
     }
   } finally {
     global.fetch = originalFetch;
