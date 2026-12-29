@@ -40,8 +40,9 @@ export function DemandAndPromotion({ item, prior }: { item: WeeklyObservation; p
           : `${evidence.units.toLocaleString('en')}${evidence.atLeast ? '+' : ''} sold · ${evidence.period}`}</ProductSource>
         {previous?.kind === 'rank' && evidence.kind === 'rank' && previous.position !== evidence.position &&
           <p>Rank · #{previous.position} → #{evidence.position}</p>}
-        {previous?.kind === 'sales' && evidence.kind === 'sales' && !previous.atLeast && !evidence.atLeast && previous.units !== evidence.units &&
-          <p>Published sales · {previous.units.toLocaleString('en')} → {evidence.units.toLocaleString('en')}</p>}
+        {previous?.kind === 'sales' && evidence.kind === 'sales' &&
+          (previous.units !== evidence.units || previous.atLeast !== evidence.atLeast) &&
+          <p>{previous.atLeast || evidence.atLeast ? 'Published sales badge' : 'Published sales'} · {previous.units.toLocaleString('en')}{previous.atLeast ? '+' : ''} → {evidence.units.toLocaleString('en')}{evidence.atLeast ? '+' : ''}</p>}
       </div>;
     })}
     {reportsCampaigns && <div className="space-y-1">
@@ -98,7 +99,9 @@ export default function CompetitionEvidencePanel({ evidence, rivals, channels }:
         {channels.locations.slice(0, 12).map(item => <li className="py-2" key={`${item.sourceChannel}|${item.url}|${item.location}`}>
           <ProductSource url={item.url}>{item.name}</ProductSource>
           <span> · {label(item.sourceChannel)} · {item.location}{item.rating !== null ? ` · ${item.rating}/5` : ''}{item.reviews !== null ? ` · ${item.reviews} ratings` : ''}</span>
-          <span className="block text-xs text-zinc-400">{item.relationshipVerified ? 'Publisher directory verified' : 'Map listing · affiliation unverified'}</span>
+          <span className="block text-xs text-zinc-400">{item.relationshipVerified ? 'Publisher directory verified' : 'Map listing · affiliation unverified'}
+            {item.reviewSourceUrl && <> · <ProductSource url={item.reviewSourceUrl}>Rating source</ProductSource></>}
+          </span>
         </li>)}
       </ul>}
     </section>

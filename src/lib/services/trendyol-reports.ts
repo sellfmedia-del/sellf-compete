@@ -117,7 +117,8 @@ function localSourceTitle(place: LocalCompetitor, turkish = false) {
   const relationship = place.relationshipVerified
     ? turkish ? 'Resmî dizinde doğrulandı' : 'Verified in publisher directory'
     : turkish ? 'Harita kaydı, bağlılık doğrulanmadı' : 'Map listing, affiliation unverified';
-  return `${place.name} · ${place.location} · ${relationship}`;
+  const rating = place.rating !== null ? ` · ${place.rating}/5` : '';
+  return `${place.name} · ${place.location} · ${relationship}${rating}`;
 }
 
 function contextualLinks(report: ChannelReportEvidence | undefined, turkish = false) {

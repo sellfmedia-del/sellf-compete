@@ -638,6 +638,36 @@ test('a report needs measured history, verified promotion coverage and both revi
   await assert.rejects(collectWeeklyReport(followUp, true), /Only 4 of 5 required rivals/);
 });
 
+test('My Products, Arena and Quick Audit use the same scoped source and five-rival evidence', async () => {
+  const { own,rivals } = verifiedFixture();
+  const selection = {market:'GB',channels:['amazon.co.uk'],locations:[]};
+  const target = {brand:'Example',product:{name:own.name,sku:'LC-1',url:own.url},urls:[own.url]};
+  const common = require('../src/lib/verified-channel-sources.ts');
+  const calls = [];
+  const weekly = withMocks('../src/lib/weekly-competition-server.ts',{
+    './weekly-product-source': {observeWeeklyProduct:async url => url === own.url ? own : null},
+    './verified-channel-sources': {...common,collectChannelSources:async request => {
+      calls.push(request.selection);
+      assert.ok(request.budget.reserve(.025));
+      return { offers:rivals,report:{selection:request.selection,locations:[],reservedUsd:request.budget.reserved,
+        sources:[{channel:'amazon.co.uk',status:'observed',offers:rivals.length,verified:rivals.length}]} };
+    }},
+  });
+  const { runTrendyolArena,runTrendyolAudit } = withMocks('../src/lib/services/trendyol-reports.ts',{
+    '../weekly-competition-server':weekly,
+  });
+  const product = await weekly.collectWeeklyReport({product_url:own.url,brand_name:target.brand,product:target.product,
+    market:selection.market,categories:[],selection,previous_report:null});
+  const arena = await runTrendyolArena(own.url,'Linen covers',[],[],{},target,selection,'amazon');
+  const audit = await runTrendyolAudit(own.url,'product','','Turkish',target,selection);
+  assert.equal(product.phase,'observation');
+  assert.deepEqual(calls,[selection,selection,selection]);
+  assert.deepEqual(product.competitors.map(row => row.url),arena.competitor_products.map(row => row.source_url));
+  assert.deepEqual(product.competitors.map(row => row.url),audit.topSellers.map(row => row.source_url));
+  assert.ok(arena.competitor_products.every(row => row.demand?.length && row.average_rating));
+  assert.ok(audit.topSellers.every(row => row.demand?.length));
+});
+
 test('comparison days follow the Istanbul calendar across the UTC and local date boundaries', () => {
   const { isPriorCompetitionPeriod } = require('../src/lib/weekly-competition.ts');
   assert.equal(isPriorCompetitionPeriod('2026-12-25T22:00:00Z', Date.parse('2026-12-26T02:00:00Z')), false);
@@ -872,6 +902,20 @@ test('newcomers need release evidence and a real best-seller rank improvement in
   assert.equal(uncertain.comparison.unresolvedLaunches, 1);
 });
 
+test('published sales minimums can be compared without proving a newcomer’s sales growth', () => {
+  const { buildCompetitionEvidence,selectCompetition } = require('../src/lib/competition-evidence.ts');
+  const { own,rivals } = verifiedFixture();
+  const source = list => selectCompetition(own,list,'Example',['linen','cover'],['amazon.co.uk']);
+  const prior = rivals.map(item => ({...item,demand:[{kind:'sales',period:'Past month',units:100,atLeast:true,url:item.url}]}));
+  const previous = {...buildWeeklyReport('GB',own,prior),competition:buildCompetitionEvidence(source(prior)),
+    observedAt:'2026-12-28T13:00:00Z'};
+  const measured = prior.map(item => ({...item,newRelease:true,demand:[{...item.demand[0],units:250}]}));
+  const result = buildCompetitionEvidence(source(measured),previous,Date.parse('2026-12-29T13:00:00Z'));
+  assert.equal(result.comparison.matchedRivals,5);
+  assert.equal(result.comparison.ready,true);
+  assert.deepEqual(result.newcomers,[]);
+});
+
 test('Trendyol accepts two adjacent sales-rank lines with category scope on the product page', () => {
   const { readPublishedMarketplaceBlock } = require('../src/lib/marketplace-competition-source.ts');
   const { hasMarketEvidence } = require('../src/lib/competition-evidence.ts');
@@ -885,6 +929,25 @@ test('Trendyol accepts two adjacent sales-rank lines with category scope on the 
   ]);
   assert.equal(hasMarketEvidence(readPublishedMarketplaceBlock(withScope('En Çok Favorilenen #7'), item)), false);
   assert.equal(hasMarketEvidence(readPublishedMarketplaceBlock('En Çok Satılan #5\n' + heading, item)), false);
+});
+
+test('Amazon sales badges verify locale-specific lower bounds from the product’s marketplace', () => {
+  const { demandFromText } = require('../src/lib/competition-evidence.ts');
+  const marketBadges = [
+    ['amazon.com.tr','Geçen ay 1 B adetten fazla satın alındı',1000],
+    ['amazon.de','400+ gekauft Mal im letzten Monat',400],
+    ['amazon.nl','500+ gekocht in de afgelopen maand',500],
+    ['amazon.com.be','Plus de 50 achetés au cours du mois dernier',50],
+    ['amazon.fr','Plus de 100 achetés au cours du mois dernier',100],
+    ['amazon.fr','Plus de 5 k achetés au cours du mois dernier',5000],
+    ['amazon.es','200+ comprados el mes pasado',200],
+  ];
+  for (const [host,badge,units] of marketBadges) {
+    const url = `https://www.${host}/dp/B0CF8X4H77`;
+    assert.deepEqual(demandFromText(badge,url),{kind:'sales',units,atLeast:true,period:'Past month',url});
+    assert.equal(demandFromText(badge,'https://www.n11.com/urun/charger-1001'),undefined);
+  }
+  assert.equal(demandFromText('500+ beoordelingen','https://www.amazon.nl/dp/B0CF8X4H77'),undefined);
 });
 
 test('selected sources preserve published category and sales evidence without treating search rank or buyers as units', () => {
@@ -1375,6 +1438,26 @@ test('published local currency symbols and Walmart badge suffixes are normalized
   assert.equal(badgeOnly.demand.length, 0);
   assert.ok(hasComparableProductName('Anker USB C Charger 65 W', productTerms('Caricatore USB C 65W')));
   assert.equal(hasComparableProductName('Anker USB C Charger 45 W', productTerms('Caricatore USB C 65W')), false);
+});
+
+test('offline reviews join only an unambiguous publisher branch at the same address', () => {
+  const { linkLocationReviews } = require('../src/lib/channel-report-evidence.ts');
+  const publisher = { name:'Example Grocer',area:'London',location:'42 Westbourne Grove, London, W2 5SH',sourceChannel:'retail-partner',
+    url:'https://brand.example/stockists',relationshipVerified:true,rating:null,reviews:null };
+  const map = {...publisher,location:'42 Westbourne Grove, London W2 5SH, United Kingdom',relationshipVerified:false,
+    url:'https://www.google.com/maps/place/Example-Grocer-42/',rating:4.2,reviews:18 };
+  const different = {...map,location:'44 Westbourne Grove, London W2 5SH, United Kingdom',rating:3};
+  const result = linkLocationReviews([publisher],[map,different]);
+  assert.equal(result[0].url,publisher.url);
+  assert.equal(result[0].reviewSourceUrl,map.url);
+  assert.equal(result[0].reviews,18);
+  assert.equal(result[1].relationshipVerified,false);
+  assert.equal(linkLocationReviews([publisher],[map,{...map,url:map.url + 'duplicate'}])[0].reviewSourceUrl,undefined);
+  const turkish = {...publisher,name:'Sette Garden',area:'İstanbul',sourceChannel:'dealer',
+    location:'Şerifali Mah. Turgut Özal Bulvarı No: 210 Ümraniye / İstanbul' };
+  const mapped = {...map,name:turkish.name,area:turkish.area,sourceChannel:'dealer',
+    location:'Şerifali, Turgut Özal Blv No:210, 34764 Ümraniye/İstanbul, Türkiye'};
+  assert.equal(linkLocationReviews([turkish],[mapped])[0].rating,4.2);
 });
 
 test('channel evidence keeps the same rival’s other offer without counting it twice', () => {

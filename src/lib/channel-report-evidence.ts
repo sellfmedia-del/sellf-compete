@@ -14,7 +14,32 @@ export type LocalCompetitor = {
   reviews: number | null;
   relationshipVerified: boolean;
   feedback?: Feedback;
+  reviewSourceUrl?: string;
 };
+
+const locationWords = (value: string) => normalizedText(value).replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+const addressWords = (value: string) => locationWords(value).replace(/\bblv\b/g, 'bulvari')
+  .replace(/\bcd\b/g, 'caddesi').replace(/\bsk\b/g, 'sokak').replace(/\b(?:mah|mahallesi)\s+/g, '');
+
+export function linkLocationReviews(publisher: LocalCompetitor[], maps: LocalCompetitor[]) {
+  const paired = new Set<LocalCompetitor>();
+  const verified = publisher.map(place => {
+    const address = addressWords(place.location).split(' ');
+    const name = locationWords(place.name);
+    // Pair an exact address and branch name. A nearby result does not prove the relationship.
+    const matching = maps.filter(item => {
+      if (item.sourceChannel !== place.sourceChannel || locationWords(item.area) !== locationWords(place.area) ||
+        locationWords(item.name) !== name) return false;
+      const candidate = new Set(addressWords(item.location).split(' '));
+      return address.every(word => candidate.has(word));
+    });
+    if (matching.length !== 1 || address.length < 4 || !address.some(word => /^\d/.test(word))) return place;
+    const [match] = matching;
+    paired.add(match);
+    return { ...place,rating:match.rating,reviews:match.reviews,feedback:match.feedback,reviewSourceUrl:match.url };
+  });
+  return [...verified,...maps.filter(item => !paired.has(item))];
+}
 
 export type SourceAttempt = {
   source: string;

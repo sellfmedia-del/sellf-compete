@@ -101,6 +101,23 @@ function publicInteger(value: string) {
   return Number.isSafeInteger(number) && number > 0 ? number : null;
 }
 
+function amazonMonthlyBadge(text: string, url: string): DemandEvidence | undefined {
+  const host = amazonMarketplace(url);
+  if (!host) return;
+  const patterns: Record<string, RegExp> = {
+    'amazon.com.tr': /^gecen ay ([\d.,\s]+?)(?:\s*(b|bin))?\s+adetten fazla satin alindi$/,
+    'amazon.de': /^([\d.,\s]+)\+\s+gekauft mal im letzten monat$/,
+    'amazon.fr': /^plus de ([\d.,\s]+?)(?:\s*(k))?\s+achetes au cours du mois dernier$/,
+    'amazon.es': /^([\d.,\s]+)\+\s+comprados el mes pasado$/,
+    'amazon.nl': /^([\d.,\s]+)\+\s+gekocht in de afgelopen maand$/,
+  };
+  const match = (host === 'amazon.com.be' ? patterns['amazon.fr'].exec(text) ?? patterns['amazon.nl'].exec(text) :
+    patterns[host]?.exec(text));
+  if (!match) return;
+  const units = match[2] ? Math.round(Number(match[1].replaceAll('.', '').replace(',', '.')) * 1000) : publicInteger(match[1]);
+  if (units && Number.isSafeInteger(units) && units > 0) return { kind:'sales',units,atLeast:true,period:'Past month',url };
+}
+
 // Input is product-scoped publisher text. Generic card order, stock, reviews and favorites are not sales counts.
 export function demandFromText(text: string, url: string): DemandEvidence | undefined {
   if (productChannel(url) === 'Website') return undefined;
@@ -124,6 +141,8 @@ export function demandFromText(text: string, url: string): DemandEvidence | unde
       return { kind:'sales', units, atLeast:!!badge[3], period:'Since yesterday', url };
     }
   }
+  const localized = amazonMonthlyBadge(clean,url);
+  if (localized) return localized;
   const english = clean.match(/^([\d,.]+)([kKmM])?\s*(\+)?\s+bought in (?:the )?past (month|week)\b/);
   const turkish = clean.match(/^son\s+(\d{1,3})\s+gunde\s+([\d.]+)\s*(\+)?\s*(?:adet\s+)?(?:satildi|satin alindi)\b/);
   const trendyol = productChannel(url) === 'Trendyol' && clean.match(/^(?:son )?(\d{1,3}) gunde ([\d.]+(?:,\d{1,2})?)\s*(b|bin)?\s*(\+)?\s+urun satildi[!.]?$/);
@@ -268,9 +287,10 @@ function compareDemand(item: TrendListing, prior: TrendListing | undefined) {
         movements.push({ change:{ name:item.name,url:item.url,before:older.position,after:evidence.position,scope:evidence.scope },
           fast:older.position - evidence.position >= Math.max(5, older.position * 0.25) });
       }
-      if (evidence.kind === 'sales' && older.kind === 'sales' && !older.atLeast && normalizedText(older.period) === normalizedText(evidence.period)) {
-        const fast = evidence.units - older.units >= Math.max(5, older.units * 0.25);
-        if (!evidence.atLeast || fast) movements.push({ change:{ name:item.name,url:item.url,before:older.units,after:evidence.units,
+      if (evidence.kind === 'sales' && older.kind === 'sales' && normalizedText(older.period) === normalizedText(evidence.period)) {
+        // A published minimum is comparable as a badge. An earlier minimum cannot prove how much sales grew.
+        const fast = !older.atLeast && evidence.units - older.units >= Math.max(5, older.units * 0.25);
+        movements.push({ change:{ name:item.name,url:item.url,before:older.units,after:evidence.units,
           scope:evidence.period,sales:true,...(evidence.atLeast ? { atLeast:true } : {}) }, fast });
       }
     }

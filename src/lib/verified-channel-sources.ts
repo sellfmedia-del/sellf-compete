@@ -1,6 +1,6 @@
 import type { AuditMarket } from './audit-markets';
 import { canonicalUrl } from './arena-data';
-import type { ChannelReportEvidence, ChannelSourceResult, LocalCompetitor, SourceAttempt } from './channel-report-evidence';
+import { linkLocationReviews, type ChannelReportEvidence, type ChannelSourceResult, type LocalCompetitor, type SourceAttempt } from './channel-report-evidence';
 import { channelOptions, type ChannelSelection } from './channel-selection';
 import { demandFromText, feedbackFromReviews, hasComparableProductName, hasMarketEvidence, marketAcceptsListing, MIN_VERIFIED_RIVALS, normalizedText, packFromLabel, productChannel, type DemandEvidence } from './competition-evidence';
 import { publicUrl } from './input-validation';
@@ -95,8 +95,7 @@ function sourceFor(channel: string, market: AuditMarket, query: string, links: s
   }
 }
 
-const alternateAmazonMarkets = new Set(['TR', 'IT', 'GB', 'FR','DE','ES','NL','BE']);
-const verifiedPrimaryAlternates = new Set(['TR','IT','GB','FR']);
+const alternateAmazonMarkets = new Set(['TR','US','IT','GB','FR','DE','ES','NL','BE']);
 
 function alternateSource(channel: string, market: AuditMarket, query: string, links: string[], weekly: boolean): Source | undefined {
   if (!weekly && channel === market.amazonHost && alternateAmazonMarkets.has(market.code)) {
@@ -106,7 +105,7 @@ function alternateSource(channel: string, market: AuditMarket, query: string, li
     return {
       actor:'junglee~Amazon-crawler', cap:0.069, seconds:45,
       input:{ categoryOrProductUrls:[...(exact ? [{url:exact}] : []), {url:queryUrl.href}],
-        ...(market.code === 'IT' ? {} : { language:({ TR:'tr', FR:'fr', GB:'en', DE:'de', ES:'es', NL:'nl', BE:'fr' } as Record<string,string>)[market.code] }), maxItemsPerStartUrl:7, maxSearchPagesPerStartUrl:1,
+        ...(market.code === 'IT' ? {} : { language:({ TR:'tr', FR:'fr', GB:'en', US:'en', DE:'de', ES:'es', NL:'nl', BE:'fr' } as Record<string,string>)[market.code] }), maxItemsPerStartUrl:7, maxSearchPagesPerStartUrl:1,
         maxProductVariantsAsSeparateResults:0, maxOffers:0, scrapeSellers:false, useCaptchaSolver:false },
     };
   }
@@ -167,7 +166,8 @@ function marketplaceProductSignal(row: RecordRow, url: string, market: AuditMark
     for (const rank of records(row.bestsellerRanks)) {
       const source = https(rank.url);
       const position = count(rank.rank);
-      const scope = value(rank.category).replace(/\s+Şu kategorideki En Popüler 100 Ürünü göster:.*$/i, '').trim();
+      const scope = value(rank.category).replace(/\s+Şu kategorideki En Popüler 100 Ürünü göster:.*$/i, '')
+        .replace(/^Top 100 dans\s+/i, '').replace(/\s+bekijken$/i, '').trim();
       if (source?.startsWith('https:') && productChannel(source) === market.amazonHost &&
         /\/(?:bestsellers|zgbs)\//i.test(new URL(source).pathname) && position && scope) {
         demand.push({ kind:'rank', metric:'bestselling', scope, position, url:source });
@@ -548,7 +548,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
     const original = sourceFor(channel, market, query, links, weekly);
     const alternate = alternateSource(channel, market, query, links, weekly);
     const priorCategory = channel === 'n11' || channel === 'pazarama' ? knownSortedCategory(channel, input.priorRankUrls) : undefined;
-    const preferAlternate = channel === market.amazonHost && !!alternate && verifiedPrimaryAlternates.has(market.code);
+    const preferAlternate = channel === market.amazonHost && !!alternate;
     const rankedWeekly = weekly && priorCategory &&
       (channel === 'n11' ? budget.remaining >= 0.025 : channel === 'pazarama' && budget.remaining >= 0.009);
     const sequence = rankedWeekly ? [] : preferAlternate ? [alternate, original] : [original, alternate];
@@ -790,7 +790,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
   const online = [...primary, ...otherChannels.map(fetchChannel)];
   const mapReads = earlyMaps ?? maps();
   const [results, localResults, directory] = await Promise.all([Promise.all(online), Promise.all(mapReads), directoryRead]);
-  const locations = [...directory.places, ...localResults.flatMap(result => result.places)]
+  const locations = linkLocationReviews(directory.places,localResults.flatMap(result => result.places))
     .filter((item, index, all) => all.findIndex(place => normalizedText(place.name) === normalizedText(item.name) &&
       normalizedText(place.location) === normalizedText(item.location) &&
       place.sourceChannel === item.sourceChannel && place.area === item.area) === index);
