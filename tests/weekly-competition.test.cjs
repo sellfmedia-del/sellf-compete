@@ -1100,6 +1100,58 @@ test('Walmart joins published sales, brand and both review samples by the exact 
   }
 });
 
+test('Hepsiburada uses only the publisher-linked variant and exact review sort without inventing demand', async () => {
+  const { findAuditMarket } = require('../src/lib/audit-markets.ts');
+  const { ReportBudget } = require('../src/lib/report-budget.ts');
+  const { collectChannelSources } = require('../src/lib/verified-channel-sources.ts');
+  const key = process.env.APIFY_API_TOKEN;
+  const originalFetch = global.fetch;
+  const family = 'https://www.hepsiburada.com/karadut-ozu-pm-HBC00004QLXSH';
+  const review = 'https://www.hepsiburada.com/karadut-ozu-p-HBCV00004QLXSI-yorumlari';
+  const other = review.replace('QLXSI','QLXSZ');
+  const row = (url,final_url,cleaned_html) => ({ url,final_url,status:'success',response_status:200,outputs:{cleaned_html} });
+  const card = (rating,text) => '<div class="hermes-ReviewCard-module-example">' +
+    '<div class="star"></div>'.repeat(rating) + '<div class="outlinedStar"></div>'.repeat(5-rating) +
+    `<div><span style="text-align:start">${text}</span></div></div>`;
+  process.env.APIFY_API_TOKEN = 'fixture';
+  global.fetch = async (url,init) => {
+    const request = new URL(url);
+    if (request.pathname.includes('topapi')) return Response.json([{url:family,name:'Karadut Özü 670 g',brand:'Pilot',
+      price:125,currency:'TRY',inStock:true,rating:4.4,reviewCount:200}]);
+    if (request.pathname.includes('scrapewise')) return Response.json([]);
+    assert.equal(request.searchParams.get('maxTotalChargeUsd'),'0.071');
+    const {urls} = JSON.parse(init.body);
+    if (urls[0] === family) return Response.json([row(family,family,
+      `<a href="${review}">Değerlendirmeler</a><a href="${other.replace('karadut-ozu','visne-ozu')}">Farklı ürün</a>`)]);
+    assert.equal(urls.length,2);
+    assert.ok(urls.every(link => link.startsWith(review + '?')));
+    const [low,high] = urls;
+    const html = (stars,text) => `<div class="paginationContentHolder">${card(stars,text)}</div>`;
+    return Response.json([
+      row(low,low,html(1,'The packaging leaked during delivery')),
+      row(high,high,html(5,'The flavor tasted great')),
+      row(low,low.replace('QLXSI','QLXSZ'),html(1,'A different variant had bad quality')),
+      row(high,low,html(1,'The final page had the wrong sort')),
+      row(low,low,html(5,'A favorable rating in the low sample')),
+    ]);
+  };
+  try {
+    const budget = new ReportBudget(.60);
+    const result = await collectChannelSources({ selection:{market:'TR',channels:['hepsiburada'],locations:[]},market:findAuditMarket('TR'),
+      query:'karadut özü',terms:['karadut','ozu'],links:[family],weekly:false,observedAt:new Date('2026-12-29T07:19:00Z'),budget,signal:new AbortController().signal });
+    assert.equal(result.report.sources[0].verified,0);
+    assert.equal(result.report.sources[0].status,'incomplete');
+    assert.equal(budget.reserved,.197);
+    assert.deepEqual([result.offers[0].feedback.positive,result.offers[0].feedback.negative],[1,1]);
+    assert.equal(result.offers[0].feedback.focusedLowRatings,true);
+    assert.equal(result.report.sources[0].attempts.at(-1).offers,1);
+  } finally {
+    global.fetch = originalFetch;
+    if (key === undefined) delete process.env.APIFY_API_TOKEN;
+    else process.env.APIFY_API_TOKEN = key;
+  }
+});
+
 test('the Benelux Amazon source rejects reviews of another variant and marketplace', async () => {
   const { findAuditMarket } = require('../src/lib/audit-markets.ts');
   const { ReportBudget } = require('../src/lib/report-budget.ts');

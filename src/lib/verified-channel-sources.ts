@@ -4,6 +4,7 @@ import type { ChannelReportEvidence, ChannelSourceResult, LocalCompetitor, Sourc
 import { channelOptions, type ChannelSelection } from './channel-selection';
 import { demandFromText, feedbackFromReviews, hasComparableProductName, hasMarketEvidence, marketAcceptsListing, MIN_VERIFIED_RIVALS, normalizedText, packFromLabel, productChannel, type DemandEvidence } from './competition-evidence';
 import { publicUrl } from './input-validation';
+import { enrichHepsiburadaReviews } from './hepsiburada-review-source';
 import { mergeMarketplaceObservations } from './marketplace-competition-source';
 import { readCappedActor, ReportBudget, runCappedActor, type ActorRead } from './report-budget';
 import { discoverAllegroRanks, discoverSortedCategory, knownSortedCategory, n11CategoryPositions, pazaramaCategoryPositions } from './publisher-category';
@@ -493,6 +494,9 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
           await amazonWithReviews(reviewableRows,input,attempts);
       offers = reportOffers(offers,marketplaceSourceOffers(channel,market,hydrated,observedAt)
         .filter(item => hasComparableProductName(item.name,terms)));
+    }
+    if (channel === 'hepsiburada' && !weekly && offers.length && !signal.aborted) {
+      offers = await enrichHepsiburadaReviews(offers,links,budget,signal,attempts);
     }
     if (channel === 'n11' && !signal.aborted && (rankedWeekly || !weekly) && !offers.some(hasMarketEvidence)) {
       const category = priorCategory ? {url:priorCategory,attempt:undefined} : await discoverSortedCategory(channel, query, budget, signal);
