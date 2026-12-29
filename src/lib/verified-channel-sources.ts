@@ -73,9 +73,9 @@ function sourceFor(channel: string, market: AuditMarket, query: string, links: s
           maxItems:weekly ? 5 : 12, maxItemsPerSource:weekly ? 5 : 10, includeDetails:!weekly,
           includeReviews:true, maxReviewsPerProduct:weekly ? 1 : 3, includeSellerProfiles:false } };
     case 'n11':
-      return { actor:'solidcode~n11-scraper', cap:weekly ? 0.009 : 0.029,
-        input:{ searchQueries:[query], ...(exact ? { productUrls:[exact] } : {}),
-          maxProductsPerQuery:weekly ? 4 : 8, scrapeProductDetails:true } };
+      return { actor:'dodoflix~n11-scraper', cap:weekly ? 0.006 : 0.013,seconds:weekly ? 15 : 21,
+        input:{ searchQueries:[query], ...(exact ? { startUrls:[{url:exact}] } : {}),sort:'SALES_VOLUME',
+          maxItems:weekly ? 6 : 12,maxItemsPerSource:weekly ? 6 : 12,maxConcurrency:2,scrapeDetails:false,includeReviews:!!exact } };
     case 'pazarama':
       return { actor:'dodoflix~pazarama-scraper', cap:weekly ? 0.01 : 0.02,
         input:{ searchQueries:[query], ...(exact ? { startUrls:[{url:exact}] } : {}), sort:'cok-satanlar',
@@ -116,8 +116,8 @@ function alternateSource(channel: string, market: AuditMarket, query: string, li
       return { actor:'scrapewise~hepsiburada-scraper',cap:0.029,seconds:24,
         input:{ searchTerms:[query],sortBy:'bestSellers',maxItems:7,includeDetails:false,includeReviews:false } };
     case 'n11':
-      return { actor:'stealth_mode~n11-product-search-scraper',cap:0.032,seconds:23,
-        input:{ keyword:query, sort_by:'SALES_VOLUME', max_items_per_url:5, page:1 } };
+      return { actor:'solidcode~n11-scraper',cap:0.029,seconds:23,
+        input:{ searchQueries:[query],maxProductsPerQuery:8,scrapeProductDetails:true } };
     case 'walmart-marketplace':
       return { actor:'topapi~walmart-scraper',cap:0.035,seconds:24,
         input:{ searchQueries:[query],sort:'best_seller',maxItems:14,maxItemsPerSearch:13,maxPagesPerSearch:1,
@@ -142,6 +142,10 @@ function normalizedListing(channel: string, row: RecordRow): RecordRow {
       currency:'TRY', rating:row.score, reviewCount:row.total_review_count,
       inStock:finite(row.stock) === null ? undefined : Number(row.stock) > 0, originalPrice:row.old_price,
       isSponsored:row.is_ad_bidding || row.has_power_ad || row.background_ad || row.is_banner };
+  }
+  if (channel === 'n11' && typeof row.source === 'string' && row.categoryPath && row.skuId) {
+    const comments = count(row.commentCount);
+    return { ...row, ...(comments !== null ? { reviewCount:comments } : {}), reviewCountKind:comments !== null ? 'reviews' : 'ratings' };
   }
   if (channel === 'allegro' && row.detailFromCache !== true) {
     const detail = record(row.detail);
@@ -241,7 +245,7 @@ export function marketplaceSourceOffers(channel: string, market: AuditMarket, ro
       name, url, collectedAt:timestamp || observedAt.toISOString(), brand:brand || undefined,
       price, currency, availability, gtin:/^\d{8,14}$/.test(value(row.gtin)) ? value(row.gtin) : undefined,
       rating:ratingValue(row.rating ?? row.averageRating ?? row.stars ?? reviewInfo.rating),
-      reviewCount, reviewCountKind:channel.startsWith('amazon.') || channel === 'allegro' || channel === 'hepsiburada' ? 'ratings' : 'reviews',
+      reviewCount, reviewCountKind:row.reviewCountKind === 'ratings' || channel.startsWith('amazon.') || channel === 'allegro' || channel === 'hepsiburada' ? 'ratings' : 'reviews',
       promotions, demand, contextLabel, ...(feedback.sampled ? { feedback } : {}),
       netContent:packFromLabel(name), themes:feedback.topics.map(topic => topic.topic),
     }];
@@ -354,12 +358,35 @@ async function allegroWithReviews(offers: WeeklyObservation[], request: ChannelR
   }));
 }
 
-function walmartListingId(raw: unknown) {
+export function walmartListingId(raw: unknown) {
   const url = https(raw);
   return url && productChannel(url) === 'Walmart Marketplace' ? new URL(url).pathname.match(/^\/ip\/(?:[^/]+\/)?(\d+)\/?$/)?.[1] : undefined;
 }
 
 const WALMART_WEEKLY_REVIEW_COST = { favorable:0.007, critical:0.0035 };
+const walmartDeepCriticalCap = 0.032;
+export const WALMART_WEEKLY_BATCH_CENTS = 4;
+
+export type SharedWalmartRead = { rows: RecordRow[]; attempt: SourceAttempt };
+
+export async function readWalmartDeepCriticalReviews(ids: string[], budget: ReportBudget, signal: AbortSignal): Promise<SharedWalmartRead> {
+  const actor = 'plumblinedata~walmart-reviews-scraper';
+  const selected = ids.slice(0,3);
+  const read = await readCappedActor(actor,{
+    productIds:selected,maxReviewsPerProduct:20,maxResults:selected.length * 20,sortBy:'lowest_rating',
+    starRatings:[1,2],verifiedOnly:true,
+  },walmartDeepCriticalCap,budget,signal,38);
+  const possible = records(read.rows).filter(row => row.type === 'review' && row.verifiedPurchase === true && !row.syndicatedFrom &&
+    selected.includes(value(row.productId)) && walmartListingId(row.productUrl) === row.productId && value(row.text).length >= 6 &&
+    (ratingValue(row.rating) ?? 0) >= 1 && (ratingValue(row.rating) ?? 5) <= 2);
+  const exact = possible.filter(row => row.reviewedItemId === row.productId).map(row => ({
+    itemType:'review',usItemId:row.productId,reviewedItemId:row.reviewedItemId,rating:row.rating,text:row.text,
+  }));
+  const attempt: SourceAttempt = { source:`${actor} · critical reviews`,status:read.status !== 'rows' ? read.status :
+    exact.length ? 'verified' : possible.length ? 'identity-unverified' : 'no-comparable-offers',
+    rows:read.rows.length,offers:new Set(exact.map(row => row.usItemId)).size,...(read.httpStatus ? {httpStatus:read.httpStatus} : {}) };
+  return {rows:exact,attempt};
+}
 
 async function readWalmartCriticalReviews(ids: string[], request: ChannelRequest, attempts: SourceAttempt[]) {
   const actor = 's_actors~walmart-reviews-scraper';
@@ -374,8 +401,9 @@ async function readWalmartCriticalReviews(ids: string[], request: ChannelRequest
       row.syndicatedFrom || rating === null || rating < 1 || rating > 2 || !text) return [];
     return [{ itemType:'review',usItemId:id,reviewedItemId:id,rating,text }];
   });
+  const variantMismatch = records(read.rows).some(row => ids.includes(value(row.productId)) && row.variantId && row.variantId !== row.productId);
   attempts.push({ source:actor + ' · critical reviews',status:read.status !== 'rows' ? read.status :
-    exact.length ? 'verified' : 'no-comparable-offers', rows:read.rows.length,offers:new Set(exact.map(row => row.usItemId)).size,
+    exact.length ? 'verified' : variantMismatch ? 'identity-unverified' : 'no-comparable-offers', rows:read.rows.length,offers:new Set(exact.map(row => row.usItemId)).size,
     ...(read.httpStatus ? {httpStatus:read.httpStatus} : {}) });
   return exact;
 }
@@ -392,6 +420,9 @@ async function walmartWithReviews(rows: unknown[], request: ChannelRequest, atte
   const actor = 'hyperbach~walmart-reviews-scraper';
   const missingCritical = ids.filter(id => !records(rows).some(row => row.type === 'review' &&
     row.usItemId === id && row.reviewedItemId === id && (ratingValue(row.rating) ?? 5) <= 2 && value(row.text)));
+  const repairCritical = request.weekly ? request.sharedWalmartReviews : missingCritical.length &&
+    request.budget.remaining >= walmartDeepCriticalCap && !request.signal.aborted
+    ? readWalmartDeepCriticalReviews(missingCritical,request.budget,request.signal) : undefined;
   const includeProductDetails = products.some(row => !value(row.brand));
   const nativePolarities = request.weekly ? [false] : [true,false];
   const native = Promise.all(nativePolarities.map(async (low,index) => ({
@@ -420,7 +451,10 @@ async function walmartWithReviews(rows: unknown[], request: ChannelRequest, atte
       sampleRows.push({ itemType:'review',usItemId:id,reviewedItemId:id,rating,text:row.text });
     }
     const interrupted = returned.some(row => row.status === 'time_limit' || row.status === 'not_read');
-    const status = read.status !== 'rows' ? read.status : matched.size ? 'verified' : interrupted ? 'request-failed' : 'no-comparable-offers';
+    const mismatched = returned.some(row => row.record_type === 'review' && ids.includes(value(row.product_id)) &&
+      row.reviewed_item_id && row.reviewed_item_id !== row.product_id);
+    const status = read.status !== 'rows' ? read.status : matched.size ? 'verified' : interrupted ? 'request-failed' :
+      mismatched ? 'identity-unverified' : 'no-comparable-offers';
     attempts.push({ source:`${actor} · ${polarity} reviews`,status,
       rows:read.rows.length,offers:matched.size,...(read.httpStatus ? {httpStatus:read.httpStatus} : {}) });
   }
@@ -436,6 +470,13 @@ async function walmartWithReviews(rows: unknown[], request: ChannelRequest, atte
     sampleRows.push(...exact);
     attempts.push({ source:`${alternate} · favorable reviews`,status:read.status === 'rows' ? exact.length ? 'verified' : 'no-comparable-offers' : read.status,
       rows:read.rows.length,offers:new Set(exact.map(row => row.usItemId)).size,...(read.httpStatus ? {httpStatus:read.httpStatus} : {}) });
+  }
+  if (repairCritical) {
+    const deep = await repairCritical;
+    const matched = deep.rows.filter(row => missingCritical.includes(value(row.usItemId)) &&
+      !sampleRows.some(sample => sample.usItemId === row.usItemId && Number(sample.rating) <= 2));
+    attempts.push({ ...deep.attempt,offers:new Set(matched.map(row => row.usItemId)).size });
+    sampleRows.push(...matched);
   }
   return [...records(rows).map(row => {
     const summary = productRows.get(value(row.usItemId));
@@ -480,6 +521,7 @@ type ChannelRequest = {
   weekly: boolean; observedAt: Date; budget: ReportBudget; signal: AbortSignal; publisher?: ReportPublisher;
   priorRankUrls?: string[]; priorRivalUrls?: string[]; priorDirectoryUrls?: string[];
   sharedHepsiburadaReviews?: Promise<SharedHepsiburadaRead>;
+  sharedWalmartReviews?: Promise<SharedWalmartRead>;
   categoryReads?: WeeklyCategoryReads;
 };
 

@@ -57,6 +57,7 @@ function sourceStatus(source: ChannelSourceResult) {
   if (source.verifiedLocations) return `${source.verifiedLocations} locations verified against the publisher’s directory`;
   if (source.verified) return `${source.verified} listings with public demand evidence`;
   if (source.status === 'budget') return 'Outside this run’s source budget';
+  if (source.attempts?.some(item => item.status === 'identity-unverified')) return 'Source returned data for a different product variant';
   if (source.offers) return `${source.offers} observations · required evidence unverified`;
   if (source.attempts?.some(item => item.status === 'request-failed' || item.status === 'cancelled')) return 'Source could not be read';
   if (source.attempts?.some(item => item.status === 'unparsed')) return 'Publisher data could not be matched to product fields';
@@ -82,9 +83,10 @@ export default function CompetitionEvidencePanel({ evidence, rivals, channels }:
       {!!channels?.sources.length && <ul className="space-y-2 text-sm text-zinc-400">
         {channels.sources.map(source => <li key={source.channel}>
           {label(source.channel)} · {sourceStatus(source)}
-          {source.status === 'incomplete' && !!source.marketOffers?.length && <ul className="ml-3 mt-1 space-y-1 text-xs">
-            {source.marketOffers.slice(0, 3).map(offer => <li key={offer.url}>
+          {source.marketOffers?.some(offer => offer.matchingRivalUrl || source.status === 'incomplete') && <ul className="ml-3 mt-1 space-y-1 text-xs">
+            {source.marketOffers.filter(offer => offer.matchingRivalUrl || source.status === 'incomplete').slice(0, 3).map(offer => <li key={offer.url}>
               <ProductSource url={offer.url}>{offer.name}</ProductSource>
+              {offer.matchingRivalUrl && <span> · Same rival on this channel</span>}
               {offer.price !== null && <> · {money(offer.price,offer.currency)}</>}
               {offer.availability && <> · {offer.availability}</>}
               {offer.promotions?.map(promotion => <span className="block" key={promotion}>{promotion}</span>)}

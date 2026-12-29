@@ -1,5 +1,6 @@
 import type { ChannelSelection } from './channel-selection';
-import type { Feedback } from './competition-evidence';
+import { canonicalUrl } from './arena-data';
+import { normalizedText, productChannel, productTerms, type Feedback } from './competition-evidence';
 import type { WeeklyObservation } from './weekly-competition';
 
 export type LocalCompetitor = {
@@ -17,7 +18,7 @@ export type LocalCompetitor = {
 
 export type SourceAttempt = {
   source: string;
-  status: 'verified' | 'demand-unverified' | 'no-comparable-offers' | 'relation-unverified' | 'empty' | 'unparsed' |
+  status: 'verified' | 'demand-unverified' | 'no-comparable-offers' | 'relation-unverified' | 'identity-unverified' | 'empty' | 'unparsed' |
     'request-failed' | 'invalid-response' | 'budget' | 'unconfigured' | 'cancelled';
   rows: number;
   offers: number;
@@ -32,8 +33,37 @@ export type ChannelSourceResult = {
   verifiedLocations?: number;
   source?: string;
   attempts?: SourceAttempt[];
-  marketOffers?: Pick<WeeklyObservation, 'name' | 'url' | 'price' | 'currency' | 'availability' | 'rating' | 'reviewCount' | 'promotions' | 'contextLabel'>[];
+  marketOffers?: (Pick<WeeklyObservation, 'name' | 'url' | 'price' | 'currency' | 'availability' | 'rating' | 'reviewCount' | 'promotions' | 'contextLabel'> &
+    { matchingRivalUrl?: string })[];
 };
+
+function sameRivalOffer(rival: WeeklyObservation, offer: WeeklyObservation) {
+  if (!rival.brand || !offer.brand || normalizedText(rival.brand) !== normalizedText(offer.brand)) return false;
+  if (rival.gtin && offer.gtin) return rival.gtin === offer.gtin;
+  const pack = rival.netContent;
+  return !!pack && pack.amount === offer.netContent?.amount && pack.unit === offer.netContent.unit &&
+    productTerms(rival.name, rival.brand).sort().join(' ') === productTerms(offer.name, offer.brand).sort().join(' ');
+}
+
+export function linkRivalOffers(report: ChannelReportEvidence, rivals: WeeklyObservation[], offers: WeeklyObservation[]) {
+  const primary = new Set(rivals.map(item => canonicalUrl(item.url)));
+  for (const source of report.sources) {
+    const matches = new Map<string, NonNullable<ChannelSourceResult['marketOffers']>[number]>();
+    for (const offer of offers) {
+      if (productChannel(offer.url).toLowerCase().replaceAll(' ', '-') !== source.channel ||
+        primary.has(canonicalUrl(offer.url)) || offer.price === null || !offer.currency) continue;
+      const rival = rivals.find(item => item.currency === offer.currency && productChannel(item.url) !== productChannel(offer.url) &&
+        sameRivalOffer(item, offer));
+      if (!rival || matches.has(rival.url)) continue;
+      const { name, url, price, currency, availability, rating, reviewCount, promotions, contextLabel } = offer;
+      matches.set(rival.url,{ name,url,price,currency,availability,rating,reviewCount,promotions,contextLabel,matchingRivalUrl:rival.url });
+    }
+    if (!matches.size) continue;
+    const linked = [...matches.values()];
+    source.marketOffers = [...linked, ...(source.marketOffers ?? []).filter(item =>
+      !linked.some(match => canonicalUrl(match.url) === canonicalUrl(item.url)))].slice(0,5);
+  }
+}
 
 export type ChannelReportEvidence = {
   selection: ChannelSelection;

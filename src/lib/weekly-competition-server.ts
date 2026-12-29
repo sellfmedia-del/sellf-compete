@@ -7,8 +7,9 @@ import type { BrandProduct } from './brand-catalog';
 import type { BrandDetails } from './brand-workspace';
 import { defaultChannelSelection, readChannelSelection, trendyolPreference, type ChannelSelection } from './channel-selection';
 import { ReportBudget, SINGLE_REPORT_USD, TAVILY_BASIC_USD, WEEKLY_ATTEMPT_USD } from './report-budget';
-import { channelMarketplaces, collectChannelSources, reportCurrency, type WeeklyCategoryReads } from './verified-channel-sources';
-import type { ChannelReportEvidence, ChannelSourceResult, SourceAttempt } from './channel-report-evidence';
+import { channelMarketplaces, collectChannelSources, readWalmartDeepCriticalReviews, reportCurrency, WALMART_WEEKLY_BATCH_CENTS,
+  walmartListingId, type SharedWalmartRead, type WeeklyCategoryReads } from './verified-channel-sources';
+import { linkRivalOffers, type ChannelReportEvidence, type ChannelSourceResult, type SourceAttempt } from './channel-report-evidence';
 import { canonicalUrl, type ProductObservation } from './arena-data';
 import { publicUrl } from './input-validation';
 import { AccessError } from './server-access';
@@ -36,6 +37,11 @@ export type CompetitionTarget = {
 };
 
 type WeeklyJob = CompetitionTarget & { brand_id: string; week_start: string; claim_id: string };
+type WeeklySourceReads = {
+  categoryReads: WeeklyCategoryReads;
+  sharedHepsiburadaReviews?: Promise<SharedHepsiburadaRead>;
+  sharedWalmartReviews?: Promise<SharedWalmartRead>;
+};
 
 function weeklyError(error: { code: string; message: string }) {
   if (error.code === '42501') return new AccessError('Weekly reports require an active Pro brand.', 403, 'PRO_BRAND_REQUIRED');
@@ -370,6 +376,7 @@ export async function collectSelectedIdea(target: string, selection: ChannelSele
     const verified = found.competitors.filter(item => isTrendyolProduct(item.url)).length;
     extra.report.sources.push({ channel:'trendyol', status:verified ? 'observed' : 'incomplete', offers:current.length, verified, source:'Trendyol' });
   }
+  linkRivalOffers(extra.report,found.competitors,[...current,...extra.offers,...publicOffers]);
   extra.report.reservedUsd = budget.reserved;
   return { competitors: found.competitors, evidence, channelEvidence:extra.report };
 }
@@ -387,6 +394,7 @@ function sourceCoverageNote(sources: ChannelSourceResult[] = []) {
     if (item.verified || item.verifiedLocations || !item.attempts?.length) return [];
     const attempts = item.attempts;
     const state = attempts.some(attempt => attempt.status === 'relation-unverified') ? 'affiliation unverified' :
+      attempts.some(attempt => attempt.status === 'identity-unverified') ? 'product variant unverified' :
       attempts.some(attempt => attempt.status === 'demand-unverified') ? 'demand unverified' :
       attempts.some(attempt => attempt.status === 'unparsed') ? 'data could not be parsed' :
       attempts.some(attempt => attempt.status === 'request-failed' || attempt.status === 'invalid-response' || attempt.status === 'cancelled') ? 'source read failed' :
@@ -400,8 +408,7 @@ function sourceCoverageNote(sources: ChannelSourceResult[] = []) {
 export class CompetitionCoverageError extends Error {}
 
 export async function collectWeeklyReport(job: CompetitionTarget, onDemand = false,
-  budget = new ReportBudget(onDemand ? SINGLE_REPORT_USD : WEEKLY_ATTEMPT_USD),
-  sharedHepsiburadaReviews?: Promise<SharedHepsiburadaRead>, categoryReads?: WeeklyCategoryReads): Promise<WeeklyReport> {
+  budget = new ReportBudget(onDemand ? SINGLE_REPORT_USD : WEEKLY_ATTEMPT_USD), sourceReads?: WeeklySourceReads): Promise<WeeklyReport> {
   const market = findAuditMarket(job.market);
   if (!market) throw new CompetitionCoverageError('The product market could not be verified.');
   const startedAt = new Date();
@@ -463,7 +470,7 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
     priorRankUrls:previous?.competitors.flatMap(item => item.demand?.flatMap(evidence => evidence.kind === 'rank' && evidence.metric === 'bestselling' ? [evidence.url] : []) ?? []),
     priorRivalUrls:previous?.competitors.map(item => item.url),
     priorDirectoryUrls:previous?.channelEvidence?.locations?.filter(place => place.relationshipVerified).map(place => place.url),
-    sharedHepsiburadaReviews, categoryReads,
+    ...sourceReads,
   }) : undefined;
   const onDemandCategory = needsCategory && onDemand ? await findTrendyolCategory(query, initialTerms, actorLinks, market, signal) : undefined;
   const category = knownCategory ?? onDemandCategory?.category ?? (categorySearch && scheduled
@@ -547,18 +554,18 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
       if (existing) Object.assign(existing, result);
       else additional.report.sources.push(result);
     }
+    linkRivalOffers(additional.report,found.competitors,merged);
     additional.report.reservedUsd = budget.reserved;
   }
   return { ...buildWeeklyReport(market.code, product, found.competitors, baseline, observedAt), sku: job.product.sku, phase, competition,
     ...(additional ? { channelEvidence:additional.report } : {}) };
 }
 
-async function finishWeeklyJob(admin: SupabaseClient, job: WeeklyJob, categoryReads: WeeklyCategoryReads,
-  sharedHepsiburadaReviews?: Promise<SharedHepsiburadaRead>) {
+async function finishWeeklyJob(admin: SupabaseClient, job: WeeklyJob, sourceReads: WeeklySourceReads) {
   const claim = { p_brand_id: job.brand_id, p_url: job.product_url, p_week: job.week_start, p_claim: job.claim_id };
   const eligibility = await admin.rpc('compete_weekly_run_allowed', claim);
   if (eligibility.error) throw new Error('Weekly eligibility could not be confirmed.');
-  const report = eligibility.data === true ? await collectWeeklyReport(job,false,undefined,sharedHepsiburadaReviews,categoryReads).catch(cause => {
+  const report = eligibility.data === true ? await collectWeeklyReport(job,false,undefined,sourceReads).catch(cause => {
     console.warn('Weekly competition evidence unavailable', { reason: cause instanceof CompetitionCoverageError ? cause.message : 'Source request failed' });
     return null;
   }) : null;
@@ -614,6 +621,41 @@ function weeklyHepsiburadaSourceBatches(admin: SupabaseClient, jobs: WeeklyJob[]
       const pending = readWeeklyHepsiburadaBatch(admin,entries,category);
       for (const {job} of entries) batches.set(job.claim_id,pending);
     }
+  }
+  return batches;
+}
+
+function weeklyWalmartSourceBatches(admin: SupabaseClient, jobs: WeeklyJob[]) {
+  const batches = new Map<string,Promise<SharedWalmartRead>>();
+  if (!process.env.APIFY_API_TOKEN) return batches;
+  const byListings = new Map<string,WeeklyJob[]>();
+  for (const job of jobs) {
+    if (job.selection?.market !== 'US' || !job.selection.channels.includes('walmart-marketplace')) continue;
+    const previous = job.previous_report;
+    const sameProduct = previous?.market === 'US' && (!previous.sku || previous.sku === job.product.sku) &&
+      isPriorCompetitionPeriod(previous.observedAt,Date.now());
+    const links = [job.product_url,...(job.alternateUrls ?? []),...(sameProduct ? [previous.product,...previous.competitors].map(item => item.url) : [])];
+    const ids = [...new Set(links.flatMap(link => walmartListingId(link) ?? []))].slice(0,3);
+    if (!ids.length) continue;
+    const key = ids.sort().join(',');
+    byListings.set(key,[...(byListings.get(key) ?? []),job]);
+  }
+  for (const [ids,group] of byListings) {
+    const unavailable = (status: SourceAttempt['status']): SharedWalmartRead => ({ rows:[],
+      attempt:{source:'Walmart · shared critical reviews',status,rows:0,offers:0} });
+    const pending = (async () => {
+      const signal = AbortSignal.timeout(43_000);
+      for (const job of group) {
+        const reserved = await admin.rpc('compete_weekly_reserve_sources',{
+          p_brand_id:job.brand_id,p_url:job.product_url,p_week:job.week_start,p_claim:job.claim_id,p_cents:WALMART_WEEKLY_BATCH_CENTS,
+        }).abortSignal(signal);
+        if (reserved.error) return unavailable('unconfigured');
+        if (reserved.data === true) return readWalmartDeepCriticalReviews(ids.split(','),
+          new ReportBudget(WALMART_WEEKLY_BATCH_CENTS / 100),signal);
+      }
+      return unavailable('budget');
+    })().catch(() => unavailable('request-failed'));
+    for (const job of group) batches.set(job.claim_id,pending);
   }
   return batches;
 }
@@ -704,17 +746,19 @@ export async function refreshWeeklyReports(admin: SupabaseClient) {
     }
   }
   await loadWeeklyArenaReferences(admin, arenaJobsByOwner);
-  const sourceBatches = weeklyHepsiburadaSourceBatches(admin,jobs);
+  const hepsiburadaBatches = weeklyHepsiburadaSourceBatches(admin,jobs);
+  const walmartBatches = weeklyWalmartSourceBatches(admin,jobs);
   const categoryReads: WeeklyCategoryReads = new Map();
   let ready = 0;
   let persistErrors = 0;
-  const waveSize = sourceBatches.size ? 7 : 5;
+  const waveSize = hepsiburadaBatches.size || walmartBatches.size ? 7 : 5;
   for (let offset = 0; offset < jobs.length; offset += waveSize) {
     const outcomes = await Promise.allSettled(jobs.slice(offset, offset + waveSize)
-      .map(job => finishWeeklyJob(admin,job,categoryReads,sourceBatches.get(job.claim_id))));
+      .map(job => finishWeeklyJob(admin,job,{categoryReads,sharedHepsiburadaReviews:hepsiburadaBatches.get(job.claim_id),
+        sharedWalmartReviews:walmartBatches.get(job.claim_id)})));
     ready += outcomes.filter(result => result.status === 'fulfilled' && result.value).length;
     persistErrors += outcomes.filter(result => result.status === 'rejected').length;
   }
-  await Promise.all(new Set(sourceBatches.values()));
+  await Promise.all([...new Set([...hepsiburadaBatches.values(),...walmartBatches.values()])]);
   return { attempted: jobs.length, ready, incomplete: jobs.length - ready, persistErrors };
 }

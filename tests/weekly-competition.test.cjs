@@ -1191,6 +1191,43 @@ test('the Benelux Amazon source rejects reviews of another variant and marketpla
   }
 });
 
+test('Walmart deep review reads keep only verified low reviews from the exact purchased variant', async () => {
+  const { readWalmartDeepCriticalReviews } = require('../src/lib/verified-channel-sources.ts');
+  const { ReportBudget } = require('../src/lib/report-budget.ts');
+  const key = process.env.APIFY_API_TOKEN;
+  const originalFetch = global.fetch;
+  const id = '16338862371';
+  const listing = 'https://www.walmart.com/ip/Ozark-Trail-Bottle/' + id;
+  const review = {type:'review',productId:id,productUrl:listing,reviewedItemId:id,rating:1,
+    verifiedPurchase:true,text:'The cap leaked around the packaging'};
+  process.env.APIFY_API_TOKEN = 'fixture';
+  global.fetch = async (url,init) => {
+    assert.match(url,/plumblinedata/);
+    assert.equal(new URL(url).searchParams.get('maxTotalChargeUsd'),'0.032');
+    const input = JSON.parse(init.body);
+    assert.deepEqual(input.productIds,[id,'17705761195','5586259775']);
+    assert.equal(input.maxResults,60);
+    assert.equal(input.verifiedOnly,true);
+    return Response.json([{...review,reviewedItemId:'9969351415'},review,
+      {...review,verifiedPurchase:false},{...review,syndicatedFrom:'another retailer'},{...review,rating:3}]);
+  };
+  try {
+    const ids = [id,'17705761195','5586259775','1647112206'];
+    const budget = new ReportBudget(.04);
+    const result = await readWalmartDeepCriticalReviews(ids,budget,new AbortController().signal);
+    assert.equal(result.attempt.status,'verified');
+    assert.equal(result.rows.length,1);
+    assert.equal(result.rows[0].reviewedItemId,id);
+    assert.equal(budget.reserved,.032);
+    const denied = await readWalmartDeepCriticalReviews(ids,new ReportBudget(.03),new AbortController().signal);
+    assert.equal(denied.attempt.status,'budget');
+  } finally {
+    global.fetch = originalFetch;
+    if (key === undefined) delete process.env.APIFY_API_TOKEN;
+    else process.env.APIFY_API_TOKEN = key;
+  }
+});
+
 test('n11 weekly attaches native reviews to ranked URLs without switching sellers', async () => {
   const { findAuditMarket } = require('../src/lib/audit-markets.ts');
   const { ReportBudget } = require('../src/lib/report-budget.ts');
@@ -1338,6 +1375,23 @@ test('published local currency symbols and Walmart badge suffixes are normalized
   assert.equal(badgeOnly.demand.length, 0);
   assert.ok(hasComparableProductName('Anker USB C Charger 65 W', productTerms('Caricatore USB C 65W')));
   assert.equal(hasComparableProductName('Anker USB C Charger 45 W', productTerms('Caricatore USB C 65W')), false);
+});
+
+test('channel evidence keeps the same rival’s other offer without counting it twice', () => {
+  const { linkRivalOffers } = require('../src/lib/channel-report-evidence.ts');
+  const { selectCompetition } = require('../src/lib/competition-evidence.ts');
+  const rival = { name:'Example Karadut Özü 500 gr',brand:'Example',netContent:{amount:500,unit:'g'},gtin:'8690000000011',
+    url:'https://www.trendyol.com/example/karadut-ozu-p-1234',price:90,currency:'TRY',availability:'in stock',rating:4.7,
+    reviewCount:15,promotions:[],themes:[],demand:[{kind:'rank',position:5,metric:'bestselling',scope:'Karadut',url:'https://www.trendyol.com/karadut-x-c1'}] };
+  const alternate = {...rival,url:'https://www.n11.com/urun/karadut-ozu-1005',price:85,demand:[],promotions:['3 Al 2 Öde']};
+  const different = {...alternate,url:'https://www.n11.com/urun/karadut-ozu-1006',gtin:'8690000000028',price:59};
+  const unverified = {...alternate,url:'https://www.n11.com/urun/karadut-ozu-1007',gtin:undefined,netContent:{amount:250,unit:'g'}};
+  const report = { sources:[{channel:'n11',status:'incomplete',offers:3,verified:0}] };
+  const selection = selectCompetition(null,[rival,alternate,different,unverified],'',['karadut','ozu'],['Trendyol','n11']);
+  linkRivalOffers(report,selection.competitors,[rival,alternate,different,unverified]);
+  assert.equal(selection.coverage.verified,1);
+  assert.deepEqual(report.sources[0].marketOffers.map(item => [item.url,item.price,item.promotions,item.matchingRivalUrl]),
+    [[alternate.url,85,['3 Al 2 Öde'],rival.url]]);
 });
 
 test('a successful reading without rank is distinct from a storefront failure and an unparseable extractor', async () => {

@@ -72,7 +72,7 @@ export async function discoverSortedCategory(channel: SortedChannel, query: stri
 
 type N11CategoryRow = {
   category_id?: number; category_names?: unknown; from_url?: string; url?: string;
-  is_ad_bidding?: boolean; has_power_ad?: boolean; is_banner?: boolean; background_ad?: boolean;
+  is_ad_bidding?: boolean; has_power_ad?: boolean; is_banner?: boolean; background_ad?: boolean; has_background_ad?: boolean;
 };
 
 export function n11CategoryPositions(url: string, rows: unknown[]) {
@@ -80,6 +80,7 @@ export function n11CategoryPositions(url: string, rows: unknown[]) {
   const official = n11CategoryUrl(url);
   if (!official || rows.length === 0) return positions;
   let organic = 0;
+  let categoryId: number | undefined;
   for (const item of rows) {
     const row = item as N11CategoryRow;
     const requested = publicUrl(row?.from_url);
@@ -90,7 +91,9 @@ export function n11CategoryPositions(url: string, rows: unknown[]) {
       // A mixed or reordered dataset cannot establish where a category's organic positions begin.
       return new Map<string, DemandEvidence>();
     }
-    if (row.is_ad_bidding || row.has_power_ad || row.background_ad || row.is_banner) continue;
+    if (row.is_ad_bidding || row.has_power_ad || row.background_ad || row.has_background_ad || row.is_banner) continue;
+    categoryId ??= row.category_id;
+    if (row.category_id !== categoryId) return new Map<string, DemandEvidence>();
     const url = new URL(row.url,'https://www.n11.com');
     const id = url.pathname.match(/-(\d+)\/?$/)?.[1];
     if (!id || positions.has(id)) continue;

@@ -121,11 +121,13 @@ function localSourceTitle(place: LocalCompetitor, turkish = false) {
 }
 
 function contextualLinks(report: ChannelReportEvidence | undefined, turkish = false) {
-  return (report?.sources ?? []).filter(source => source.status === 'incomplete').flatMap(source =>
-    (source.marketOffers ?? []).slice(0, 2).map(offer => {
+  return (report?.sources ?? []).flatMap(source =>
+    (source.marketOffers ?? []).filter(offer => offer.matchingRivalUrl || source.status === 'incomplete').slice(0, 2).map(offer => {
       const detail = offer.price == null ? '' : ` · ${offer.price} ${offer.currency ?? ''}`;
-      const context = turkish ? 'Satış kanıtı doğrulanmadı' : 'Demand unverified';
-      return { url:offer.url, name:`${offer.name}${detail} · ${context}` };
+      const context = offer.matchingRivalUrl ? (turkish ? 'Aynı rakibin bu kanaldaki teklifi' : 'Same rival on this channel') :
+        (turkish ? 'Satış kanıtı doğrulanmadı' : 'Demand unverified');
+      const campaign = offer.promotions?.length ? ` · ${offer.promotions.join(' · ')}` : '';
+      return { url:offer.url, name:`${offer.name}${detail} · ${context}${campaign}` };
     }));
 }
 
