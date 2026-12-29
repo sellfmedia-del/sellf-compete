@@ -948,6 +948,85 @@ test('mixed-channel actors and failed attempts all use the same hard weekly rese
   }
 });
 
+test('Pazarama keeps category rank and enriches only exact ranked products when search fails', async () => {
+  const { findAuditMarket } = require('../src/lib/audit-markets.ts');
+  const { ReportBudget } = require('../src/lib/report-budget.ts');
+  const { collectChannelSources } = require('../src/lib/verified-channel-sources.ts');
+  const key = process.env.APIFY_API_TOKEN;
+  const originalFetch = global.fetch;
+  const category = 'https://www.pazarama.com/camasir-makinesi-deterjanlari-k-K11020';
+  const first = 'https://www.pazarama.com/example-camasir-deterjani-p-8697713823051';
+  const second = 'https://www.pazarama.com/another-camasir-deterjani-p-8697713839571';
+  const observedAt = new Date('2026-12-29T07:19:00Z');
+  const row = (url, brand) => ({ url, brand, name:`${brand} Çamaşır Deterjanı`, price:100,currency:'TRY',rating:4.5,reviewCount:20,
+    inStock:true,scrapedAt:observedAt.toISOString() });
+  process.env.APIFY_API_TOKEN = 'fixture';
+  global.fetch = async (url, init) => {
+    const payload = JSON.parse(init.body);
+    assert.equal(new URL(url).searchParams.get('maxTotalChargeUsd') !== null,true);
+    if (payload.searchQueries) return new Response(null,{status:503});
+    if (payload.startUrls[0].url === category) {
+      assert.equal(payload.sort,'cok-satanlar');
+      assert.equal(payload.scrapeDetails,false);
+      return Response.json([row(first,'Example'),row(second,'Another')].map(row => ({ ...row,source:'category',sourceQuery:category })));
+    }
+    assert.deepEqual(payload.startUrls,[{url:first},{url:second}]);
+    return Response.json([
+      { ...row(first,'Example'),source:'product',sourceQuery:first,reviews:[{ rating:5,text:'Temizleme kalitesi çok iyi' }] },
+      { ...row(second,'Another'),source:'product',sourceQuery:first,reviews:[{ rating:1,text:'Hasarlı paket geldi' }] },
+    ]);
+  };
+  try {
+    const budget = new ReportBudget(.60);
+    const result = await collectChannelSources({ selection:{ market:'TR',channels:['pazarama'],locations:[] },market:findAuditMarket('TR'),
+      query:'çamaşır deterjanı',terms:['camasir','deterjani'],links:[],weekly:false,observedAt,
+      priorRankUrls:[category],budget,signal:new AbortController().signal });
+    assert.equal(result.offers[0].demand[0].position,1);
+    assert.equal(result.offers[0].feedback.positive,1);
+    assert.equal(result.offers[1].demand[0].position,2);
+    assert.equal(result.offers[1].feedback,undefined);
+    assert.equal(result.report.sources[0].attempts[0].status,'request-failed');
+    assert.deepEqual(result.report.sources[0].attempts.slice(1).map(attempt=>attempt.status),['verified','verified']);
+    assert.equal(budget.reserved,.040);
+  } finally {
+    global.fetch = originalFetch;
+    if (key === undefined) delete process.env.APIFY_API_TOKEN;
+    else process.env.APIFY_API_TOKEN = key;
+  }
+});
+
+test('Amazon reviews must come from the selected marketplace and verified product', async () => {
+  const { findAuditMarket } = require('../src/lib/audit-markets.ts');
+  const { ReportBudget } = require('../src/lib/report-budget.ts');
+  const { collectChannelSources } = require('../src/lib/verified-channel-sources.ts');
+  const key = process.env.APIFY_API_TOKEN;
+  const originalFetch = global.fetch;
+  const asin = 'B012345678';
+  process.env.APIFY_API_TOKEN = 'fixture';
+  global.fetch = async (url) => {
+    if (new URL(url).pathname.includes('amazon-reviews')) return Response.json([
+      { asin,marketplace:'us',page_relation:'same',rating:5,text:'The charging quality is good' },
+      { asin,marketplace:'us',page_relation:'variation_family',rating:1,text:'Charging quality is poor' },
+      { asin,marketplace:'us',page_relation:'unknown',rating:1,text:'The charging speed is slow' },
+      { asin,marketplace:'ca',page_relation:'same',rating:1,text:'The packaging was damaged' },
+    ]);
+    return Response.json([{ asin,title:'USB Charger',url:`https://www.amazon.com/dp/${asin}`,loadedCountryCode:'US',
+      price:{value:25,currency:'USD'},inStock:true,brand:'Example',rating:4.5,reviewCount:20 }]);
+  };
+  try {
+    const result = await collectChannelSources({ selection:{market:'US',channels:['amazon.com'],locations:[]},market:findAuditMarket('US'),
+      query:'USB charger',terms:['usb','charger'],links:[],weekly:false,observedAt:new Date('2026-12-29T07:19:00Z'),
+      budget:new ReportBudget(.60),signal:new AbortController().signal });
+    assert.equal(result.offers[0].feedback.sampled,1);
+    assert.equal(result.offers[0].feedback.positive,1);
+    assert.equal(result.offers[0].feedback.negative,0);
+  } finally {
+    global.fetch = originalFetch;
+    if (key === undefined) delete process.env.APIFY_API_TOKEN;
+    else process.env.APIFY_API_TOKEN = key;
+  }
+});
+
 test('published local currency symbols and Walmart badge suffixes are normalized without accepting search rank', () => {
   const { findAuditMarket } = require('../src/lib/audit-markets.ts');
   const { marketplaceSourceOffers } = require('../src/lib/verified-channel-sources.ts');

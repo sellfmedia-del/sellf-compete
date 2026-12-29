@@ -95,7 +95,8 @@ function alternateSource(channel: string, market: AuditMarket, query: string, li
   if (weekly) return undefined;
   switch (channel) {
     case 'hepsiburada':
-      return { actor:'parseforge~hepsiburada-scraper',cap:0.048,seconds:24,input:{ searchQuery:query, maxItems:5 } };
+      return { actor:'scrapewise~hepsiburada-scraper',cap:0.029,seconds:24,
+        input:{ searchTerms:[query],sortBy:'bestSellers',maxItems:7,includeDetails:false,includeReviews:false } };
     case 'n11':
       return { actor:'stealth_mode~n11-product-search-scraper',cap:0.032,seconds:23,
         input:{ keyword:query, sort_by:'SALES_VOLUME', max_items_per_url:5, page:1 } };
@@ -191,7 +192,7 @@ export function marketplaceSourceOffers(channel: string, market: AuditMarket, ro
     const stock = typeof row.inStock === 'boolean' ? row.inStock : row.stock === 'in_stock' ? true : row.stock === 'out_of_stock' ? false : null;
     const availability = stock === null ? null : stock ? 'in stock' : 'out of stock' as const;
     const oldPrice = finite(row.originalPrice ?? row.wasPrice ?? pricing.original_price ?? record(row.listPrice).value);
-    const label = value(row.promoLabel ?? row.lowestPriceBadge);
+    const label = value(row.promoLabel ?? row.lowestPriceBadge ?? row.campaignText);
     const cartPrice = finite(row.cartPrice ?? row.basketPrice);
     const promotions = [
       ...(oldPrice !== null && oldPrice > price ? [`Published list price: ${oldPrice} ${currency}`] : []),
@@ -259,7 +260,8 @@ async function amazonWithReviews(rows: unknown[], request: ChannelRequest) {
     lowCap ? runCappedActor('jdtpnjtp~amazon-reviews', { ...recent, starFilter:'critical', maxReviewsPerAsin:3 },
       lowCap, request.budget, request.signal, 12) : [],
   ]);
-  const accepted = records([...samples, ...focused]).filter(row => row.marketplace === country && !row.error_code);
+  const accepted = records([...samples, ...focused]).filter(row => row.marketplace === country && !row.error_code &&
+    row.page_relation !== 'variation_family' && row.page_relation !== 'unknown');
   return products.map(row => ({ ...row, sampledReviews:accepted.filter(review => review.asin === row.asin) }));
 }
 
@@ -352,9 +354,9 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
       offers = reportOffers(offers, withReviews);
       source ??= step.actor;
       if (channel.startsWith('amazon.') ? offers.filter(hasMarketEvidence).length >= MIN_VERIFIED_RIVALS :
-        offers.filter(contextualFields).length >= Math.min(MIN_VERIFIED_RIVALS, comparable.length)) break;
+        offers.filter(contextualFields).length >= MIN_VERIFIED_RIVALS) break;
     }
-    if (channel === 'n11' && !signal.aborted && (rankedWeekly || !weekly && (offers.length || priorCategory)) && !offers.some(hasMarketEvidence)) {
+    if (channel === 'n11' && !signal.aborted && (rankedWeekly || !weekly) && !offers.some(hasMarketEvidence)) {
       const category = priorCategory ? {url:priorCategory,attempt:undefined} : await discoverSortedCategory(channel, query, budget, signal);
       if (category.attempt) attempts.push(category.attempt);
       if (category.url) {
@@ -374,14 +376,15 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
         if (comparable.some(hasMarketEvidence)) source = provider;
       }
     }
-    if (channel === 'pazarama' && !signal.aborted && (rankedWeekly || offers.length && (!weekly || budget.remaining >= 0.017)) && !offers.some(hasMarketEvidence)) {
+    if (channel === 'pazarama' && !signal.aborted && (rankedWeekly || !weekly || budget.remaining >= 0.017) && !offers.some(hasMarketEvidence)) {
       const category = priorCategory ? {url:priorCategory,attempt:undefined} : await discoverSortedCategory(channel,query,budget,signal);
       if (category.attempt) attempts.push(category.attempt);
       if (category.url) {
         const provider = 'dodoflix~pazarama-scraper';
         // The lightweight first page preserves publisher order; product-detail requests complete out of order.
+        const categoryItems = weekly ? 10 : 20;
         const read = await readCappedActor(provider, {
-          startUrls:[{url:category.url}],sort:'cok-satanlar',scrapeDetails:false,maxItems:10,maxItemsPerSource:10,maxConcurrency:1,
+          startUrls:[{url:category.url}],sort:'cok-satanlar',scrapeDetails:false,maxItems:categoryItems,maxItemsPerSource:categoryItems,maxConcurrency:1,
         },weekly ? 0.009 : 0.012,budget,signal,18);
         const positions = pazaramaCategoryPositions(category.url,read.rows);
         const ranked = marketplaceSourceOffers(channel,market,read.rows,observedAt).map(item => {
@@ -393,6 +396,22 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
         attempts.push(attemptStatus(provider,read,ranked,comparable));
         offers = reportOffers(offers,comparable);
         if (comparable.some(hasMarketEvidence)) source = provider;
+
+        const candidates = offers.filter(item => hasMarketEvidence(item) && (!contextualFields(item) || !item.feedback?.sampled))
+          .slice(0,weekly ? 4 : 6);
+        const cap = 0.004 + candidates.length * 0.002;
+        if (candidates.length && cap <= budget.remaining && !signal.aborted) {
+          const requested = new Set(candidates.map(item => item.url));
+          const detailRead = await readCappedActor(provider,{
+            startUrls:candidates.map(item => ({url:item.url})),scrapeDetails:true,maxItems:candidates.length,
+            maxItemsPerSource:1,maxConcurrency:3,
+          },cap,budget,signal,weekly ? 14 : 24);
+          const proven = records(detailRead.rows).filter(row => row.source === 'product' && row.sourceQuery === row.url && requested.has(value(row.url)));
+          const details = marketplaceSourceOffers(channel,market,proven,observedAt);
+          const enriched = reportOffers(candidates,details).filter(item => details.some(detail => detail.url === item.url));
+          attempts.push(attemptStatus(`${provider} · product details`,detailRead,details,enriched));
+          offers = reportOffers(offers,enriched);
+        }
       }
     }
     if (channel === 'allegro' && !weekly && !signal.aborted && !offers.some(hasMarketEvidence)) {
