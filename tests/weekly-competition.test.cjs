@@ -1444,6 +1444,56 @@ test('Allegro re-reads discovered official ranks when cached search content is s
   }
 });
 
+test('Allegro combines fresh review polarities by catalog product and keeps buyer counts as context', async () => {
+  const { collectChannelSources } = require('../src/lib/verified-channel-sources.ts');
+  const { findAuditMarket } = require('../src/lib/audit-markets.ts');
+  const { ReportBudget } = require('../src/lib/report-budget.ts');
+  const observedAt = new Date('2026-12-29T13:30:00Z');
+  const id = 'e131bcd1-bdd5-4d34-9a28-9556292ed310';
+  const productUrl = 'https://allegro.pl/produkt/czajnik-elektryczny-tefal-' + id;
+  const original = global.fetch;
+  const apifyKey = process.env.APIFY_API_TOKEN;
+  const tavilyKey = process.env.TAVILY_API_KEY;
+  process.env.APIFY_API_TOKEN = 'fixture';
+  delete process.env.TAVILY_API_KEY;
+  global.fetch = async (url, request) => {
+    const payload = JSON.parse(request.body);
+    if (url.includes('scraplify')) return Response.json([{
+      productId:id,url:productUrl + '?offerId=15736473374',title:'Czajnik elektryczny Tefal 1,7 L',brand:'Tefal',
+      price:119,currency:'PLN',rating:4.9,ratingCount:4446,recentBuyers:967,popularityLabel:'967 osób kupiło ostatnio',
+      inStock:true,scrapedAt:observedAt.toISOString(),
+    }]);
+    if (url.includes('memo23')) return Response.json([]);
+    assert.match(url,/sleepmodesystems/);
+    assert.deepEqual(payload.products,[productUrl]);
+    assert.equal(new URL(url).searchParams.get('maxTotalChargeUsd'),'0.0025');
+    const low = payload.stars[0] === 1;
+    const sample = { productId:id,productUrl,rating:low ? 1 : 5,
+      text:low ? 'Bardzo słaba jakość wykonania' : 'Dobra cena i szybka dostawa',scrapedAt:observedAt.toISOString() };
+    return Response.json([sample,{...sample,productId:'different-product',text:'Inna jakość'},
+      {...sample,scrapedAt:'2026-12-28T13:30:00Z',text:'Dłuższa dostawa'}]);
+  };
+  try {
+    const budget = new ReportBudget(.60);
+    const { offers } = await collectChannelSources({ selection:{market:'PL',channels:['allegro'],locations:[]},
+      market:findAuditMarket('PL'),query:'czajnik elektryczny',terms:['czajnik','elektryczny'],links:[productUrl],
+      weekly:false,observedAt,budget,signal:new AbortController().signal });
+    assert.deepEqual(offers[0].demand,[]);
+    assert.equal(offers[0].contextLabel,'967 osób kupiło ostatnio');
+    assert.equal(offers[0].feedback.positive,1);
+    assert.equal(offers[0].feedback.negative,1);
+    assert.ok(offers[0].feedback.topics.some(topic => topic.topic === 'Quality and performance' && topic.negative === 1));
+    assert.ok(offers[0].feedback.topics.some(topic => topic.topic === 'Value and price' && topic.positive === 1));
+    assert.equal(budget.reserved,.047);
+  } finally {
+    global.fetch = original;
+    if (apifyKey === undefined) delete process.env.APIFY_API_TOKEN;
+    else process.env.APIFY_API_TOKEN = apifyKey;
+    if (tavilyKey === undefined) delete process.env.TAVILY_API_KEY;
+    else process.env.TAVILY_API_KEY = tavilyKey;
+  }
+});
+
 test('publisher product fallbacks use exact variants and publisher directories use explicit affiliations', () => {
   const { observePublisherProduct, readBoynerPublisherOffer } = require('../src/lib/structured-product-fallback.ts');
   const { readOfficialRetailDirectory } = require('../src/lib/publisher-retail-directory.ts');

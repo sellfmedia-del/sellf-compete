@@ -158,11 +158,11 @@ export function hasMarketEvidence(item: WeeklyObservation) {
 }
 
 const topics = [
-  ['Taste and texture', /taste|flavo[u]?r|texture|lezzet|tat|tad[ıi]|k[ıi]vam/iu],
-  ['Packaging', /packag|ambalaj|paket|s[ıi]z[ıi]nt[ıi]|kavanoz|k[ıi]r[ıi]lm[ıi][şs]|d[öo]k[üu]l/iu],
-  ['Delivery', /deliver|shipping|kargo|teslim(?:at| edildi)|sipari[şs].{0,30}gelmedi/iu],
-  ['Value and price', /price|value|fiyat|pahal[ıi]|ucuz/iu],
-  ['Quality and performance', /quality|kalite|performans|etki|dayan[ıi]k|bozuk/iu],
+  ['Taste and texture', /taste|flavo[u]?r|texture|lezzet|tat|tad[ıi]|k[ıi]vam|smak|konsystencj/iu],
+  ['Packaging', /packag|ambalaj|paket|s[ıi]z[ıi]nt[ıi]|kavanoz|k[ıi]r[ıi]lm[ıi][şs]|d[öo]k[üu]l|opakowani/iu],
+  ['Delivery', /deliver|shipping|kargo|teslim(?:at| edildi)|sipari[şs].{0,30}gelmedi|dostaw|przesyłk/iu],
+  ['Value and price', /price|value|fiyat|pahal[ıi]|ucuz|\bcen(?:a|y|ie|ę)\b|opłacaln/iu],
+  ['Quality and performance', /quality|kalite|performans|etki|dayan[ıi]k|bozuk|jakoś[cć]|wykonani|trwałoś|zepsu|wydajnoś/iu],
   ['Authenticity', /authentic|counterfeit|or[iı]jinal|orjinal|sahte/iu],
   ['Children’s acceptance', /(?:[çc]ocuk|k[ıi]z[ıi]m|o[ğg]lum).{0,36}(?:sev|be[ğg]en|i[çc]m|yem|kullan)|(?:child|kids?).{0,24}(?:lik|lov|eat|drink)/iu],
   ['Size and quantity', /size|miktar|kucuk|k[üu][çc][üu]k|boyut|gramaj/iu],

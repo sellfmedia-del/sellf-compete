@@ -41,6 +41,20 @@ const offlineTerms: Record<string, [string, string]> = {
   'retail-partner':['retail partner','perakende satış noktası'],
 };
 
+function allegroListingId(link: string) {
+  const href = https(link);
+  if (!href?.startsWith('https:')) return undefined;
+  const url = new URL(href);
+  if (url.hostname !== 'allegro.pl' || url.port) return undefined;
+  return url.pathname.match(/(?:\/oferta\/(?:.*-)?(\d+)|\/produkt\/(?:.*-)?([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}))$/i)?.slice(1).find(Boolean);
+}
+
+function allegroProductUrl(link: string) {
+  if (!allegroListingId(link)) return undefined;
+  const url = new URL(link);
+  return url.pathname.startsWith('/produkt/') ? url.origin + url.pathname : undefined;
+}
+
 export function reportCurrency(code: string) {
   return ({ TR:'TRY', US:'USD', GB:'GBP', PL:'PLN' } as Record<string, string>)[code] ?? 'EUR';
 }
@@ -71,9 +85,12 @@ function sourceFor(channel: string, market: AuditMarket, query: string, links: s
         input:{ ...(query ? {searchTerms:[query]} : {}), ...(exact ? {startUrls:[{url:exact}]} : {}),sortBy:'best_seller',
           maxItems:weekly ? 24 : 35,maxPagesPerSearch:1,includeSponsored:false,includeDetails:false,includeReviews:false } };
     case 'allegro':
-      return { actor:'scrapersdelight~allegro-scraper', cap:weekly ? 0.012 : 0.035,
+      if (!weekly) return { actor:'scraplify~allegro-scraper',cap:0.013,seconds:23,
+        input:{ searchQueries:[query],marketplace:'pl',condition:'new',sort:'popularity',maxItems:20,maxItemsPerQuery:20,
+          maxPagesPerQuery:1,includeSponsored:false,includeDetails:true,includeSellerContact:false,maxConcurrency:3 } };
+      return { actor:'scrapersdelight~allegro-scraper', cap:0.012,
         input:{ marketplace:'pl', searchQueries:[query], ...(exact ? { startUrls:[exact] } : {}), sort:'popularity',
-          maxItems:weekly ? 8 : 12, maxItemsPerQuery:weekly ? 8 : 11, maxPagesPerQuery:1, includeDetails:!weekly,
+          maxItems:8, maxItemsPerQuery:8, maxPagesPerQuery:1, includeDetails:false,
           includeSponsored:false, includeSellerContact:false, proxyConfiguration:{ useApifyProxy:false } } };
   }
 }
@@ -298,6 +315,43 @@ async function amazonWithReviews(rows: unknown[], request: ChannelRequest, attem
   const accepted = records([...samples, ...focused]).filter(row => row.marketplace === country && !row.error_code &&
     row.page_relation !== 'variation_family' && row.page_relation !== 'unknown');
   return products.map(row => ({ ...row, sampledReviews:accepted.filter(review => review.asin === row.asin) }));
+}
+
+async function allegroWithReviews(offers: WeeklyObservation[], request: ChannelRequest, attempts: SourceAttempt[]) {
+  const published = offers.filter(item => item.demand?.some(entry => entry.kind === 'rank' && entry.metric === 'bestselling'));
+  const products = [...new Set([...request.links,...published.map(item => item.url),...offers.map(item => item.url)]
+    .flatMap(url => allegroProductUrl(url) ?? []))].slice(0,8);
+  if (!products.length) return offers;
+  const productIds = new Set(products.map(allegroListingId));
+  const provider = 'sleepmodesystems~allegro-reviews-scraper';
+  const reads = await Promise.all([[1,2],[4,5]].map(stars => readCappedActor(provider,{
+    products,maxReviewsPerProduct:2,maxItems:products.length * 2,reviewSort:'helpful',stars,
+  },0.001 + products.length * 0.0015,request.budget,request.signal,15)));
+  const reviews = new Map<string,RecordRow[]>();
+  for (const [index,read] of reads.entries()) {
+    const ids = new Set<string>();
+    for (const row of records(read.rows)) {
+      const url = allegroProductUrl(value(row.productUrl));
+      const id = url && allegroListingId(url);
+      const rating = ratingValue(row.rating);
+      if (!id || !productIds.has(id) || row.productId !== id || rating === null ||
+        (index === 0 ? rating < 1 || rating > 2 : rating < 4) || !value(row.text)) continue;
+      if (competitionDay(Date.parse(value(row.scrapedAt))) !== competitionDay(request.observedAt.getTime())) continue;
+      reviews.set(id,[...(reviews.get(id) ?? []),row]);
+      ids.add(id);
+    }
+    attempts.push({ source:provider + (index === 0 ? ' · critical reviews' : ' · favorable reviews'),
+      status:read.status === 'rows' ? ids.size ? 'verified' : 'no-comparable-offers' : read.status,
+      rows:read.rows.length,offers:ids.size,...(read.httpStatus ? {httpStatus:read.httpStatus} : {}) });
+  }
+  return reportOffers(offers,offers.flatMap(offer => {
+    const id = allegroListingId(offer.url);
+    const samples = id ? reviews.get(id) : undefined;
+    if (!samples?.length) return [];
+    const feedback = classifyReviews(samples);
+    return [{...offer,feedback:{...feedback,...(feedback.negative ? {focusedLowRatings:true} : {})},
+      themes:feedback.topics.map(topic => topic.topic)}];
+  }));
 }
 
 function walmartListingId(raw: unknown) {
@@ -627,17 +681,19 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
           dataType:'products',market:'pl',maxItems:8,maxItemsPerQuery:2,maxPagesPerUrl:1,scrapeProductDetails:true,
           maxDetailAgeHours:0,excludeSponsored:true,scrapeSellerContact:false,enrichEmails:false,
         }, 0.033, budget, signal, 26);
-        const identity = (href: string) => new URL(href).pathname.match(/(?:\/oferta\/(?:.*-)?(\d+)|\/produkt\/(?:.*-)?([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}))$/i)?.slice(1).find(Boolean);
         const direct = marketplaceSourceOffers(channel, market, read.rows, observedAt);
         const comparable = reportOffers(offers, direct).filter(item => hasComparableProductName(item.name,terms)).map(item => {
-          const id = identity(item.url);
-          const match = id && ranked.listings.find(row => identity(row.productUrl) === id);
+          const id = allegroListingId(item.url);
+          const match = id && ranked.listings.find(row => allegroListingId(row.productUrl) === id);
           return match ? { ...item, demand:[...(item.demand ?? []),match.evidence] } : item;
         });
         attempts.push(attemptStatus(provider,read,direct,comparable));
         offers = comparable;
         if (offers.some(hasMarketEvidence)) source = provider;
       }
+    }
+    if (channel === 'allegro' && !weekly && offers.length && !signal.aborted) {
+      offers = await allegroWithReviews(offers,input,attempts);
     }
     const status = offers.length ? 'observed' as const : attempts.length && attempts.every(item => item.status === 'budget') ? 'budget' as const : 'unavailable' as const;
     return { channel, status, offers, source:source ?? attempts[0]?.source, attempts };
