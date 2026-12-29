@@ -1,6 +1,7 @@
 import type { SourceAttempt } from './channel-report-evidence';
 import type { DemandEvidence } from './competition-evidence';
 import { publicUrl } from './input-validation';
+import { hepsiburadaSalesCategory } from './hepsiburada-review-source';
 import { ReportBudget, TAVILY_BASIC_USD } from './report-budget';
 
 function n11CategoryUrl(raw: unknown) {
@@ -25,15 +26,16 @@ function pazaramaCategoryUrl(raw: unknown) {
   if (!href?.startsWith('https:')) return undefined;
   const url = new URL(href);
   if (url.hostname.replace(/^www\./,'') !== 'pazarama.com' || !/^\/[a-z0-9-]+-k-K\d+\/?$/i.test(url.pathname) ||
-    url.search) return undefined;
+    url.port || (url.search && url.search !== '?siralama=cok-satanlar')) return undefined;
   url.hostname = 'www.pazarama.com';
-  return url.origin + url.pathname.replace(/\/$/, '');
+  return url.origin + url.pathname.replace(/\/$/, '').replace(/-k-K(\d+)$/i, '-k-k$1');
 }
 
-type SortedChannel = 'n11' | 'pazarama';
+type SortedChannel = 'n11' | 'pazarama' | 'hepsiburada';
+const categoryParsers = {n11:n11CategoryUrl,pazarama:pazaramaCategoryUrl,hepsiburada:hepsiburadaSalesCategory};
 
 export function knownSortedCategory(channel: SortedChannel, pages: string[] = []) {
-  const parse = channel === 'n11' ? n11CategoryUrl : pazaramaCategoryUrl;
+  const parse = categoryParsers[channel];
   for (const value of pages) {
     const url = parse(value);
     if (url) return url;
@@ -43,8 +45,8 @@ export function knownSortedCategory(channel: SortedChannel, pages: string[] = []
 
 export async function discoverSortedCategory(channel: SortedChannel, query: string, budget: ReportBudget, signal: AbortSignal) {
   const source = `Tavily · ${channel} category`;
-  const domain = channel === 'n11' ? 'n11.com' : 'pazarama.com';
-  const categoryUrl = channel === 'n11' ? n11CategoryUrl : pazaramaCategoryUrl;
+  const domain = channel + '.com';
+  const categoryUrl = categoryParsers[channel];
   const attempt = (status: SourceAttempt['status'], rows = 0, httpStatus?: number) => ({
     source, status, rows, offers:0, ...(httpStatus ? {httpStatus} : {}),
   });
@@ -113,7 +115,7 @@ export function pazaramaCategoryPositions(url: string, rows: unknown[]) {
     if (!product || product.hostname.replace(/^www\./,'') !== 'pazarama.com' || !id || row.source !== 'category' ||
       pazaramaCategoryUrl(row.sourceQuery) !== official) return new Map<string, DemandEvidence>();
     if (row.isSponsored !== true && !positions.has(id)) positions.set(id,{
-      kind:'rank',metric:'bestselling',position:positions.size+1,scope,url:official,
+      kind:'rank',metric:'bestselling',position:positions.size+1,scope,url:official + '?siralama=cok-satanlar',
     });
   }
   return positions;

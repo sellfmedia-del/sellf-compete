@@ -11,7 +11,7 @@ import { catalogItems } from '@/src/lib/product-hub';
 import { AccessError, adminClient, authenticatedClient } from '@/src/lib/server-access';
 import { collectWeeklyReport, CompetitionCoverageError, type CompetitionTarget } from '@/src/lib/weekly-competition-server';
 
-export const maxDuration = 45;
+export const maxDuration = 90;
 
 const headers = { 'Cache-Control': 'private, no-store' };
 type State = 'claimed' | 'running' | 'busy' | 'ready' | 'failed' | 'no_credit' | 'forbidden' | 'observation' | 'observed_today' | 'observation_limit';

@@ -242,6 +242,37 @@ test('weekly reports enforce Pro ownership, 20 products and the shared retry bud
   assert.equal((await db.query('select count(*)::int as total from credit_transactions')).rows[0].total, 0);
 });
 
+test('shared weekly sources leave room for twenty products and retries and reserve each claim once', async t => {
+  const db = await migratedFixture(t);
+  for (const name of ['20261223114742_brand_workspaces.sql','20261224122805_compete_weekly_competition.sql',
+    '20261229123000_compete_shared_report_sources.sql']) {
+    await db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations',name),'utf8'));
+  }
+  const brand = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001';
+  const products = Array.from({length:20},(_,i)=>({name:`Product ${i}`,sku:`SKU-${i}`,url:`https://shop.example.test/p-${i}`}));
+  await db.query(`insert into compete_brands(id,user_id,is_primary,details,tier,billing_status,first_payment_at,paddle_subscription_id)
+    values($1,$2,true,$3,'pro','active',now(),'sub_shared_sources')`,[brand,owner,{name:'Brand',market:'Türkiye',categories:['Food'],products}]);
+  await db.query("update profiles set paddle_status='active',paddle_subscription_id='sub_shared_sources' where id=$1",[owner]);
+  await db.query("select public.compete_weekly_configure($1,$2,null,product->>'url',true) from jsonb_array_elements($3) product",
+    [owner,brand,JSON.stringify(products)]);
+  await db.exec('set role service_role');
+  const first = (await db.query('select * from public.compete_weekly_claim(now(),20)')).rows;
+  assert.equal(first.length,20);
+  const reserve = (j,cents) => db.query('select public.compete_weekly_reserve_sources($1,$2,$3,$4,$5) as ok',
+    [j.brand_id,j.product_url,j.week_start,j.claim_id,cents]).then(result=>result.rows[0].ok);
+  assert.deepEqual((await Promise.all([reserve(first[0],15),reserve(first[0],15)])).sort(),[false,true]);
+  for (const job of first.slice(1,4)) assert.equal(await reserve(job,15),true);
+  assert.equal(await reserve(first[4],1),false);
+  await db.exec("update compete_weekly_reports set claimed_at=now()-interval '7 hours'");
+  assert.equal((await db.query('select * from public.compete_weekly_claim(now(),20)')).rows.length,20);
+  assert.deepEqual((await db.query('select reserved_cents from public.compete_weekly_budget')).rows,[{reserved_cents:180}]);
+  assert.deepEqual((await db.query('select sum(reserved_cents)::int as used from public.compete_weekly_source_reservations')).rows,[{used:60}]);
+  assert.equal(await reserve(first[0],8),false);
+  await db.exec('reset role; set role authenticated');
+  await assert.rejects(db.query('select * from public.compete_hepsiburada_review_observations'),error=>error.code === '42501');
+  await assert.rejects(reserve(first[0],8),error=>error.code === '42501');
+});
+
 test('on-demand reports atomically save and consume one credit without using scheduled reservations', async t => {
   const db = await migratedFixture(t);
   for (const name of ['20261223114742_brand_workspaces', '20261224122805_compete_weekly_competition', '20261225084907_compete_on_demand_product_reports']) {

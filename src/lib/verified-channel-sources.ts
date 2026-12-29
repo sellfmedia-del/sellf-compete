@@ -4,7 +4,7 @@ import type { ChannelReportEvidence, ChannelSourceResult, LocalCompetitor, Sourc
 import { channelOptions, type ChannelSelection } from './channel-selection';
 import { demandFromText, feedbackFromReviews, hasComparableProductName, hasMarketEvidence, marketAcceptsListing, MIN_VERIFIED_RIVALS, normalizedText, packFromLabel, productChannel, type DemandEvidence } from './competition-evidence';
 import { publicUrl } from './input-validation';
-import { enrichHepsiburadaReviews } from './hepsiburada-review-source';
+import { attachHepsiburadaRanks, enrichHepsiburadaReviews, joinHepsiburadaRanks, type SharedHepsiburadaRead } from './hepsiburada-review-source';
 import { mergeMarketplaceObservations } from './marketplace-competition-source';
 import { readCappedActor, ReportBudget, runCappedActor, type ActorRead } from './report-budget';
 import { discoverAllegroRanks, discoverSortedCategory, knownSortedCategory, n11CategoryPositions, pazaramaCategoryPositions } from './publisher-category';
@@ -420,11 +420,28 @@ function mapsLocations(rows: unknown[], market: AuditMarket, area: string, sourc
 }
 
 type ChannelCollection = { offers: WeeklyObservation[]; report: ChannelReportEvidence };
+export type WeeklyCategoryReads = Map<string,Promise<ActorRead>>;
 type ChannelRequest = {
   selection: ChannelSelection; market: AuditMarket; query: string; terms: string[]; links: string[];
   weekly: boolean; observedAt: Date; budget: ReportBudget; signal: AbortSignal; publisher?: ReportPublisher;
   priorRankUrls?: string[]; priorRivalUrls?: string[]; priorDirectoryUrls?: string[];
+  sharedHepsiburadaReviews?: Promise<SharedHepsiburadaRead>;
+  categoryReads?: WeeklyCategoryReads;
 };
+
+function sharedCategoryRead(request: ChannelRequest, channel: string, url: string, read: () => Promise<ActorRead>) {
+  const cache = request.weekly ? request.categoryReads : undefined;
+  if (!cache) return read();
+  const key = [competitionDay(request.observedAt.getTime()),request.market.code,channel,url].join('|');
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const pending = read();
+  cache.set(key,pending);
+  void pending.then(result => {
+    if (result.status !== 'rows' && cache.get(key) === pending) cache.delete(key);
+  });
+  return pending;
+}
 
 export async function collectChannelSources(input: ChannelRequest): Promise<ChannelCollection> {
   const { selection, market, query, terms, links, weekly, observedAt, budget, signal } = input;
@@ -495,8 +512,25 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
       offers = reportOffers(offers,marketplaceSourceOffers(channel,market,hydrated,observedAt)
         .filter(item => hasComparableProductName(item.name,terms)));
     }
-    if (channel === 'hepsiburada' && !weekly && offers.length && !signal.aborted) {
-      offers = await enrichHepsiburadaReviews(offers,links,budget,signal,attempts);
+    if (channel === 'hepsiburada' && offers.length && !signal.aborted) {
+      const reviews = enrichHepsiburadaReviews(offers,links,budget,signal,attempts,weekly,input.sharedHepsiburadaReviews);
+      const rank = !weekly && budget.remaining >= 0.079 && !offers.some(hasMarketEvidence) ? (async () => {
+        const known = knownSortedCategory(channel,input.priorRankUrls);
+        const category = known ? {url:known,attempt:undefined} : await discoverSortedCategory(channel,query,budget,signal);
+        if (category.attempt) attempts.push(category.attempt);
+        return category.url ? attachHepsiburadaRanks(offers,category.url,budget,signal,attempts) : [];
+      })() : [];
+      const [reviewed, ranked] = await Promise.all([reviews,rank]);
+      offers = reportOffers(reviewed,ranked);
+      if (weekly && input.sharedHepsiburadaReviews) {
+        const shared = (await input.sharedHepsiburadaReviews).category;
+        if (shared && shared.url === knownSortedCategory(channel,input.priorRankUrls)) {
+          const { matched,found } = joinHepsiburadaRanks(offers,shared.ranks);
+          attempts.push({source:'Hepsiburada · shared best sellers',status:found ? 'verified' : 'demand-unverified',
+            rows:shared.ranks.size,offers:found});
+          offers = matched;
+        }
+      }
     }
     if (channel === 'n11' && !signal.aborted && (rankedWeekly || !weekly) && !offers.some(hasMarketEvidence)) {
       const category = priorCategory ? {url:priorCategory,attempt:undefined} : await discoverSortedCategory(channel, query, budget, signal);
@@ -509,9 +543,9 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
           startUrls:urls.map(url => ({url})),includeReviews:true,scrapeDetails:true,
           maxItems:urls.length,maxItemsPerSource:1,maxConcurrency:3,
         },cap,budget,signal,weekly ? 18 : 31);
-        const ranking = readCappedActor(provider, {
+        const ranking = sharedCategoryRead(input,channel,category.url,() => readCappedActor(provider, {
           urls:[category.url], sort_by:'SALES_VOLUME', page:1, max_items_per_url:weekly ? 5 : 10,
-        }, weekly ? 0.025 : 0.049, budget, signal, weekly ? 22 : 25);
+        }, weekly ? 0.025 : 0.049, budget, signal, weekly ? 22 : 25));
         const prior = rankedWeekly ? [...new Set((input.priorRivalUrls ?? []).flatMap(value => {
           const url = https(value);
           return url && productChannel(url) === 'n11' ? [url] : [];
@@ -552,9 +586,9 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
         const provider = 'dodoflix~pazarama-scraper';
         // The lightweight first page preserves publisher order; product-detail requests complete out of order.
         const categoryItems = weekly ? 10 : 20;
-        const read = await readCappedActor(provider, {
+        const read = await sharedCategoryRead(input,channel,category.url,() => readCappedActor(provider, {
           startUrls:[{url:category.url}],sort:'cok-satanlar',scrapeDetails:false,maxItems:categoryItems,maxItemsPerSource:categoryItems,maxConcurrency:1,
-        },weekly ? 0.009 : 0.012,budget,signal,18);
+        },weekly ? 0.009 : 0.012,budget,signal,18));
         const positions = pazaramaCategoryPositions(category.url,read.rows);
         const ranked = marketplaceSourceOffers(channel,market,read.rows,observedAt).map(item => {
           const id = new URL(item.url).pathname.match(/-p-([\w-]+)\/?$/)?.[1]?.toLowerCase();

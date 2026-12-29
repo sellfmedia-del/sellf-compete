@@ -7,14 +7,16 @@ import type { BrandProduct } from './brand-catalog';
 import type { BrandDetails } from './brand-workspace';
 import { defaultChannelSelection, readChannelSelection, trendyolPreference, type ChannelSelection } from './channel-selection';
 import { ReportBudget, SINGLE_REPORT_USD, TAVILY_BASIC_USD, WEEKLY_ATTEMPT_USD } from './report-budget';
-import { channelMarketplaces, collectChannelSources, reportCurrency } from './verified-channel-sources';
+import { channelMarketplaces, collectChannelSources, reportCurrency, type WeeklyCategoryReads } from './verified-channel-sources';
 import type { ChannelReportEvidence, ChannelSourceResult, SourceAttempt } from './channel-report-evidence';
 import { canonicalUrl, type ProductObservation } from './arena-data';
 import { publicUrl } from './input-validation';
 import { AccessError } from './server-access';
 import { observeWeeklyProduct } from './weekly-product-source';
 import { recoverBoynerOffers, recoverPublisherProduct } from './structured-product-fallback';
+import { collectHepsiburadaReviewBatch, HEPSIBURADA_WEEKLY_BATCH_CENTS, hepsiburadaListing, type SharedHepsiburadaRead } from './hepsiburada-review-source';
 import type { ReportPublisher } from './publisher-retail-directory';
+import { knownSortedCategory } from './publisher-category';
 import { buildWeeklyReport, competitionDay, isPriorCompetitionPeriod, type WeeklyObservation, type WeeklyReport, type WeeklySetting, type WeeklyState } from './weekly-competition';
 
 export type CompetitionTarget = {
@@ -397,7 +399,9 @@ function sourceCoverageNote(sources: ChannelSourceResult[] = []) {
 
 export class CompetitionCoverageError extends Error {}
 
-export async function collectWeeklyReport(job: CompetitionTarget, onDemand = false, budget = new ReportBudget(onDemand ? SINGLE_REPORT_USD : WEEKLY_ATTEMPT_USD)): Promise<WeeklyReport> {
+export async function collectWeeklyReport(job: CompetitionTarget, onDemand = false,
+  budget = new ReportBudget(onDemand ? SINGLE_REPORT_USD : WEEKLY_ATTEMPT_USD),
+  sharedHepsiburadaReviews?: Promise<SharedHepsiburadaRead>, categoryReads?: WeeklyCategoryReads): Promise<WeeklyReport> {
   const market = findAuditMarket(job.market);
   if (!market) throw new CompetitionCoverageError('The product market could not be verified.');
   const startedAt = new Date();
@@ -459,6 +463,7 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
     priorRankUrls:previous?.competitors.flatMap(item => item.demand?.flatMap(evidence => evidence.kind === 'rank' && evidence.metric === 'bestselling' ? [evidence.url] : []) ?? []),
     priorRivalUrls:previous?.competitors.map(item => item.url),
     priorDirectoryUrls:previous?.channelEvidence?.locations?.filter(place => place.relationshipVerified).map(place => place.url),
+    sharedHepsiburadaReviews, categoryReads,
   }) : undefined;
   const onDemandCategory = needsCategory && onDemand ? await findTrendyolCategory(query, initialTerms, actorLinks, market, signal) : undefined;
   const category = knownCategory ?? onDemandCategory?.category ?? (categorySearch && scheduled
@@ -548,17 +553,69 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
     ...(additional ? { channelEvidence:additional.report } : {}) };
 }
 
-async function finishWeeklyJob(admin: SupabaseClient, job: WeeklyJob) {
+async function finishWeeklyJob(admin: SupabaseClient, job: WeeklyJob, categoryReads: WeeklyCategoryReads,
+  sharedHepsiburadaReviews?: Promise<SharedHepsiburadaRead>) {
   const claim = { p_brand_id: job.brand_id, p_url: job.product_url, p_week: job.week_start, p_claim: job.claim_id };
   const eligibility = await admin.rpc('compete_weekly_run_allowed', claim);
   if (eligibility.error) throw new Error('Weekly eligibility could not be confirmed.');
-  const report = eligibility.data === true ? await collectWeeklyReport(job).catch(cause => {
+  const report = eligibility.data === true ? await collectWeeklyReport(job,false,undefined,sharedHepsiburadaReviews,categoryReads).catch(cause => {
     console.warn('Weekly competition evidence unavailable', { reason: cause instanceof CompetitionCoverageError ? cause.message : 'Source request failed' });
     return null;
   }) : null;
   const { data, error } = await admin.rpc('compete_weekly_finish', { ...claim, p_report: report });
   if (error) throw new Error('Weekly report result could not be persisted.');
   return data === 'ready' && report?.phase === 'report';
+}
+
+type HepsiburadaTarget = {job: WeeklyJob; link: string};
+
+function readWeeklyHepsiburadaBatch(admin: SupabaseClient, entries: HepsiburadaTarget[], category?: string) {
+  return (async (): Promise<SharedHepsiburadaRead> => {
+    const signal = AbortSignal.timeout(56_000);
+    const active = (await Promise.all(entries.map(async ({job,link}) => {
+      const claim = {p_brand_id:job.brand_id,p_url:job.product_url,p_week:job.week_start,p_claim:job.claim_id};
+      const allowed = await admin.rpc('compete_weekly_run_allowed',claim).abortSignal(signal);
+      return !allowed.error && allowed.data === true ? [{claim,link}] : [];
+    }))).flat();
+    if (!active.length || signal.aborted) return {evidence:new Map(),attempts:[]};
+    return collectHepsiburadaReviewBatch(active.map(item => item.link),new ReportBudget(HEPSIBURADA_WEEKLY_BATCH_CENTS / 100),signal,admin,
+      async cents => {
+        const reserved = await admin.rpc('compete_weekly_reserve_sources',{
+          ...active[0].claim,p_cents:cents,
+        }).abortSignal(signal);
+        return reserved.error ? 'unconfigured' : reserved.data === true ? null : 'budget';
+      },category);
+  })().catch((): SharedHepsiburadaRead => ({evidence:new Map(),
+    attempts:[{source:'Hepsiburada · shared publisher reviews',status:'request-failed',rows:0,offers:0}]}));
+}
+
+function weeklyHepsiburadaSourceBatches(admin: SupabaseClient, jobs: WeeklyJob[]) {
+  const batches = new Map<string,Promise<SharedHepsiburadaRead>>();
+  if (!process.env.APIFY_API_TOKEN) return batches;
+  const byCategory = new Map<string | undefined,Map<string,HepsiburadaTarget[]>>();
+  for (const job of jobs) {
+    if (job.selection?.market !== 'TR' || !job.selection.channels.includes('hepsiburada')) continue;
+    const previous = job.previous_report?.market === 'TR' ? job.previous_report : undefined;
+    const sameListing = !previous?.sku || previous.sku === job.product.sku;
+    const links = [job.product_url, ...(job.alternateUrls ?? []), ...(sameListing ? previous?.competition?.ownOffers.map(item => item.url) ?? [] : [])];
+    const link = links.map(hepsiburadaListing).find(Boolean);
+    if (!link) continue;
+    const category = knownSortedCategory('hepsiburada',previous?.competitors.flatMap(item =>
+      item.demand?.flatMap(evidence => evidence.kind === 'rank' && evidence.metric === 'bestselling' ? [evidence.url] : []) ?? []));
+    const listings = byCategory.get(category) ?? new Map<string,HepsiburadaTarget[]>();
+    const key = canonicalUrl(link);
+    listings.set(key,[...(listings.get(key) ?? []),{job,link}]);
+    byCategory.set(category,listings);
+  }
+  for (const [category,listings] of byCategory) {
+    const groups = [...listings.values()];
+    for (let index = 0; index < groups.length; index += 2) {
+      const entries = groups.slice(index,index+2).flat();
+      const pending = readWeeklyHepsiburadaBatch(admin,entries,category);
+      for (const {job} of entries) batches.set(job.claim_id,pending);
+    }
+  }
+  return batches;
 }
 
 function arenaTrendyolReference(job: WeeklyJob, version: unknown, product: unknown): CompetitionTarget['trendyolReference'] {
@@ -647,12 +704,17 @@ export async function refreshWeeklyReports(admin: SupabaseClient) {
     }
   }
   await loadWeeklyArenaReferences(admin, arenaJobsByOwner);
+  const sourceBatches = weeklyHepsiburadaSourceBatches(admin,jobs);
+  const categoryReads: WeeklyCategoryReads = new Map();
   let ready = 0;
   let persistErrors = 0;
-  for (let offset = 0; offset < jobs.length; offset += 5) {
-    const outcomes = await Promise.allSettled(jobs.slice(offset, offset + 5).map(job => finishWeeklyJob(admin, job)));
+  const waveSize = sourceBatches.size ? 7 : 5;
+  for (let offset = 0; offset < jobs.length; offset += waveSize) {
+    const outcomes = await Promise.allSettled(jobs.slice(offset, offset + waveSize)
+      .map(job => finishWeeklyJob(admin,job,categoryReads,sourceBatches.get(job.claim_id))));
     ready += outcomes.filter(result => result.status === 'fulfilled' && result.value).length;
     persistErrors += outcomes.filter(result => result.status === 'rejected').length;
   }
+  await Promise.all(new Set(sourceBatches.values()));
   return { attempted: jobs.length, ready, incomplete: jobs.length - ready, persistErrors };
 }

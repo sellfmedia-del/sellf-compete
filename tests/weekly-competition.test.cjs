@@ -954,7 +954,7 @@ test('Pazarama keeps category rank and enriches only exact ranked products when 
   const { collectChannelSources } = require('../src/lib/verified-channel-sources.ts');
   const key = process.env.APIFY_API_TOKEN;
   const originalFetch = global.fetch;
-  const category = 'https://www.pazarama.com/camasir-makinesi-deterjanlari-k-K11020';
+  const category = 'https://www.pazarama.com/camasir-makinesi-deterjanlari-k-k11020';
   const first = 'https://www.pazarama.com/example-camasir-deterjani-p-8697713823051';
   const second = 'https://www.pazarama.com/another-camasir-deterjani-p-8697713839571';
   const observedAt = new Date('2026-12-29T07:19:00Z');
@@ -1200,10 +1200,12 @@ test('n11 weekly attaches native reviews to ranked URLs without switching seller
   const category = 'https://www.n11.com/supermarket/deterjan-ve-temizlik/tablet?srt=SALES_VOLUME';
   const path = '/urun/tablet-deterjan-102?magaza=original';
   const link = 'https://www.n11.com' + path;
+  let categoryRuns = 0;
   process.env.APIFY_API_TOKEN = 'fixture';
   global.fetch = async (url,init) => {
     const input = JSON.parse(init.body);
     if (new URL(url).pathname.includes('stealth_mode')) {
+      categoryRuns++;
       assert.equal(input.sort_by,'SALES_VOLUME');
       return Response.json([{url:path,from_url:category,category_id:123,category_names:['Temizlik','Tablet'],is_ad_bidding:false,
         name:'Tablet Deterjan',display_price_str:'100 TL',display_price:100,score:4.5,total_review_count:20,stock:3}]);
@@ -1217,19 +1219,98 @@ test('n11 weekly attaches native reviews to ranked URLs without switching seller
   };
   try {
     const budget = new ReportBudget(.03);
-    const result = await collectChannelSources({ selection:{market:'TR',channels:['n11'],locations:[]},market:findAuditMarket('TR'),
+    const request = { selection:{market:'TR',channels:['n11'],locations:[]},market:findAuditMarket('TR'),
       query:'tablet deterjan',terms:['tablet','deterjan'],links:[],weekly:true,observedAt:new Date('2026-12-29T07:19:00Z'),
-      priorRankUrls:[category],budget,signal:new AbortController().signal });
+      priorRankUrls:[category],budget,signal:new AbortController().signal,categoryReads:new Map() };
+    const result = await collectChannelSources(request);
     const [offer] = result.offers;
     assert.equal(offer.brand,'Brand');
     assert.equal(offer.demand[0].position,1);
     assert.deepEqual([offer.feedback.positive,offer.feedback.negative],[1,0]);
     assert.equal(budget.reserved,.029);
+    const secondBudget = new ReportBudget(.03);
+    const second = await collectChannelSources({...request,budget:secondBudget});
+    assert.equal(second.offers[0].demand[0].position,1);
+    assert.equal(categoryRuns,1);
+    assert.equal(secondBudget.reserved,.004);
   } finally {
     global.fetch = originalFetch;
     if (key === undefined) delete process.env.APIFY_API_TOKEN;
     else process.env.APIFY_API_TOKEN = key;
   }
+});
+
+test('Hepsiburada shares two exact product review samples, caches only aggregate evidence and skips spending for a cache hit', async () => {
+  const { collectHepsiburadaReviewBatch } = require('../src/lib/hepsiburada-review-source.ts');
+  const { ReportBudget } = require('../src/lib/report-budget.ts');
+  const originalFetch = global.fetch;
+  const originalToken = process.env.APIFY_API_TOKEN;
+  const items = ['ABC001','ABC002'].map(id=>`https://www.hepsiburada.com/karadut-ozu-p-HBCV${id}`);
+  const category = 'https://www.hepsiburada.com/aktar-urunleri-c-80461108?filtreler=aktarcesidi%3AKaradut&siralama=coksatan';
+  const samples = new Map();
+  const db = {
+    from() {return {select(){return this;},in(){return this;},gte(){return this;},lte(){return this;},
+      abortSignal:async()=>({data:[...samples.values()]})};},
+    rpc(_name,args) {
+      return {abortSignal:async()=>samples.set(args.p_key,{ listing_key:args.p_key,review_url:args.p_review_url,
+        observed_at:args.p_observed_at,feedback:args.p_feedback })};
+    },
+  };
+  let calls = 0;
+  process.env.APIFY_API_TOKEN = 'fixture';
+  global.fetch = async (uri,input) => {
+    assert.equal(new URL(uri).searchParams.get('maxTotalChargeUsd'),'0.071');
+    calls++;
+    const {urls} = JSON.parse(input.body);
+    assert.equal(urls.length,5);
+    return Response.json(urls.map(url=>{
+      if (url === category) return {url,final_url:url,status:'success',response_status:200,outputs:{cleaned_html:
+        '<h1>Karadut Aktar Ürünleri</h1><span class="horizontalSortingBar-current">Çok satanlar</span>' +
+        '<li class="productListContent-card" id="i0"><a class="productCardLink-module_productCardLink" href="/karadut-ozu-p-HBCVABC001">Karadut Özü</a></li>'}};
+      const low = new URL(url).searchParams.get('sirala') === 'star,asc';
+      const stars = '<div class="star"></div>'.repeat(low ? 1 : 5) + '<div class="outlinedStar"></div>'.repeat(low ? 4 : 0);
+      return {url,final_url:url,status:'success',response_status:200,outputs:{cleaned_html:
+        `<div class="paginationContentHolder"><div class="hermes-ReviewCard-module-fixture">${stars}<span style="text-align:start">${low ? 'Ambalaj hasarlı geldi' : 'Ürünün tadı çok iyi'}</span></div></div>`}};
+    }));
+  };
+  try {
+    const budget = new ReportBudget(.15);
+    const signal = new AbortController().signal;
+    const result = await collectHepsiburadaReviewBatch(items,budget,signal,db,async cents=>{assert.equal(cents,8);return null;},category);
+    assert.equal(result.evidence.size,2);
+    assert.equal(result.category.ranks.get(':HBCVABC001').position,1);
+    assert.equal(budget.reserved,.071);
+    assert.ok([...samples.values()].every(row=>row.feedback.positive === 1 && row.feedback.negative === 1));
+    const repeat = new ReportBudget(.15);
+    assert.equal((await collectHepsiburadaReviewBatch(items,repeat,signal,db,async()=>assert.fail('cache hit cannot reserve'))).evidence.size,2);
+    assert.equal(calls,1);
+    assert.equal(repeat.reserved,0);
+    for (const row of samples.values()) row.observed_at = new Date(Date.now()-24*60*60*1000).toISOString();
+    const expired = await collectHepsiburadaReviewBatch(items,new ReportBudget(.15),signal,db,async()=> 'budget');
+    assert.equal(expired.evidence.size,0);
+    assert.equal(expired.attempts[0].status,'budget');
+  } finally {
+    global.fetch = originalFetch;
+    if (originalToken === undefined) delete process.env.APIFY_API_TOKEN;
+    else process.env.APIFY_API_TOKEN = originalToken;
+  }
+});
+
+test('Hepsiburada category positions require the active publisher sort and exact listing identities', () => {
+  const {readHepsiburadaSalesRanks} = require('../src/lib/hepsiburada-review-source.ts');
+  const {mergeMarketplaceObservations} = require('../src/lib/marketplace-competition-source.ts');
+  const url = 'https://www.hepsiburada.com/aktar-urunleri-c-80461108?filtreler=aktarcesidi%3AKaradut&siralama=coksatan';
+  const card = (index,id,text='Karadut Özü') => `<li class="productListContent-fixture" id="i${index}"><a class="productCardLink-module_productCardLink" href="/karadut-ozu-p-HBCV${id}">${text}</a></li>`;
+  const markup = '<h1>Karadut Aktar Ürünleri</h1><span class="horizontalSortingBar-current">Çok satanlar</span>' +
+    card(0,'ABC1') + card(1,'SPONSOR','Sponsorlu') + card(2,'ABC2');
+  const row = {url,final_url:url,status:'success',response_status:200,outputs:{cleaned_html:markup}};
+  assert.deepEqual([...readHepsiburadaSalesRanks(row,url).values()].map(x=>x.position),[1,3]);
+  assert.equal(readHepsiburadaSalesRanks({...row,outputs:{cleaned_html:markup.replace('Çok satanlar','Önerilen sıralama')}},url).size,0);
+  assert.equal(readHepsiburadaSalesRanks({...row,final_url:url.replace('coksatan','onerilen')},url).size,0);
+  const product = {url:'https://www.hepsiburada.com/karadut-ozu-p-HBCVABC1'};
+  const balanced = {sampled:3,positive:1,negative:2,topics:[]};
+  assert.deepEqual(mergeMarketplaceObservations([{...product,feedback:balanced},
+    {...product,feedback:{sampled:10,positive:10,negative:0,topics:[]}}])[0].feedback,balanced);
 });
 
 test('published local currency symbols and Walmart badge suffixes are normalized without accepting search rank', () => {
@@ -1314,6 +1395,9 @@ test('publisher rankings accept only the active category sort and dated official
   const pazarama = 'https://www.pazarama.com/camasir-makinesi-deterjanlari-k-K11020';
   const pazar = id => ({ url:`https://www.pazarama.com/deterjan-p-${id}`,sourceQuery:pazarama,source:'category' });
   assert.equal(pazaramaCategoryPositions(pazarama,[pazar('111'),pazar('222')]).get('222').position,2);
+  const sorted = 'https://www.pazarama.com/camasir-makinesi-deterjanlari-k-k11020?siralama=cok-satanlar';
+  assert.equal(pazaramaCategoryPositions(sorted,[pazar('111')]).get('111').url,sorted);
+  assert.equal(pazaramaCategoryPositions(pazarama,[{...pazar('111'),sourceQuery:pazarama + '?siralama=artan-fiyat'}]).size,0);
   assert.equal(pazaramaCategoryPositions(pazarama,[{...pazar('111'),source:'search'}]).size,0);
 
   const published = `Aktualizacja rankingu: 28 grudnia 2026
