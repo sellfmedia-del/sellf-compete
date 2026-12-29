@@ -1,3 +1,4 @@
+import { canonicalUrl } from './arena-data';
 import type { LocalCompetitor, SourceAttempt } from './channel-report-evidence';
 import { normalizedText } from './competition-evidence';
 import { publicUrl } from './input-validation';
@@ -19,6 +20,9 @@ const streetPattern = /\b(cad(?:de(?:si)?)?|sok(?:ak)?|bulvar[iı]?|mah(?:allesi
 const postcodePattern = /\b[a-z]{1,2}\d[a-z\d]?\s+\d[a-z]{2}\b/;
 const addressWords = (text: string) => normalizedText(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const franchisePolicy = /\b(?:all |each )?(?:retail |store )?locations? (?:are|is) independently owned and operated by franchise(?:es| owners)\b/i;
+const branchFranchisePolicy = /\bthis (?:store|branch|location) is (?:independently )?owned and operated by (?:(?:an?|the) (?:(?:independent|proud) )?)?franchise(?:e| owner)(?:s)?\b/i;
+const franchisePolicyException = /\b(?:one or more|some|certain)\b[^.]{0,90}\b(?:company|corporate)[- ]owned\b/i;
+const directoryPageCost = 0.005;
 
 function isBranchPage(url: URL) {
   return /^locations\./.test(url.hostname) && /^\/[a-z]{2}\/[a-z0-9-]+\/\d+[a-z0-9-]+(?:\/[^/]+)?\/?$/i.test(url.pathname);
@@ -28,6 +32,7 @@ function onPublisher(value: string, website: string) {
   const url = publicUrl(value);
   const origin = publicUrl(website);
   if (!url?.startsWith('https:') || !origin?.startsWith('https:')) return false;
+  if (new URL(url).port || new URL(origin).port) return false;
   const host = new URL(url).hostname.replace(/^www\./, '');
   const domain = new URL(origin).hostname.replace(/^www\./, '');
   // A public suffix is not a publisher identity.
@@ -52,11 +57,15 @@ export function readOfficialRetailDirectory(page: Directory, publisher: ReportPu
   let pageRole = /^(?:magazalarimiz|our stores|our stockists|stockists)$/.test(title) ? title : '';
   const branch = new URL(page.url);
   const branchNumber = branch.pathname.split('/')[3]?.match(/^\d+/)?.[0];
-  const franchiseBranch = isBranchPage(branch) && !!branchNumber && [page.markdown, page.html ?? ''].some(value =>
-    franchisePolicy.test(value.slice(0, 180_000).replace(/<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|style)>/gi,' ').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ')));
-  if (franchiseBranch && channels.includes('franchise') && page.html) {
-    const addressLines = [...page.html.slice(0,180_000).matchAll(/<div class="address-line">([^]*?)<\/div>/gi)]
-      .map(match => match[1].replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').replace(/\s+,/g,',').trim());
+  const branchHtml = isBranchPage(branch) && channels.includes('franchise') ?
+    page.html?.slice(0,600_000).replace(/<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|style)>/gi,' ') : undefined;
+  const publishedPolicy = [page.markdown.slice(0,100_000), branchHtml ?? ''].join(' ')
+    .replace(/<[^>]+>/g,' ').replace(/\s+/g,' ');
+  const franchiseBranch = isBranchPage(branch) && !!branchNumber &&
+    (branchFranchisePolicy.test(publishedPolicy) || franchisePolicy.test(publishedPolicy) && !franchisePolicyException.test(publishedPolicy));
+  if (franchiseBranch && channels.includes('franchise') && branchHtml) {
+    const addressLines = [...branchHtml.matchAll(/<div class="address-line">([^]*?)<\/div>/gi)]
+      .map(match => match[1].replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').replace(/\s+,/g,',').trim()).filter(Boolean);
     const start = addressLines.findIndex(line => addressWords(line).split(' ')[0] === branchNumber);
     const address = start < 0 ? [] : addressLines.slice(start,start + 3);
     const area = locations.map(value => value.split(' · ')[0]).find(city => address.slice(1).some(line =>
@@ -116,7 +125,7 @@ export function readOfficialRetailDirectory(page: Directory, publisher: ReportPu
 }
 
 export async function lookupPublisherDirectory(publisher: ReportPublisher | undefined, channels: string[], locations: string[],
-  observedAt: Date, budget: ReportBudget, signal: AbortSignal, weekly: boolean) {
+  observedAt: Date, budget: ReportBudget, signal: AbortSignal, weekly: boolean, priorDirectoryUrls: string[] = []) {
   const places: LocalCompetitor[] = [];
   const attempts: SourceAttempt[] = [];
   const website = publisher && publicUrl(publisher.website);
@@ -124,12 +133,53 @@ export async function lookupPublisherDirectory(publisher: ReportPublisher | unde
 
   const domain = new URL(website).hostname.replace(/^www\./, '');
   const source = 'Official retail directory';
-  const note = (status: SourceAttempt['status'], rows = 0, offers = 0, httpStatus?: number) =>
-    attempts.push({ source, status, rows, offers, ...(httpStatus ? {httpStatus} : {}) });
+  const note = (status: SourceAttempt['status'], rows = 0, offers = 0, httpStatus?: number, provider = source) =>
+    attempts.push({ source:provider, status, rows, offers, ...(httpStatus ? {httpStatus} : {}) });
+  const exact = [website, ...priorDirectoryUrls].flatMap(value => directoryUrl(value,publisher) ?? [])
+    .filter((url,index,all) => all.findIndex(candidate => canonicalUrl(candidate) === canonicalUrl(url)) === index).slice(0,3);
+  const needsHtml = (url: string) => channels.includes('franchise') && isBranchPage(new URL(url));
+  const readPublisherPage = async (url: string, findDirectory = false): Promise<Directory | undefined> => {
+    const provider = findDirectory ? 'apify~rag-web-browser · publisher navigation' : 'apify~rag-web-browser · official retail page';
+    const html = needsHtml(url) && !findDirectory;
+    const read = await readCappedActor('apify~rag-web-browser',{
+      query:url,maxResults:1,outputFormats:html ? ['markdown','html'] : ['markdown'],
+      scrapingTool:'raw-http',maxRequestRetries:0,proxyConfiguration:{useApifyProxy:false},
+      ...(html || findDirectory ? {removeElementsCssSelector:'script, style, noscript'} : {}),
+    },html ? 0.006 : directoryPageCost,budget,signal,findDirectory ? 13 : 18);
+    if (read.status !== 'rows') { note(read.status,0,0,read.httpStatus,provider); return undefined; }
+    const row = (read.rows as {crawl?: {httpStatusCode?: number}; metadata?: {url?: string}; markdown?: string; html?: string}[])
+      .find(item => canonicalUrl(item?.metadata?.url) === canonicalUrl(url));
+    const status = row?.crawl?.httpStatusCode;
+    if (status !== 200) { note('request-failed',read.rows.length,0,status,provider); return undefined; }
+    if (typeof row?.markdown !== 'string') { note('unparsed',read.rows.length,0,status,provider); return undefined; }
+    return {url,markdown:row.markdown,html:row.html};
+  };
+  const readExact = async (url: string) => {
+    const page = await readPublisherPage(url);
+    if (!page) return [];
+    const found = readOfficialRetailDirectory(page,publisher,channels,locations,observedAt);
+    note(found.length ? 'verified' : 'relation-unverified',1,found.length,200,'apify~rag-web-browser · official retail page');
+    return found;
+  };
+  const coversSelection = () => channels.every(channel => locations.every(location => places.some(place =>
+    place.sourceChannel === channel && addressWords(place.area) === addressWords(location.split(' · ')[0]))));
   try {
     let pages: Directory[] = [];
-    if (directoryUrl(website, publisher)) pages = [{ url:website,markdown:'' }];
-    else {
+    if (!exact.length && budget.remaining >= 2 * directoryPageCost) {
+      const home = await readPublisherPage(website,true);
+      if (home) {
+        const urls = [...home.markdown.slice(0,100_000).matchAll(/\]\((https:\/\/[^ )]+)\)/gi)].flatMap(link => {
+          const url = directoryUrl(link[1],publisher);
+          return url && !new URL(url).hash ? [url] : [];
+        });
+        exact.push(...urls.filter((url,index) => urls.findIndex(candidate => canonicalUrl(candidate) === canonicalUrl(url)) === index).slice(0,2));
+        note(exact.length ? 'relation-unverified' : 'no-comparable-offers',1,0,200,'apify~rag-web-browser · publisher navigation');
+      }
+    }
+    places.push(...(await Promise.all(exact.map(readExact))).flat());
+    if (coversSelection()) return { places, attempts };
+
+    if (!directoryUrl(website, publisher)) {
       const key = process.env.TAVILY_API_KEY;
       if (!key) { note('unconfigured'); return { places, attempts }; }
       if (!budget.reserve(TAVILY_BASIC_USD)) { note('budget'); return { places, attempts }; }
@@ -144,40 +194,32 @@ export async function lookupPublisherDirectory(publisher: ReportPublisher | unde
       pages = payload.results.flatMap((item: {url?: unknown; raw_content?: unknown}) => {
         const url = directoryUrl(item?.url, publisher);
         return url ? [{ url, markdown:typeof item.raw_content === 'string' ? item.raw_content : '' }] : [];
-      }).slice(0, 3);
+      }).filter((page: Directory) => !exact.some(url => canonicalUrl(url) === canonicalUrl(page.url))).slice(0, 3);
     }
 
     for (const page of pages) places.push(...readOfficialRetailDirectory(page,publisher,channels,locations,observedAt));
-    const exactFranchise = pages.find(page => channels.includes('franchise') && isBranchPage(new URL(page.url)));
+    const exactFranchise = pages.find(page => needsHtml(page.url));
     const missingFranchise = exactFranchise && !places.some(place => place.sourceChannel === 'franchise');
     if ((missingFranchise || !weekly && !places.length) && pages.length && !signal.aborted) {
       const page = missingFranchise ? exactFranchise : pages[0];
-      const attempt = await readCappedActor('apify~rag-web-browser', {
-        query:page.url, maxResults:1, outputFormats:missingFranchise ? ['markdown','html'] : ['markdown'],
-        scrapingTool:'raw-http', maxRequestRetries:1,
-      }, 0.01, budget, signal, 17);
-      if (attempt.status !== 'rows') note(attempt.status);
-      else for (const item of attempt.rows as { crawl?: {httpStatusCode?: number}; metadata?: {url?: string}; markdown?: string; html?: string }[]) {
-        const status = item?.crawl?.httpStatusCode;
-        if (status !== 200 || typeof item.markdown !== 'string' || !directoryUrl(item.metadata?.url, publisher)) {
-          note('request-failed',0,0,status);
-        } else places.push(...readOfficialRetailDirectory({url:item.metadata!.url!, markdown:item.markdown, html:item.html},publisher,channels,locations,observedAt));
-      }
+      places.push(...await readExact(page.url));
     }
-    if (!places.length && !weekly && pages.length && !signal.aborted && budget.remaining >= 0.071) {
-      const page = pages[0];
+    const fallbackUrl = pages[0]?.url ?? exact[0];
+    if (!places.length && !weekly && fallbackUrl && !signal.aborted && budget.remaining >= 0.071) {
       const attempt = await readCappedActor('shelvick~smart-page-fetcher',{
-        urls:[page.url],basic:'true',js:'auto',stealth:'false',outputs:['markdown'],runtime_budget_ms:30000,
+        urls:[fallbackUrl],basic:'true',js:'auto',stealth:'false',outputs:['markdown'],runtime_budget_ms:30000,
       },0.071,budget,signal,34);
       for (const item of attempt.rows as {status?: string; response_status?: number; final_url?: string; outputs?: {markdown?: string} }[]) {
         const url = directoryUrl(item?.final_url, publisher);
-        if (item?.status === 'success' && item.response_status === 200 && url && typeof item.outputs?.markdown === 'string') {
+        if (item?.status === 'success' && item.response_status === 200 && url &&
+          canonicalUrl(url) === canonicalUrl(fallbackUrl) && typeof item.outputs?.markdown === 'string') {
           places.push(...readOfficialRetailDirectory({url,markdown:item.outputs.markdown},publisher,channels,locations,observedAt));
         } else note('request-failed',0,0,item?.response_status);
       }
       if (attempt.status !== 'rows') note(attempt.status);
     }
-    note(places.length ? 'verified' : pages.length ? 'relation-unverified' : 'no-comparable-offers', pages.length, places.length);
+    if (pages.length) note(places.length ? 'verified' : 'relation-unverified', pages.length, places.length);
+    else if (!exact.length) note('no-comparable-offers');
   } catch {
     note(signal.aborted ? 'cancelled' : 'request-failed');
   }

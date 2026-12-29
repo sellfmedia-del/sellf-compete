@@ -423,7 +423,7 @@ type ChannelCollection = { offers: WeeklyObservation[]; report: ChannelReportEvi
 type ChannelRequest = {
   selection: ChannelSelection; market: AuditMarket; query: string; terms: string[]; links: string[];
   weekly: boolean; observedAt: Date; budget: ReportBudget; signal: AbortSignal; publisher?: ReportPublisher;
-  priorRankUrls?: string[]; priorRivalUrls?: string[];
+  priorRankUrls?: string[]; priorRivalUrls?: string[]; priorDirectoryUrls?: string[];
 };
 
 export async function collectChannelSources(input: ChannelRequest): Promise<ChannelCollection> {
@@ -650,12 +650,13 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
     return { channel, status, places, attempts };
   });
   const primary = demandChannels.map(fetchChannel);
+  const directoryRead = lookupPublisherDirectory(input.publisher, offline, selection.locations, observedAt, budget, signal, weekly,
+    input.priorDirectoryUrls);
   // When both kinds are selected and the weekly budget only admits one extra source,
   // alternate local lookups and offer lookups across weeks.
   const earlyMaps = offline.length && weekly && week % 2 === 0 ? maps() : null;
   const online = [...primary, ...otherChannels.map(fetchChannel)];
   const mapReads = earlyMaps ?? maps();
-  const directoryRead = lookupPublisherDirectory(input.publisher, offline, selection.locations, observedAt, budget, signal, weekly);
   const [results, localResults, directory] = await Promise.all([Promise.all(online), Promise.all(mapReads), directoryRead]);
   const locations = [...directory.places, ...localResults.flatMap(result => result.places)]
     .filter((item, index, all) => all.findIndex(place => normalizedText(place.name) === normalizedText(item.name) &&

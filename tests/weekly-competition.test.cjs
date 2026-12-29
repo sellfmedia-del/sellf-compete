@@ -1416,4 +1416,74 @@ Kocatepe Mah. Ankara Cad. No:10 Ankara`};
     .map(location => [location.location,location.sourceChannel]),[['3915 W Davis St, Ste 130, Conroe, TX 77304','franchise']]);
   assert.deepEqual(readOfficialRetailDirectory(franchise,publisher,['franchise'],['Dallas'],time),[]);
   assert.deepEqual(readOfficialRetailDirectory({...franchise,html:franchise.html.split('<p>')[0]},publisher,['franchise'],['Conroe'],time),[]);
+  assert.equal(readOfficialRetailDirectory({...franchise,html:'<script>' + ' '.repeat(250000) + '</script>' + franchise.html},
+    publisher,['franchise'],['Conroe'],time).length,1);
+  const mixedOwnership = {...franchise,html:franchise.html.replace('franchisees.', 'franchisees, although some may be company-owned.')};
+  assert.deepEqual(readOfficialRetailDirectory(mixedOwnership,publisher,['franchise'],['Conroe'],time),[]);
+  assert.equal(readOfficialRetailDirectory({...mixedOwnership,html:mixedOwnership.html +
+    '<p>This location is independently owned and operated by an independent franchisee.</p>'},
+    publisher,['franchise'],['Conroe'],time).length,1);
+});
+
+test('weekly directory refresh reads current official addresses without a search key and rejects other sites', async () => {
+  const { lookupPublisherDirectory } = require('../src/lib/publisher-retail-directory.ts');
+  const { ReportBudget } = require('../src/lib/report-budget.ts');
+  const oldActor = process.env.APIFY_API_TOKEN;
+  const oldSearch = process.env.TAVILY_API_KEY;
+  const originalFetch = global.fetch;
+  process.env.APIFY_API_TOKEN = 'fixture';
+  delete process.env.TAVILY_API_KEY;
+  const publisher = {name:'Example',website:'https://www.brand.com'};
+  const link = 'https://www.brand.com/bayilerimiz';
+  const time = new Date('2026-12-29T11:00:00Z');
+  const seen = [];
+  global.fetch = async (url,init) => {
+    assert.ok(new URL(url).pathname.includes('apify~rag-web-browser'));
+    assert.equal(new URL(url).searchParams.get('maxTotalChargeUsd'),'0.005');
+    const {query} = JSON.parse(init.body);
+    seen.push(query);
+    return Response.json([{metadata:{url:query},crawl:{httpStatusCode:200},
+      markdown:'# Yetkili Satış Noktalarımız\n### Yeni Bayi\nSanayi Mah. Meşe Cad. No:7 İstanbul'}]);
+  };
+  try {
+    const budget = new ReportBudget(.03);
+    const prior = [link,link + '/','https://other.com/bayilerimiz','https://www.brand.com:8443/bayilerimiz'];
+    const result = await lookupPublisherDirectory(publisher,['dealer'],['İstanbul'],time,budget,new AbortController().signal,true,prior);
+    assert.deepEqual(seen,[link]);
+    assert.equal(budget.reserved,.005);
+    assert.equal(result.places.length,1);
+    assert.equal(result.places[0].observedAt,time.toISOString());
+    assert.equal(result.places[0].relationshipVerified,true);
+    assert.equal(result.attempts[0].status,'verified');
+
+    seen.length = 0;
+    const fetchDirectory = global.fetch;
+    const home = new URL(publisher.website).href;
+    global.fetch = async (url,init) => {
+      const {query} = JSON.parse(init.body);
+      if (query !== home) return fetchDirectory(url,init);
+      seen.push(query);
+      return Response.json([{metadata:{url:query},crawl:{httpStatusCode:200},markdown:
+        `[Yetkili satıcılar](${link}) [Başka şirket](https://other.com/bayilerimiz)`}]);
+    };
+    const firstBudget = new ReportBudget(.03);
+    const first = await lookupPublisherDirectory(publisher,['dealer'],['İstanbul'],time,firstBudget,
+      new AbortController().signal,true);
+    assert.deepEqual(seen,[home,link]);
+    assert.equal(firstBudget.reserved,.01);
+    assert.equal(first.places[0].relationshipVerified,true);
+
+    global.fetch = async () => Response.json([{metadata:{url:'https://www.brand.com/magazalarimiz'},crawl:{httpStatusCode:200},
+      markdown:'# Yetkili Satış Noktalarımız\n### Yanlış Adres\nSanayi Mah. Meşe Cad. No:7 İstanbul'}]);
+    const redirected = await lookupPublisherDirectory({...publisher,website:link},['dealer'],['İstanbul'],time,
+      new ReportBudget(.03),new AbortController().signal,true);
+    assert.deepEqual(redirected.places,[]);
+    assert.equal(redirected.attempts[0].status,'request-failed');
+  } finally {
+    global.fetch = originalFetch;
+    if (oldActor === undefined) delete process.env.APIFY_API_TOKEN;
+    else process.env.APIFY_API_TOKEN = oldActor;
+    if (oldSearch === undefined) delete process.env.TAVILY_API_KEY;
+    else process.env.TAVILY_API_KEY = oldSearch;
+  }
 });
