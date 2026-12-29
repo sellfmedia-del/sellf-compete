@@ -457,6 +457,7 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
   const extra = selection ? collectChannelSources({ selection, market, query, terms:initialTerms,
     links:ownedLinks, weekly:!onDemand, observedAt:startedAt, budget, signal, publisher:job.publisher,
     priorRankUrls:previous?.competitors.flatMap(item => item.demand?.flatMap(evidence => evidence.kind === 'rank' && evidence.metric === 'bestselling' ? [evidence.url] : []) ?? []),
+    priorRivalUrls:previous?.competitors.map(item => item.url),
   }) : undefined;
   const onDemandCategory = needsCategory && onDemand ? await findTrendyolCategory(query, initialTerms, actorLinks, market, signal) : undefined;
   const category = knownCategory ?? onDemandCategory?.category ?? (categorySearch && scheduled

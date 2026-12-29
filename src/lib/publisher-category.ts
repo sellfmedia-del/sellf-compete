@@ -165,7 +165,7 @@ export function readAllegroRankPage(rawUrl: string, markdown: string, now: Date)
 }
 
 export async function discoverAllegroRanks(query: string, now: Date, budget: ReportBudget, signal: AbortSignal) {
-  const source = 'Tavily · Allegro ranking';
+  let source = 'Tavily · Allegro ranking';
   const failure = (status: SourceAttempt['status'], httpStatus?: number) => ({
     listings:[], attempt:{ source,status,rows:0,offers:0,...(httpStatus ? {httpStatus} : {}) } satisfies SourceAttempt,
   });
@@ -182,9 +182,27 @@ export async function discoverAllegroRanks(query: string, now: Date, budget: Rep
     if (!response.ok) return failure('request-failed',response.status);
     const payload = await response.json().catch(() => null);
     if (!Array.isArray(payload?.results)) return failure('invalid-response');
-    const listings: ReturnType<typeof readAllegroRankPage> = payload.results.flatMap((item: {url?: string; raw_content?: string}) =>
+    let listings: ReturnType<typeof readAllegroRankPage> = payload.results.flatMap((item: {url?: string; raw_content?: string}) =>
       typeof item?.url === 'string' && typeof item.raw_content === 'string' ? readAllegroRankPage(item.url,item.raw_content,now) : []);
-    return { listings,attempt:{ source,status:listings.length ? 'verified' : payload.results.length ? 'demand-unverified' : 'empty',
-      rows:payload.results.length,offers:listings.length } satisfies SourceAttempt };
+    const urls = [...new Set<string>(payload.results.flatMap((item: {url?: string}) => allegroRankPage(item?.url) ?? []))].slice(0,3);
+    let rows = payload.results.length;
+    if (!listings.length && urls.length && !signal.aborted && budget.reserve(TAVILY_BASIC_USD)) {
+      source = 'Tavily · Allegro ranking extraction';
+      const extracted = await fetch('https://api.tavily.com/extract',{
+        method:'POST',headers:{Authorization:'Bearer ' + key,'Content-Type':'application/json'},redirect:'error',signal,
+        body:JSON.stringify({ urls,extract_depth:'basic',include_images:false,format:'markdown',timeout:12 }),
+      });
+      if (!extracted.ok) return failure('request-failed',extracted.status);
+      const result = await extracted.json().catch(() => null);
+      if (!Array.isArray(result?.results)) return failure('invalid-response');
+      rows = result.results.length;
+      if (!rows && result.failed_results?.length) return failure('request-failed');
+      listings = result.results.flatMap((item: {url?: string; raw_content?: string}) => {
+        const url = allegroRankPage(item?.url);
+        return url && urls.includes(url) && typeof item.raw_content === 'string' ? readAllegroRankPage(url,item.raw_content,now) : [];
+      });
+    }
+    return { listings,attempt:{ source,status:listings.length ? 'verified' : rows ? 'demand-unverified' : 'empty',
+      rows,offers:listings.length } satisfies SourceAttempt };
   } catch { return failure(signal.aborted ? 'cancelled' : 'request-failed'); }
 }

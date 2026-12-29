@@ -1027,6 +1027,132 @@ test('Amazon reviews must come from the selected marketplace and verified produc
   }
 });
 
+test('Walmart joins published sales, brand and both review samples by the exact variant within a weekly budget', async () => {
+  const { findAuditMarket } = require('../src/lib/audit-markets.ts');
+  const { ReportBudget } = require('../src/lib/report-budget.ts');
+  const { collectChannelSources } = require('../src/lib/verified-channel-sources.ts');
+  const key = process.env.APIFY_API_TOKEN;
+  const originalFetch = global.fetch;
+  const ids = ['1101','1102','1103','1104','1105'];
+  const urlFor = id => `https://www.walmart.com/ip/dish-soap/${id}`;
+  process.env.APIFY_API_TOKEN = 'fixture';
+  global.fetch = async (url,init) => {
+    if (new URL(url).pathname.includes('tortuga~walmart')) return Response.json(ids.map(usItemId => ({
+      usItemId,url:urlFor(usItemId),name:'Dish Soap',price:10,currency:'USD',inStock:true,rating:4.5,reviewCount:50,
+      badges:['2K+ bought since yesterday','Rollback'],
+    })));
+    const input = JSON.parse(init.body);
+    assert.deepEqual(input.startUrls,ids);
+    assert.equal(input.includeReviewerNames,false);
+    const low = input.stars[0] === '1';
+    return Response.json(ids.flatMap(id => {
+      const base = {status:'ok',country:'US',product_id:id,product_url:urlFor(id)};
+      return [
+        { ...base,record_type:'product',brand:low ? `Brand ${id}` : null },
+        { ...base,record_type:'review',reviewed_item_id:id,rating:low ? 1 : 5,text:low ? 'The bottle leaked in transit' : 'Good cleaning quality' },
+        { ...base,record_type:'review',reviewed_item_id:'9999',rating:1,text:'This different size arrived damaged' },
+      ];
+    }));
+  };
+  try {
+    const budget = new ReportBudget(.03);
+    const result = await collectChannelSources({ selection:{market:'US',channels:['walmart-marketplace'],locations:[]},market:findAuditMarket('US'),
+      query:'dish soap',terms:['dish','soap'],links:[],weekly:true,observedAt:new Date('2026-12-29T07:19:00Z'),budget,signal:new AbortController().signal });
+    assert.equal(result.report.sources[0].verified,5);
+    assert.equal(budget.reserved,.028);
+    for (const [index,offer] of result.offers.entries()) {
+      assert.equal(offer.brand,`Brand ${ids[index]}`);
+      assert.equal(offer.demand[0].units,2000);
+      assert.deepEqual([offer.feedback.positive,offer.feedback.negative],[1,1]);
+      assert.deepEqual(offer.promotions,['Rollback']);
+    }
+  } finally {
+    global.fetch = originalFetch;
+    if (key === undefined) delete process.env.APIFY_API_TOKEN;
+    else process.env.APIFY_API_TOKEN = key;
+  }
+});
+
+test('the Benelux Amazon source rejects reviews of another variant and marketplace', async () => {
+  const { findAuditMarket } = require('../src/lib/audit-markets.ts');
+  const { ReportBudget } = require('../src/lib/report-budget.ts');
+  const { collectChannelSources } = require('../src/lib/verified-channel-sources.ts');
+  const key = process.env.APIFY_API_TOKEN;
+  const originalFetch = global.fetch;
+  const asin = 'B012345678';
+  const host = 'amazon.nl';
+  const product = `https://www.${host}/dp/${asin}`;
+  const reviews = `https://www.${host}/product-reviews/${asin}?formatType=current_format`;
+  process.env.APIFY_API_TOKEN = 'fixture';
+  global.fetch = async (url,init) => {
+    if (!new URL(url).pathname.includes('delicious_zebu')) return Response.json([{
+      asin,url:product,title:'USB charger',brand:'Example',price:{value:28,currency:'EUR'},inStock:true,rating:4.5,reviewCount:50,
+    }]);
+    const input = JSON.parse(init.body);
+    assert.deepEqual(input.ASIN_or_URL,[product]);
+    assert.equal(input.variant_scope,'current_variant');
+    assert.equal(input.country,'Netherlands (Nederland)');
+    const exact = { ASIN:asin,VariantASIN:asin,ProductLink:product,PageUrl:reviews,ReviewScore:'5.0',ReviewContent:'The charging quality is good' };
+    return Response.json([
+      exact,
+      { ...exact,VariantASIN:'B987654321',ReviewScore:'1.0',ReviewContent:'Ambalaj parçalanmış geldi' },
+      { ...exact,PageUrl:reviews.replace(host,'amazon.de'),ReviewScore:'1.0',ReviewContent:'The speed is poor' },
+    ]);
+  };
+  try {
+    const budget = new ReportBudget(.60);
+    const result = await collectChannelSources({ selection:{market:'NL',channels:[host],locations:[]},market:findAuditMarket('NL'),
+      query:'usb charger',terms:['usb','charger'],links:[],weekly:false,observedAt:new Date('2026-12-29T07:19:00Z'),budget,signal:new AbortController().signal });
+    assert.deepEqual([result.offers[0].feedback.positive,result.offers[0].feedback.negative],[1,0]);
+    assert.equal(result.report.sources[0].attempts.filter(item => item.source.startsWith('delicious_zebu')).length,2);
+  } finally {
+    global.fetch = originalFetch;
+    if (key === undefined) delete process.env.APIFY_API_TOKEN;
+    else process.env.APIFY_API_TOKEN = key;
+  }
+});
+
+test('n11 weekly attaches native reviews to ranked URLs without switching sellers', async () => {
+  const { findAuditMarket } = require('../src/lib/audit-markets.ts');
+  const { ReportBudget } = require('../src/lib/report-budget.ts');
+  const { collectChannelSources } = require('../src/lib/verified-channel-sources.ts');
+  const key = process.env.APIFY_API_TOKEN;
+  const originalFetch = global.fetch;
+  const category = 'https://www.n11.com/supermarket/deterjan-ve-temizlik/tablet?srt=SALES_VOLUME';
+  const path = '/urun/tablet-deterjan-102?magaza=original';
+  const link = 'https://www.n11.com' + path;
+  process.env.APIFY_API_TOKEN = 'fixture';
+  global.fetch = async (url,init) => {
+    const input = JSON.parse(init.body);
+    if (new URL(url).pathname.includes('stealth_mode')) {
+      assert.equal(input.sort_by,'SALES_VOLUME');
+      return Response.json([{url:path,from_url:category,category_id:123,category_names:['Temizlik','Tablet'],is_ad_bidding:false,
+        name:'Tablet Deterjan',display_price_str:'100 TL',display_price:100,score:4.5,total_review_count:20,stock:3}]);
+    }
+    assert.deepEqual(input.startUrls,[{url:link}]);
+    const product = { url:link,source:link,name:'Tablet Deterjan',brand:'Brand',price:100,currency:'TRY',rating:4.5,reviewCount:20,inStock:true };
+    return Response.json([
+      { ...product,source:link.replace('original','different'),reviews:[{rating:1,text:'Ambalaj parçalanmış geldi'}] },
+      { ...product,reviews:[{rating:5,text:'Temizleme kalitesi çok iyi'}] },
+    ]);
+  };
+  try {
+    const budget = new ReportBudget(.03);
+    const result = await collectChannelSources({ selection:{market:'TR',channels:['n11'],locations:[]},market:findAuditMarket('TR'),
+      query:'tablet deterjan',terms:['tablet','deterjan'],links:[],weekly:true,observedAt:new Date('2026-12-29T07:19:00Z'),
+      priorRankUrls:[category],budget,signal:new AbortController().signal });
+    const [offer] = result.offers;
+    assert.equal(offer.brand,'Brand');
+    assert.equal(offer.demand[0].position,1);
+    assert.deepEqual([offer.feedback.positive,offer.feedback.negative],[1,0]);
+    assert.equal(budget.reserved,.029);
+  } finally {
+    global.fetch = originalFetch;
+    if (key === undefined) delete process.env.APIFY_API_TOKEN;
+    else process.env.APIFY_API_TOKEN = key;
+  }
+});
+
 test('published local currency symbols and Walmart badge suffixes are normalized without accepting search rank', () => {
   const { findAuditMarket } = require('../src/lib/audit-markets.ts');
   const { marketplaceSourceOffers } = require('../src/lib/verified-channel-sources.ts');
@@ -1123,6 +1249,36 @@ test('publisher rankings accept only the active category sort and dated official
     .map(entry=>entry.evidence.position),[1,2]);
   assert.deepEqual(readAllegroRankPage('https://allegro.pl/ranking/detergenty',published.replace('28 grudnia','14 grudnia'),clock),[]);
   assert.deepEqual(readAllegroRankPage('https://allegro.pl/listing?order=qd',published,clock),[]);
+});
+
+test('Allegro re-reads discovered official ranks when cached search content is stale', async () => {
+  const { discoverAllegroRanks } = require('../src/lib/publisher-category.ts');
+  const { ReportBudget } = require('../src/lib/report-budget.ts');
+  const key = process.env.TAVILY_API_KEY;
+  const originalFetch = global.fetch;
+  const rankUrl = 'https://allegro.pl/ranking/detergenty';
+  const markdown = day => `Aktualizacja rankingu: ${day} grudnia 2026\n## Najczęściej kupowane produkty\n### 1. [Na podstawie sprzedaży](https://allegro.pl/oferta/detergent-100001)`;
+  process.env.TAVILY_API_KEY = 'fixture';
+  global.fetch = async (url,init) => {
+    const body = JSON.parse(init.body);
+    if (new URL(url).pathname === '/search') return Response.json({ results:[
+      {url:rankUrl,raw_content:markdown(20)}, {url:'https://example.com/ranking/detergenty',raw_content:markdown(29)},
+    ] });
+    assert.deepEqual(body.urls,[rankUrl]);
+    assert.equal(body.extract_depth,'basic');
+    return Response.json({results:[{url:rankUrl,raw_content:markdown(29)}]});
+  };
+  try {
+    const budget = new ReportBudget(.03);
+    const result = await discoverAllegroRanks('detergenty',new Date('2026-12-29T10:00:00Z'),budget,new AbortController().signal);
+    assert.equal(result.listings[0].evidence.position,1);
+    assert.equal(result.attempt.status,'verified');
+    assert.equal(budget.reserved,.016);
+  } finally {
+    global.fetch = originalFetch;
+    if (key === undefined) delete process.env.TAVILY_API_KEY;
+    else process.env.TAVILY_API_KEY = key;
+  }
 });
 
 test('publisher product fallbacks use exact variants and publisher directories use explicit affiliations', () => {

@@ -59,7 +59,8 @@ export function canonicalUrl(value: unknown): string {
     url.searchParams.sort();
     const host = url.hostname.toLowerCase().replace(/^www\./, '');
     const productId = (host === 'trendyol.com' || host.endsWith('.trendyol.com')) ? url.pathname.match(/-p-(\d+)/)?.[1]
-      : /(^|\.)amazon\./.test(host) ? url.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i)?.[1] : null;
+      : /(^|\.)amazon\./.test(host) ? url.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i)?.[1]
+      : host === 'walmart.com' ? url.pathname.match(/^\/ip\/(?:[^/]+\/)?(\d+)\/?$/)?.[1] : null;
     return `${host}${productId ? `/product/${productId.toUpperCase()}` : url.pathname.replace(/\/$/, '')}${url.search}`;
   } catch { return ''; }
 }

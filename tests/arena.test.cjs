@@ -18,6 +18,8 @@ for (const [value, expected] of [['1.299,90 TL',1299.9],['$1,299.90',1299.9],['1
 test('product identity survives title slug and tracking changes', () => {
   assert.equal(data.canonicalUrl('https://www.trendyol.com/a/old-name-p-123?utm_source=x'),data.canonicalUrl('https://trendyol.com/b/new-name-p-123'));
   assert.equal(data.canonicalUrl('https://www.amazon.com/name/dp/B09X7MPX8L?ref=ad'),data.canonicalUrl('https://amazon.com/dp/B09X7MPX8L'));
+  assert.equal(data.canonicalUrl('https://www.walmart.com/ip/liquid-soap/17465215134?utm_source=x'),data.canonicalUrl('https://walmart.com/ip/17465215134'));
+  assert.notEqual(data.canonicalUrl('https://walmart.com/ip/17465215134'),data.canonicalUrl('https://walmart.com/ip/908709285'));
   assert.notEqual(data.canonicalUrl('https://shop.com/p?variant=red'),data.canonicalUrl('https://shop.com/p?variant=blue'));
 });
 test('Trendyol nested fields and separate reviews are normalized', () => {
