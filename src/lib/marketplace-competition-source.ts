@@ -166,13 +166,16 @@ export function mergeMarketplaceObservations(list: WeeklyObservation[]): WeeklyO
     const nextHasBoth = !!(item.feedback?.positive && item.feedback.negative);
     const keepFeedback = currentHasBoth !== nextHasBoth ? currentHasBoth :
       (current.feedback?.sampled ?? 0) >= (item.feedback?.sampled ?? 0);
+    const feedback = keepFeedback ? current.feedback : item.feedback;
+    const { noPublishedLowRatings, ...observation } = current;
     merged.set(key, {
-      ...current, brand: current.brand || item.brand, gtin: current.gtin || item.gtin,
+      ...observation, brand: current.brand || item.brand, gtin: current.gtin || item.gtin,
       price: currentPrice ? current.price : item.price, currency: currentPrice ? current.currency : item.currency,
       availability: current.availability ?? item.availability, rating: current.rating ?? item.rating,
       reviewCount: currentReviews ? current.reviewCount : item.reviewCount,
       reviewCountKind: currentReviews ? current.reviewCountKind : item.reviewCountKind, netContent: current.netContent ?? item.netContent,
-      feedback: keepFeedback ? current.feedback : item.feedback,
+      feedback,
+      ...(!feedback?.negative && (noPublishedLowRatings || item.noPublishedLowRatings) ? {noPublishedLowRatings:true as const} : {}),
       demand: uniqueDemand([...(current.demand ?? []), ...(item.demand ?? [])]),
       ...(current.promotions || item.promotions ? { promotions: [...new Set([...(current.promotions ?? []), ...(item.promotions ?? [])])].slice(0, 6) } : {}),
       releasedAt: current.releasedAt ?? item.releasedAt, newRelease: current.newRelease === true || item.newRelease === true ? true : current.newRelease ?? item.newRelease,

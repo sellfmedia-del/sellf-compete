@@ -1,7 +1,7 @@
 import { lookup } from 'node:dns/promises';
 import { canonicalUrl } from './arena-data';
 import type { SourceAttempt } from './channel-report-evidence';
-import { productChannel } from './competition-evidence';
+import { hasComparableProductName, productChannel } from './competition-evidence';
 import { publicUrl } from './input-validation';
 import { readCappedActor, ReportBudget } from './report-budget';
 import { competitionDay, type WeeklyObservation } from './weekly-competition';
@@ -50,8 +50,31 @@ export async function recoverPublisherProduct(link: string, budget: ReportBudget
 }
 
 const boynerBrowser = 'shelvick~smart-page-fetcher';
+const boynerBestsellerPage = 'https://www.boyner.com.tr/kampanya/en-cok-satanlar-x-c20031724';
 
 type BoynerPage = { status?: string; url?: string; final_url?: string; response_status?: number; outputs?: { json_ld?: unknown[] } };
+
+export async function discoverBoynerBestsellerLinks(terms: string[], budget: ReportBudget, signal: AbortSignal) {
+  const read = await readCappedActor(boynerBrowser,{
+    urls:[boynerBestsellerPage],basic:'true',js:'auto',stealth:'false',outputs:['markdown','links'],runtime_budget_ms:31000,
+  },0.071,budget,signal,35);
+  const row = read.rows.find((item): item is BoynerPage & { outputs: {markdown?: string; links?: {url?: string; text?: string}[]} } => {
+    const observed = item as BoynerPage | null;
+    return observed?.status === 'success' && observed.response_status === 200 &&
+      canonicalUrl(observed.url) === canonicalUrl(boynerBestsellerPage) && canonicalUrl(observed.final_url) === canonicalUrl(boynerBestsellerPage);
+  });
+  const links = row && /^#\s+En Çok Satanlar\s*$/m.test(row.outputs?.markdown ?? '') && Array.isArray(row.outputs?.links) ? row.outputs.links : [];
+  const products = new Map<string,string>();
+  for (const item of links) {
+    if (typeof item?.text !== 'string' || !hasComparableProductName(item.text,terms)) continue;
+    const url = publicUrl(item.url);
+    if (url?.startsWith('https:') && productChannel(url) === 'Boyner' && /-p-\d+\/?$/.test(new URL(url).pathname)) products.set(canonicalUrl(url),url);
+  }
+  const attempt: SourceAttempt = { source:'Boyner · publisher best-seller collection', fields:['rank'],
+    status:read.status !== 'rows' ? read.status : !row ? 'request-failed' : !links.length ? 'unparsed' :
+      products.size ? 'demand-unverified' : 'no-comparable-offers', rows:links.length,offers:products.size };
+  return { urls:[...products.values()].slice(0,6), attempt };
+}
 
 export function readBoynerPublisherOffer(link: string, row: BoynerPage): WeeklyObservation | null {
   const requested = publicUrl(link);

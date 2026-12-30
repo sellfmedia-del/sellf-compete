@@ -47,8 +47,8 @@ export async function discoverSortedCategory(channel: SortedChannel, query: stri
   const source = `Tavily · ${channel} category`;
   const domain = channel + '.com';
   const categoryUrl = categoryParsers[channel];
-  const attempt = (status: SourceAttempt['status'], rows = 0, httpStatus?: number) => ({
-    source, status, rows, offers:0, ...(httpStatus ? {httpStatus} : {}),
+  const attempt = (status: SourceAttempt['status'], rows = 0, httpStatus?: number): SourceAttempt => ({
+    source, status, fields:['rank'], rows, offers:0, ...(httpStatus ? {httpStatus} : {}),
   });
   const key = process.env.TAVILY_API_KEY;
   if (!key) return { url:undefined, attempt:attempt('unconfigured') };
@@ -172,7 +172,7 @@ export function readAllegroRankPage(rawUrl: string, markdown: string, now: Date)
 export async function discoverAllegroRanks(query: string, now: Date, budget: ReportBudget, signal: AbortSignal) {
   let source = 'Tavily · Allegro ranking';
   const failure = (status: SourceAttempt['status'], httpStatus?: number) => ({
-    listings:[], attempt:{ source,status,rows:0,offers:0,...(httpStatus ? {httpStatus} : {}) } satisfies SourceAttempt,
+    listings:[], attempt:{ source,status,fields:['rank'],rows:0,offers:0,...(httpStatus ? {httpStatus} : {}) } satisfies SourceAttempt,
   });
   const key = process.env.TAVILY_API_KEY;
   if (!key) return failure('unconfigured');
@@ -207,7 +207,7 @@ export async function discoverAllegroRanks(query: string, now: Date, budget: Rep
         return url && urls.includes(url) && typeof item.raw_content === 'string' ? readAllegroRankPage(url,item.raw_content,now) : [];
       });
     }
-    return { listings,attempt:{ source,status:listings.length ? 'verified' : rows ? 'demand-unverified' : 'empty',
+    return { listings,attempt:{ source,fields:['rank'],status:listings.length ? 'verified' : rows ? 'demand-unverified' : 'empty',
       rows,offers:listings.length } satisfies SourceAttempt };
   } catch { return failure(signal.aborted ? 'cancelled' : 'request-failed'); }
 }

@@ -4,6 +4,7 @@ import type { ChannelReportEvidence, ChannelSourceResult } from '@/src/lib/chann
 import { channelOptions } from '@/src/lib/channel-selection';
 import type { WeeklyObservation } from '@/src/lib/weekly-competition';
 import { money, panel, ProductSource } from './competition-report-ui';
+import SourceFieldCoverage from './SourceFieldCoverage';
 
 function ReviewThemes({ feedback }: { feedback: Feedback }) {
   return <>
@@ -84,6 +85,7 @@ export default function CompetitionEvidencePanel({ evidence, rivals, channels }:
       {!!channels?.sources.length && <ul className="space-y-2 text-sm text-zinc-400">
         {channels.sources.map(source => <li key={source.channel}>
           {label(source.channel)} · {sourceStatus(source)}
+          <SourceFieldCoverage fields={source.fields} />
           {source.marketOffers?.some(offer => offer.matchingRivalUrl || source.status === 'incomplete') && <ul className="ml-3 mt-1 space-y-1 text-xs">
             {source.marketOffers.filter(offer => offer.matchingRivalUrl || source.status === 'incomplete').slice(0, 3).map(offer => <li key={offer.url}>
               <ProductSource url={offer.url}>{offer.name}</ProductSource>

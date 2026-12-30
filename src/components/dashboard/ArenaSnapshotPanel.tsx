@@ -5,6 +5,8 @@ import { Package, ShoppingCart, Store, LineChart, AlertCircle, MessageSquare, Ta
 import type { DemandEvidence, Feedback } from '@/src/lib/competition-evidence';
 import type { ArenaSnapshot } from '@/src/lib/arena-data';
 import { publicUrl } from '@/src/lib/input-validation';
+import { channelOptions } from '@/src/lib/channel-selection';
+import SourceFieldCoverage from './SourceFieldCoverage';
 
 function PublishedDemand({ signals }: { signals?: DemandEvidence[] }) {
   return signals?.filter(signal => signal.kind === 'sales' || signal.metric === 'bestselling').map(signal => {
@@ -237,6 +239,13 @@ export function ArenaSnapshotPanel({ snapshot: latest_data, baseline: isDayZero 
       {(latest_data.sources?.length > 0 || latest_data.warnings?.length > 0) && (
         <details className="rounded-xl border border-zinc-800 p-4 text-sm text-zinc-300">
           <summary className="cursor-pointer font-semibold text-white">Arena sources and coverage</summary>
+          {latest_data.channelEvidence && <ul className="mt-3 space-y-2">
+            {latest_data.channelEvidence.sources.filter(source => source.fields?.length).map(source => {
+              const options = channelOptions(latest_data.channelEvidence!.selection.market);
+              const label = [...options.online,...options.offline].find(option => option.id === source.channel)?.label;
+              return <li key={source.channel}>{label ?? source.channel}<SourceFieldCoverage fields={source.fields} /></li>;
+            })}
+          </ul>}
           <ul className="mt-3 space-y-2">
             {latest_data.sources?.map((source, index) => {
               const href = publicUrl(source.url);

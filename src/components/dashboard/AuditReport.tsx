@@ -12,6 +12,8 @@ import Link from 'next/link';
 import type { AuditReportData } from '@/src/types/audit';
 import { publicUrl } from '@/src/lib/input-validation';
 import { findAuditMarket } from '@/src/lib/audit-markets';
+import { channelOptions } from '@/src/lib/channel-selection';
+import SourceFieldCoverage from './SourceFieldCoverage';
 
 interface Props {
   data: AuditReportData;
@@ -260,6 +262,13 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
               })}
             </ul>
           )}
+          {data.channelCoverage?.some(source => source.fields?.length) && <ul className="mt-4 space-y-2 text-xs text-zinc-300">
+            {data.channelCoverage.filter(source => source.fields?.length).map(source => {
+              const options = channelOptions(market?.code ?? '');
+              const label = [...options.online,...options.offline].find(option => option.id === source.channel)?.label;
+              return <li key={source.channel}>{label ?? source.channel}<SourceFieldCoverage fields={source.fields} /></li>;
+            })}
+          </ul>}
         </div>
 
         {/* 4. STRATEJİK BOŞLUKLAR (BEYAZ KUTU İÇİNDE EYLEME GEÇİRİLEBİLİR İSTİHBARAT) */}

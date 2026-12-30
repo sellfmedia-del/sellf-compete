@@ -1,3 +1,5 @@
+import type { ChannelSourceResult } from '../lib/channel-report-evidence';
+
 export interface AuditReportData {
   product_name?: string;
   report_id?: string;
@@ -8,6 +10,7 @@ export interface AuditReportData {
   marketEconomics?: { est_annual_volume?: string; average_commission?: string; category_trend?: string; barrier_to_entry?: string };
   strategicGaps?: { pricing_opportunity?: string; product_improvement?: string; marketing_angle?: string };
   sources?: { url: string; title: string }[];
+  channelCoverage?: Pick<ChannelSourceResult,'channel' | 'fields'>[];
   warnings?: string[];
 }
 

@@ -232,6 +232,7 @@ export async function runTrendyolAudit(url: string, type: AuditType, document: s
   };
   return {
     product_name:product?.offer.name, topSellers,
+    ...(result.channelEvidence ? { channelCoverage:result.channelEvidence.sources.map(({channel,fields}) => ({channel,fields})) } : {}),
     deepSentiment: {
       overall_score:`${evidence.categoryFeedback.positive}/${evidence.categoryFeedback.sampled}`,
       top_praises:praise, critical_pain_points:pain, feature_requests:[],

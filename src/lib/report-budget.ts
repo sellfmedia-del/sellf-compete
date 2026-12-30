@@ -31,7 +31,7 @@ export type ActorRead = {
 };
 
 export async function readCappedActor(actor: string, input: object, dollars: number, budget: ReportBudget,
-  signal: AbortSignal, seconds: number): Promise<ActorRead> {
+  signal: AbortSignal, seconds: number, memoryMb?: number): Promise<ActorRead> {
   const key = process.env.APIFY_API_TOKEN;
   if (!key) return { status:'unconfigured', rows:[] };
   if (signal.aborted) return { status:'cancelled', rows:[] };
@@ -40,6 +40,7 @@ export async function readCappedActor(actor: string, input: object, dollars: num
     maxTotalChargeUsd: String(dollars), timeout: String(seconds),
     restartOnError: 'false', forcePermissionLevel: 'LIMITED_PERMISSIONS',
   });
+  if (memoryMb) options.set('memory',String(memoryMb));
   try {
     const response = await fetch(`https://api.apify.com/v2/acts/${actor}/run-sync-get-dataset-items?${options}`, {
       method:'POST', redirect:'error', headers:{ Authorization:'Bearer ' + key, 'Content-Type':'application/json' },

@@ -1,11 +1,12 @@
 import type { AuditMarket } from './audit-markets';
 import { canonicalUrl } from './arena-data';
-import { linkLocationReviews, type ChannelReportEvidence, type ChannelSourceResult, type LocalCompetitor, type SourceAttempt } from './channel-report-evidence';
+import { linkLocationReviews, measureChannelFields, type ChannelReportEvidence, type ChannelSourceResult, type LocalCompetitor, type SourceAttempt } from './channel-report-evidence';
 import { channelOptions, type ChannelSelection } from './channel-selection';
 import { demandFromText, feedbackFromReviews, hasComparableProductName, hasMarketEvidence, marketAcceptsListing, MIN_VERIFIED_RIVALS, normalizedText, packFromLabel, productChannel, type DemandEvidence } from './competition-evidence';
 import { publicUrl } from './input-validation';
 import { attachHepsiburadaRanks, enrichHepsiburadaReviews, joinHepsiburadaRanks, type SharedHepsiburadaRead } from './hepsiburada-review-source';
 import { mergeMarketplaceObservations } from './marketplace-competition-source';
+import { attachN11ReviewPage, n11ReviewPage, sampleN11ReviewPage } from './n11-review-source';
 import { readCappedActor, ReportBudget, runCappedActor, type ActorRead } from './report-budget';
 import { discoverAllegroRanks, discoverSortedCategory, knownSortedCategory, n11CategoryPositions, pazaramaCategoryPositions } from './publisher-category';
 import { lookupPublisherDirectory, type ReportPublisher } from './publisher-retail-directory';
@@ -144,7 +145,12 @@ function normalizedListing(channel: string, row: RecordRow): RecordRow {
   }
   if (channel === 'n11' && typeof row.source === 'string' && row.categoryPath && row.skuId) {
     const comments = count(row.commentCount);
-    return { ...row, ...(comments !== null ? { reviewCount:comments } : {}), reviewCountKind:comments !== null ? 'reviews' : 'ratings' };
+    const bins = Object.keys(record(row.ratingBreakdown)).length === 5
+      ? [1,2,3,4,5].map(star => count(record(row.ratingBreakdown)[star])) : [];
+    const complete = bins.length === 5 && bins.every(bin => bin !== null) && bins.reduce<number>((sum, bin) => sum + (bin ?? 0),0) === count(row.reviewCount);
+    const direct = canonicalUrl(row.url) && canonicalUrl(row.url) === canonicalUrl(row.source);
+    const noPublishedLowRatings = direct && complete && bins[0] === 0 && bins[1] === 0;
+    return { ...row, ...(comments !== null ? { reviewCount:comments } : {}), reviewCountKind:comments !== null ? 'reviews' : 'ratings',noPublishedLowRatings };
   }
   if (channel === 'allegro' && row.detailFromCache !== true) {
     const detail = record(row.detail);
@@ -246,13 +252,14 @@ export function marketplaceSourceOffers(channel: string, market: AuditMarket, ro
       price, currency, availability, gtin:/^\d{8,14}$/.test(value(row.gtin)) ? value(row.gtin) : undefined,
       rating:ratingValue(row.rating ?? row.averageRating ?? row.stars ?? reviewInfo.rating),
       reviewCount, reviewCountKind:row.reviewCountKind === 'ratings' || channel.startsWith('amazon.') || channel === 'allegro' || channel === 'hepsiburada' ? 'ratings' : 'reviews',
+      ...(channel === 'n11' && row.noPublishedLowRatings === true ? { noPublishedLowRatings:true as const } : {}),
       promotions, demand, contextLabel, ...(feedback.sampled ? { feedback } : {}),
       netContent:packFromLabel(name), themes:feedback.topics.map(topic => topic.topic),
     }];
   });
 }
 
-function attemptStatus(source: string, read: ActorRead, offers: WeeklyObservation[], comparable: WeeklyObservation[]): SourceAttempt {
+function attemptStatus(source: string, read: ActorRead, offers: WeeklyObservation[], comparable: WeeklyObservation[], fields?: SourceAttempt['fields']): SourceAttempt {
   const { rows, httpStatus } = read;
   const messages = records(rows);
   const diagnostics = messages.length > 0 && messages.every(row =>
@@ -261,7 +268,7 @@ function attemptStatus(source: string, read: ActorRead, offers: WeeklyObservatio
   const status = read.status !== 'rows' ? read.status : diagnostics ? 'request-failed' :
     !offers.length ? 'unparsed' : !comparable.length ? 'no-comparable-offers' :
       comparable.some(hasMarketEvidence) ? 'verified' : 'demand-unverified';
-  return { source, status, rows:rows.length, offers:comparable.length, ...(httpStatus ? {httpStatus} : {}) };
+  return { source, status, rows:rows.length, offers:comparable.length, ...(fields ? {fields} : {}), ...(httpStatus ? {httpStatus} : {}) };
 }
 
 function contextualFields(offer: WeeklyObservation) {
@@ -273,14 +280,50 @@ function reportOffers(first: WeeklyObservation[], alternate: WeeklyObservation[]
   return mergeMarketplaceObservations([...first, ...alternate]);
 }
 
+function amazonTurkeyVariant(product: RecordRow, label: unknown) {
+  const comparable = (text: string) => normalizedText(text).replace(/[^\p{L}\p{N}]/gu,'');
+  if (!Array.isArray(product.variantAsins)) return false;
+  const attributes = records(product.variantAttributes).filter(row => value(row.key) && value(row.value));
+  if (!product.variantAsins.length) return !attributes.length && !value(label);
+  const names = attributes.map(row => value(row.value)).join(' ');
+  const variants = records(product.variantDetails);
+  const selected = variants.find(row => row.asin === product.asin);
+  return !!names && !!selected && comparable(value(selected.name)) === comparable(names) &&
+    variants.filter(row => comparable(value(row.name)) === comparable(names)).length === 1 &&
+    comparable(value(label)) === comparable(attributes.map(row => `${row.key}: ${row.value}`).join(' '));
+}
+
+async function amazonTurkeyReviews(products: RecordRow[], ids: string[], request: ChannelRequest, attempts: SourceAttempt[]) {
+  const selected = ids.slice(0,3);
+  const actor = 'webdatalabs~amazon-reviews-scraper';
+  const reads = await Promise.all([['1','2'],['4','5']].map(starRatings => readCappedActor(actor,{
+    productUrls:selected.map(id => ({url:`https://www.amazon.com.tr/dp/${id}`})),maxReviewsPerProduct:3,
+    starRatings,verifiedOnly:true,includeReviewerNames:false,
+  },0.004 + selected.length * 0.012,request.budget,request.signal,47)));
+  const verified = reads.flatMap((read,index) => {
+    const checked = records(read.rows).filter(row => selected.includes(value(row.productAsin)) &&
+      row.marketplace === 'amazon.com.tr' && row.verifiedPurchase === true && value(row.text).length >= 6 &&
+      (index ? (ratingValue(row.rating) ?? 0) >= 4 : (ratingValue(row.rating) ?? 0) >= 1 && (ratingValue(row.rating) ?? 5) <= 2));
+    const matches = checked.filter(row => products.some(product => product.asin === row.productAsin && amazonTurkeyVariant(product,row.variant)));
+    attempts.push({ source:actor, fields:[index ? 'positive-reviews' : 'critical-reviews'],rows:read.rows.length,
+      offers:new Set(matches.map(row => row.productAsin)).size,
+      status:read.status !== 'rows' ? read.status : matches.length ? 'verified' : checked.length ? 'identity-unverified' : 'unparsed',
+      ...(read.httpStatus ? {httpStatus:read.httpStatus} : {}) });
+    return matches;
+  });
+  return products.map(product => ({ ...product,sampledReviews:verified.filter(row => row.productAsin === product.asin) }));
+}
+
 async function amazonWithReviews(rows: unknown[], request: ChannelRequest, attempts: SourceAttempt[]) {
   const country = amazonReviewMarkets[request.market.code];
   const exactMarket = exactAmazonReviewMarkets[request.market.code];
-  if (!country && (!exactMarket || request.weekly)) return rows;
+  const turkey = request.market.code === 'TR' && !request.weekly;
+  if (!country && !turkey && (!exactMarket || request.weekly)) return rows;
   const products = records(rows);
   const ids = [...new Set(products.filter(row => !row.isSponsored && hasComparableProductName(value(row.title), request.terms))
     .map(row => value(row.asin)).filter(id => /^[A-Z0-9]{10}$/.test(id)))].slice(0, 8);
   if (!ids.length) return rows;
+  if (turkey) return amazonTurkeyReviews(products,ids,request,attempts);
   if (exactMarket) {
     const host = request.market.amazonHost!;
     const selectedIds = ids.slice(0,6);
@@ -289,7 +332,7 @@ async function amazonWithReviews(rows: unknown[], request: ChannelRequest, attem
       ASIN_or_URL:selectedIds.map(id => `https://www.${host}/dp/${id}`),country:exactMarket,variant_scope:'current_variant',
       filter_by_ratings:filters,max_reviews:2,include_personal_data:false,
     },0.034 + selectedIds.length * 0.012,request.budget,request.signal,28)));
-    const accepted = samples.flatMap(read => {
+    const accepted = samples.flatMap((read,index) => {
       const reviews = records(read.rows).flatMap(row => {
         const asin = value(row.ASIN);
         const product = https(row.ProductLink);
@@ -300,7 +343,8 @@ async function amazonWithReviews(rows: unknown[], request: ChannelRequest, attem
           !value(row.ReviewContent)) return [];
         return [{ asin,text:row.ReviewContent,rating:row.ReviewScore }];
       });
-      attempts.push({ source:actor,status:read.status === 'rows' ? reviews.length ? 'verified' : 'no-comparable-offers' : read.status,
+      attempts.push({ source:actor,fields:index ? ['critical-reviews'] : ['positive-reviews','critical-reviews'],
+        status:read.status === 'rows' ? reviews.length ? 'verified' : 'identity-unverified' : read.status,
         rows:read.rows.length,offers:new Set(reviews.map(review => review.asin)).size,...(read.httpStatus ? {httpStatus:read.httpStatus} : {}) });
       return reviews;
     });
@@ -310,14 +354,23 @@ async function amazonWithReviews(rows: unknown[], request: ChannelRequest, attem
   if (amount < 0.0018) return rows;
   const recent = { products:ids, country, sort:'recent', includeTopReviewsFallback:true };
   const lowCap = request.weekly ? 0 : 0.035;
+  const actor = 'jdtpnjtp~amazon-reviews';
   const [samples, focused] = await Promise.all([
-    runCappedActor('jdtpnjtp~amazon-reviews', { ...recent, starFilter:'all_stars', maxReviewsPerAsin:request.weekly ? 2 : 5 },
+    readCappedActor(actor, { ...recent, starFilter:'all_stars', maxReviewsPerAsin:request.weekly ? 2 : 5 },
       amount, request.budget, request.signal, 12),
-    lowCap ? runCappedActor('jdtpnjtp~amazon-reviews', { ...recent, starFilter:'critical', maxReviewsPerAsin:3 },
-      lowCap, request.budget, request.signal, 12) : [],
+    lowCap ? readCappedActor(actor, { ...recent, starFilter:'critical', maxReviewsPerAsin:3 },
+      lowCap, request.budget, request.signal, 12) : null,
   ]);
-  const accepted = records([...samples, ...focused]).filter(row => row.marketplace === country && !row.error_code &&
-    row.page_relation !== 'variation_family' && row.page_relation !== 'unknown');
+  const accepted = [samples,...(focused ? [focused] : [])].flatMap((read,index) => {
+    const exact = records(read.rows).filter(row => row.marketplace === country && !row.error_code &&
+      ids.includes(value(row.asin)) && row.page_relation === 'same' && value(row.text) &&
+      (index ? (ratingValue(row.rating) ?? 5) <= 2 : true));
+    attempts.push({source:actor,fields:index ? ['critical-reviews'] : ['positive-reviews','critical-reviews'],
+      status:read.status !== 'rows' ? read.status : exact.length ? 'verified' : records(read.rows).some(row => row.error_code)
+        ? 'request-failed' : 'identity-unverified',rows:read.rows.length,offers:new Set(exact.map(item => item.asin)).size,
+      ...(read.httpStatus ? {httpStatus:read.httpStatus} : {})});
+    return exact;
+  });
   return products.map(row => ({ ...row, sampledReviews:accepted.filter(review => review.asin === row.asin) }));
 }
 
@@ -344,7 +397,7 @@ async function allegroWithReviews(offers: WeeklyObservation[], request: ChannelR
       reviews.set(id,[...(reviews.get(id) ?? []),row]);
       ids.add(id);
     }
-    attempts.push({ source:provider + (index === 0 ? ' · critical reviews' : ' · favorable reviews'),
+    attempts.push({ source:provider + (index === 0 ? ' · critical reviews' : ' · favorable reviews'),fields:[index ? 'positive-reviews' : 'critical-reviews'],
       status:read.status === 'rows' ? ids.size ? 'verified' : 'no-comparable-offers' : read.status,
       rows:read.rows.length,offers:ids.size,...(read.httpStatus ? {httpStatus:read.httpStatus} : {}) });
   }
@@ -382,7 +435,7 @@ export async function readWalmartDeepCriticalReviews(ids: string[], budget: Repo
   const exact = possible.filter(row => row.reviewedItemId === row.productId).map(row => ({
     itemType:'review',usItemId:row.productId,reviewedItemId:row.reviewedItemId,rating:row.rating,text:row.text,
   }));
-  const attempt: SourceAttempt = { source:`${actor} · critical reviews`,status:read.status !== 'rows' ? read.status :
+  const attempt: SourceAttempt = { source:`${actor} · critical reviews`,fields:['critical-reviews'],status:read.status !== 'rows' ? read.status :
     exact.length ? 'verified' : possible.length ? 'identity-unverified' : 'no-comparable-offers',
     rows:read.rows.length,offers:new Set(exact.map(row => row.usItemId)).size,...(read.httpStatus ? {httpStatus:read.httpStatus} : {}) };
   return {rows:exact,attempt};
@@ -402,7 +455,7 @@ async function readWalmartCriticalReviews(ids: string[], request: ChannelRequest
     return [{ itemType:'review',usItemId:id,reviewedItemId:id,rating,text }];
   });
   const variantMismatch = records(read.rows).some(row => ids.includes(value(row.productId)) && row.variantId && row.variantId !== row.productId);
-  attempts.push({ source:actor + ' · critical reviews',status:read.status !== 'rows' ? read.status :
+  attempts.push({ source:actor + ' · critical reviews',fields:['critical-reviews'],status:read.status !== 'rows' ? read.status :
     exact.length ? 'verified' : variantMismatch ? 'identity-unverified' : 'no-comparable-offers', rows:read.rows.length,offers:new Set(exact.map(row => row.usItemId)).size,
     ...(read.httpStatus ? {httpStatus:read.httpStatus} : {}) });
   return exact;
@@ -455,7 +508,7 @@ async function walmartWithReviews(rows: unknown[], request: ChannelRequest, atte
       row.reviewed_item_id && row.reviewed_item_id !== row.product_id);
     const status = read.status !== 'rows' ? read.status : matched.size ? 'verified' : interrupted ? 'request-failed' :
       mismatched ? 'identity-unverified' : 'no-comparable-offers';
-    attempts.push({ source:`${actor} · ${polarity} reviews`,status,
+    attempts.push({ source:`${actor} · ${polarity} reviews`,fields:[low ? 'critical-reviews' : 'positive-reviews'],status,
       rows:read.rows.length,offers:matched.size,...(read.httpStatus ? {httpStatus:read.httpStatus} : {}) });
   }
   const missingPositive = ids.filter(id => !sampleRows.some(review => review.usItemId === id && Number(review.rating) >= 4)).slice(0,3);
@@ -468,7 +521,7 @@ async function walmartWithReviews(rows: unknown[], request: ChannelRequest, atte
     const exact = records(read.rows).filter(row => row.type === 'review' && row.reviewedItemId === row.usItemId &&
       missingPositive.includes(value(row.usItemId)) && walmartListingId(row.productUrl) === row.usItemId && (ratingValue(row.rating) ?? 0) >= 4 && value(row.text));
     sampleRows.push(...exact);
-    attempts.push({ source:`${alternate} · favorable reviews`,status:read.status === 'rows' ? exact.length ? 'verified' : 'no-comparable-offers' : read.status,
+    attempts.push({ source:`${alternate} · favorable reviews`,fields:['positive-reviews'],status:read.status === 'rows' ? exact.length ? 'verified' : 'no-comparable-offers' : read.status,
       rows:read.rows.length,offers:new Set(exact.map(row => row.usItemId)).size,...(read.httpStatus ? {httpStatus:read.httpStatus} : {}) });
   }
   if (repairCritical) {
@@ -554,6 +607,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
     const sequence = rankedWeekly ? [] : preferAlternate ? [alternate, original] : [original, alternate];
     const attempts: SourceAttempt[] = [];
     const reviewableRows: unknown[] = [];
+    const n11ReviewHint = channel === 'n11' && !weekly ? links.map(n11ReviewPage).find(Boolean) : undefined;
     let offers: WeeklyObservation[] = [];
     let source: string | undefined;
     for (const step of sequence) {
@@ -571,6 +625,11 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
       if (acceptsReviewRows ? offers.filter(hasMarketEvidence).length >= MIN_VERIFIED_RIVALS :
         offers.filter(contextualFields).length >= MIN_VERIFIED_RIVALS) break;
     }
+    const n11Candidate = channel === 'n11' && !weekly ? offers.find(offer => n11ReviewHint && n11ReviewPage(offer.url) === n11ReviewHint &&
+      !offer.feedback?.focusedLowRatings && !offer.noPublishedLowRatings) ?? offers.find(offer => hasMarketEvidence(offer) &&
+      n11ReviewPage(offer.url) && !offer.feedback?.focusedLowRatings && !offer.noPublishedLowRatings) : undefined;
+    const n11ReviewUrl = n11Candidate && n11ReviewPage(n11Candidate.url);
+    const n11Reviews = n11ReviewUrl && !signal.aborted ? sampleN11ReviewPage(n11ReviewUrl,budget,signal) : undefined;
     const knownDemand = offers.filter(hasMarketEvidence).length;
     let prefetchedWalmart: Promise<unknown[]> | undefined;
     let walmartDetailRows: unknown[] = [];
@@ -622,7 +681,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
         const shared = (await input.sharedHepsiburadaReviews).category;
         if (shared && shared.url === knownSortedCategory(channel,input.priorRankUrls)) {
           const { matched,found } = joinHepsiburadaRanks(offers,shared.ranks);
-          attempts.push({source:'Hepsiburada · shared best sellers',status:found ? 'verified' : 'demand-unverified',
+          attempts.push({source:'Hepsiburada · shared best sellers',fields:['rank'],status:found ? 'verified' : 'demand-unverified',
             rows:shared.ranks.size,offers:found});
           offers = matched;
         }
@@ -655,7 +714,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
           return demand ? { ...item, demand:[...(item.demand ?? []), demand] } : item;
         });
         const comparable = retrieved.filter(item => hasComparableProductName(item.name, terms));
-        attempts.push(attemptStatus(provider,read,retrieved,comparable));
+        attempts.push(attemptStatus(provider,read,retrieved,comparable,['rank']));
         offers = reportOffers(offers, comparable);
         if (comparable.some(hasMarketEvidence)) source = provider;
 
@@ -692,7 +751,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
           return demand ? { ...item, demand:[...(item.demand ?? []),demand] } : item;
         });
         const comparable = ranked.filter(item => hasComparableProductName(item.name,terms));
-        attempts.push(attemptStatus(provider,read,ranked,comparable));
+        attempts.push(attemptStatus(provider,read,ranked,comparable,['rank']));
         offers = reportOffers(offers,comparable);
         if (comparable.some(hasMarketEvidence)) source = provider;
 
@@ -737,6 +796,11 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
     if (channel === 'allegro' && !weekly && offers.length && !signal.aborted) {
       offers = await allegroWithReviews(offers,input,attempts);
     }
+    if (n11Reviews && n11ReviewUrl) {
+      const read = await n11Reviews;
+      const index = offers.findIndex(offer => n11ReviewPage(offer.url) === n11ReviewUrl);
+      if (index !== -1) offers[index] = attachN11ReviewPage(offers[index],read.rows,read.status === 'rows' ? 'verified' : read.status,attempts);
+    }
     const status = offers.length ? 'observed' as const : attempts.length && attempts.every(item => item.status === 'budget') ? 'budget' as const : 'unavailable' as const;
     return { channel, status, offers, source:source ?? attempts[0]?.source, attempts };
   };
@@ -761,7 +825,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
         includeContacts:false, language,
       }, mapsCap, budget, signal, weekly ? 11 : 19);
       const places = mapsLocations(primary.rows, market, area, channel, observedAt);
-      const attempted = [{ ...attemptStatus(actor, primary, [], []), offers:places.length }];
+      const attempted = [{ ...attemptStatus(actor, primary, [], [], ['address','rating','review-count','positive-reviews','critical-reviews']), offers:places.length }];
       if (places.length) return { places, attempted };
       if (primary.status === 'budget' || primary.status === 'unconfigured' || signal.aborted) return { places, attempted };
       const alternate = 'vortex_data~google-maps';
@@ -771,7 +835,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
         extractPlaceDetails:false, extractContactsFromWebsite:false, maxReviewsPerPlace:0,
       }, 0.012, budget, signal, weekly ? 12 : 19);
       const other = mapsLocations(read.rows, market, area, channel, observedAt);
-      attempted.push({ ...attemptStatus(alternate, read, [], []), offers:other.length });
+      attempted.push({ ...attemptStatus(alternate, read, [], [], ['address','rating','review-count']), offers:other.length });
       return { places:other, attempted };
     }));
     const places = found.flatMap(result => result.places);
@@ -807,10 +871,14 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
     const offers = locations.filter(place => place.sourceChannel === result.channel).length;
     const source = result.attempts.find(attempt => attempt.offers > 0)?.source ?? result.attempts[0]?.source;
     const verifiedLocations = locations.filter(place => place.sourceChannel === result.channel && place.relationshipVerified).length;
-    const directoryAttempts = directory.attempts.map(attempt => attempt.status === 'verified'
-      ? { ...attempt, status:verifiedLocations ? 'verified' as const : 'relation-unverified' as const, offers:verifiedLocations } : attempt);
+    const directoryAttempts = directory.attempts.map((attempt): SourceAttempt => ({ ...attempt,fields:['affiliation'],
+      status:attempt.status === 'verified' && !verifiedLocations ? 'relation-unverified' : attempt.status,
+      offers:attempt.status === 'verified' ? verifiedLocations : attempt.offers }));
     sources.push({ channel:result.channel, offers, verified:0, verifiedLocations, source:verifiedLocations ? 'Official retail directory' : source,
       status:verifiedLocations ? 'observed' : result.status, attempts:[...result.attempts, ...directoryAttempts] });
   }
-  return { offers:results.flatMap(result => result.offers), report:{ selection, locations, sources, reservedUsd:budget.reserved } };
+  const offers = results.flatMap(result => result.offers);
+  const report: ChannelReportEvidence = { selection, locations, sources, reservedUsd:budget.reserved };
+  measureChannelFields(report,offers);
+  return { offers,report };
 }

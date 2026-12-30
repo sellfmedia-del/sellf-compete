@@ -22,6 +22,8 @@ const addressWords = (text: string) => normalizedText(text).replace(/[^\p{L}\p{N
 const franchisePolicy = /\b(?:all |each )?(?:retail |store )?locations? (?:are|is) independently owned and operated by franchise(?:es| owners)\b/i;
 const branchFranchisePolicy = /\bthis (?:store|branch|location) is (?:independently )?owned and operated by (?:(?:an?|the) (?:(?:independent|proud) )?)?franchise(?:e| owner)(?:s)?\b/i;
 const franchisePolicyException = /\b(?:one or more|some|certain)\b[^.]{0,90}\b(?:company|corporate)[- ]owned\b/i;
+const franchiseDirectoryIntro = /\b(?:franchise magazalarimizi kesfedin|explore our franchise locations|find our franchised stores)\b/;
+const corporateBranch = /\b(?:merkez|company owned|corporate owned|head office|flagship)\b/;
 const directoryPageCost = 0.005;
 
 function isBranchPage(url: URL) {
@@ -76,12 +78,18 @@ export function readOfficialRetailDirectory(page: Directory, publisher: ReportPu
   }
   let section = '';
   let sectionDepth = 0;
+  const roster = lines.findIndex((line,i) => /^#\s+/.test(line) &&
+    locationTypes['physical-store'].test(normalizedText(line)) &&
+    lines.slice(i + 1,i + 4).some(description => franchiseDirectoryIntro.test(normalizedText(description))));
+  const nextPage = roster < 0 ? -1 : lines.findIndex((line,i) => i > roster && /^#\s+/.test(line));
   for (const [i, line] of lines.entries()) {
     const heading = line.match(/^(?:[*-]\s+)?(#{1,5})\s+([^#].{1,130})$/);
     if (!heading) continue;
     const depth = heading[1].length;
     const name = heading[2].replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[\*_]/g, '').trim();
     const label = normalizedText(name);
+    const rosterBranch = roster >= 0 && i > roster && (nextPage < 0 || i < nextPage) && depth > 1;
+    if (rosterBranch && corporateBranch.test(label)) continue;
     if (depth <= sectionDepth) { section = ''; sectionDepth = 0; }
     if (/\b(?:become a|apply to be a|work with us)\b/.test(label)) { pageRole = ''; section = ''; sectionDepth = 0; continue; }
     if (Object.values(locationTypes).some(pattern => pattern.test(label))) { section = label; sectionDepth = depth; continue; }
@@ -103,15 +111,18 @@ export function readOfficialRetailDirectory(page: Directory, publisher: ReportPu
       const normalizedAddress = addressWords(text);
       const scope = locations.find(area => {
         const city = addressWords(area.split(' · ')[0]);
-        return ` ${normalizedAddress} `.includes(` ${city} `) || !addressHeading &&
-          block.some(line => addressWords(line) === city || addressWords(line).startsWith(city + ' '));
+        if (` ${normalizedAddress} `.includes(` ${city} `)) return true;
+        if (rosterBranch) return ` ${addressWords(name)} `.includes(` ${city} `);
+        return !addressHeading && block.some(line => addressWords(line) === city || addressWords(line).startsWith(city + ' '));
       })?.split(' · ')[0];
       if (!scope) continue;
       const location = text.slice(0, 240);
       for (const channel of channels) {
         if (channel === 'franchise' && franchiseBranch && found.some(place => place.sourceChannel === channel)) continue;
+        if (channel === 'physical-store' && rosterBranch) continue;
         const role = locationTypes[channel as LocationChannel];
-        const roleConfirmed = role?.test(`${section || pageRole} ${surrounding}`) || channel === 'franchise' && franchiseBranch && normalizedAddress.split(' ')[0] === branchNumber;
+        const roleConfirmed = role?.test(`${section || pageRole} ${surrounding}`) || channel === 'franchise' &&
+          (rosterBranch || franchiseBranch && normalizedAddress.split(' ')[0] === branchNumber);
         if (!roleConfirmed) continue;
         const key = [channel, normalizedText(name), normalizedText(location)].join('|');
         if (used.has(key)) continue;

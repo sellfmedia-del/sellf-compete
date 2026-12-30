@@ -1551,6 +1551,60 @@ test('publisher rankings accept only the active category sort and dated official
   assert.deepEqual(readAllegroRankPage('https://allegro.pl/listing?order=qd',published,clock),[]);
 });
 
+test('channel field coverage separates absent published ratings, unverified identity, publisher errors and missing listings', () => {
+  const { measureChannelFields } = require('../src/lib/channel-report-evidence.ts');
+  const n11 = 'https://www.n11.com/urun/karadut-ozu-1001';
+  const offer = {name:'Karadut Özü',url:n11,price:110,currency:'TRY',availability:'in stock',rating:4.9,reviewCount:35,
+    noPublishedLowRatings:true,promotions:['Published list price: 150 TRY']};
+  const report = {locations:[],sources:[
+    {channel:'n11',attempts:[
+      {status:'request-failed',fields:['rank']},
+      {status:'identity-unverified',fields:['positive-reviews']},
+      {status:'budget',fields:['sales']},
+    ]},
+    {channel:'pazarama',attempts:[{status:'no-comparable-offers'}]},
+  ]};
+  measureChannelFields(report,[offer,{...offer,url:n11+'?utm_source=duplicate'}]);
+  const fields = Object.fromEntries(report.sources[0].fields.map(item => [item.field,item]));
+  assert.deepEqual(fields.price,{field:'price',checked:1,verified:1,status:'verified'});
+  assert.deepEqual(fields['critical-reviews'],{field:'critical-reviews',checked:1,verified:0,status:'not-published',publisherReportsNone:1});
+  assert.equal(fields['positive-reviews'].status,'identity-unverified');
+  assert.equal(fields.rank.status,'request-failed');
+  assert.equal(fields.sales.status,'budget');
+  assert.equal(fields.promotions.status,'unverified');
+  assert.equal(report.sources[1].fields.find(item => item.field === 'price').status,'no-match');
+  measureChannelFields(report,[offer,{...offer,url:'https://www.n11.com/urun/karadut-ozu-1002',price:null,noPublishedLowRatings:undefined}]);
+  assert.equal(report.sources[0].fields.find(item => item.field === 'critical-reviews').status,'unverified');
+  assert.equal(report.sources[0].fields.find(item => item.field === 'price').status,'partial');
+});
+
+test('n11 written review samples require the exact public listing and active critical filter', () => {
+  const { parseN11ReviewSamples, n11ReviewPage } = require('../src/lib/n11-review-source.ts');
+  const product = {name:'Zühre Ana Karadut Özü 670 G',url:'https://www.n11.com/urun/zuhre-ana-karadut-ozu-670-g-42224465'};
+  const url = n11ReviewPage(product.url);
+  const source = {url,finalUrl:url,title:product.name,sort:' Olumsuz Yorumlar ',
+    favorable:[{stars:5,text:'Paketleme ve teslimat güzeldi.'}],critical:[{stars:1,text:'Ürünün tadı kötüydü.'}],
+    '#debug':{statusCode:200}};
+  assert.equal(parseN11ReviewSamples([source],product).feedback.negative,1);
+  assert.equal(parseN11ReviewSamples([{...source,sort:'En Yeniler'}],product).feedback.negative,0);
+  assert.equal(parseN11ReviewSamples([{...source,finalUrl:url.replace('42224465','42224466')}],product).result,'identity-unverified');
+  assert.equal(parseN11ReviewSamples([{...source,title:'Zühre Ana Karadut Özü 2 x 670 G'}],product).result,'identity-unverified');
+  assert.equal(parseN11ReviewSamples([{...source,'#debug':{statusCode:403}}],product).result,'request-failed');
+});
+
+test('a publisher franchise roster does not assign a branch to the next city or count headquarters', () => {
+  const { readOfficialRetailDirectory } = require('../src/lib/publisher-retail-directory.ts');
+  const url = 'https://www.brand.com/magazalarimiz';
+  const markdown = ['# Mağazalarımız','Brand franchise mağazalarımızı keşfedin.','BALIKESİR / KARESİ',
+    '## BALIKESİR KARESİ','Adres: Yıldırım, Gazi Blv. NO:20/A, 10100 Karesi/Balıkesir','İZMİR / BAYRAKLI','## İZMİR BAYRAKLI',
+    'ÇİÇEK MAH. 1610 SOK. NOI:236 A','KONYA / KARATAY','## BRAND MERKEZ','Karatay, Fetih Caddesi, Konya, Türkiye 184/a'].join('\n');
+  const places = readOfficialRetailDirectory({url,markdown},{name:'Brand',website:url},['franchise','physical-store'],
+    ['İzmir','Balıkesir','Konya'],new Date('2026-12-30T10:00:00Z'));
+  assert.deepEqual(places.map(place => [place.name,place.area,place.sourceChannel]),[
+    ['BALIKESİR KARESİ','Balıkesir','franchise'],['İZMİR BAYRAKLI','İzmir','franchise'],
+  ]);
+});
+
 test('Allegro re-reads discovered official ranks when cached search content is stale', async () => {
   const { discoverAllegroRanks } = require('../src/lib/publisher-category.ts');
   const { ReportBudget } = require('../src/lib/report-budget.ts');

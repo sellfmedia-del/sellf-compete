@@ -1,6 +1,6 @@
 import type { ChannelSelection } from './channel-selection';
 import { canonicalUrl } from './arena-data';
-import { normalizedText, productChannel, productTerms, type Feedback } from './competition-evidence';
+import { hasMarketEvidence, normalizedText, productChannel, productTerms, type Feedback } from './competition-evidence';
 import type { WeeklyObservation } from './weekly-competition';
 
 export type LocalCompetitor = {
@@ -41,10 +41,29 @@ export function linkLocationReviews(publisher: LocalCompetitor[], maps: LocalCom
   return [...verified,...maps.filter(item => !paired.has(item))];
 }
 
+export const sourceFieldLabels = {
+  price:'Price', stock:'Stock', sales:'Published sales', rank:'Official best-seller rank', rating:'Rating',
+  'review-count':'Published ratings or reviews', 'positive-reviews':'Positive written reviews',
+  'critical-reviews':'Low-rated written reviews', promotions:'Published campaigns or coupons',
+  address:'Branch address', affiliation:'Official branch affiliation',
+} as const;
+
+export type SourceField = keyof typeof sourceFieldLabels;
+type FieldIssue = 'no-match' | 'identity-unverified' | 'request-failed' | 'budget';
+export type FieldCoverage = {
+  field: SourceField;
+  status: 'verified' | 'partial' | 'not-published' | 'unverified' | FieldIssue;
+  checked: number;
+  verified: number;
+  publisherReportsNone?: number;
+  issues?: FieldIssue[];
+};
+
 export type SourceAttempt = {
   source: string;
   status: 'verified' | 'demand-unverified' | 'no-comparable-offers' | 'relation-unverified' | 'identity-unverified' | 'empty' | 'unparsed' |
     'request-failed' | 'invalid-response' | 'budget' | 'unconfigured' | 'cancelled';
+  fields?: SourceField[];
   rows: number;
   offers: number;
   httpStatus?: number;
@@ -58,6 +77,7 @@ export type ChannelSourceResult = {
   verifiedLocations?: number;
   source?: string;
   attempts?: SourceAttempt[];
+  fields?: FieldCoverage[];
   marketOffers?: (Pick<WeeklyObservation, 'name' | 'url' | 'price' | 'currency' | 'availability' | 'rating' | 'reviewCount' | 'promotions' | 'contextLabel'> &
     { matchingRivalUrl?: string })[];
 };
@@ -96,3 +116,56 @@ export type ChannelReportEvidence = {
   locations: LocalCompetitor[];
   reservedUsd: number;
 };
+
+function measuredField(field: SourceField, checked: number, verified: number, history: SourceAttempt[], publisherReportsNone = 0): FieldCoverage {
+  const attempts = history.filter(attempt => attempt.fields?.includes(field) || !checked && !attempt.fields);
+  const reported = (status: SourceAttempt['status']) => attempts.some(attempt => attempt.status === status);
+  const issues: FieldIssue[] = [];
+  if (verified + publisherReportsNone < checked || !checked) {
+    if (['request-failed','invalid-response','cancelled','unconfigured'].some(state => reported(state as SourceAttempt['status']))) issues.push('request-failed');
+    if (reported('identity-unverified')) issues.push('identity-unverified');
+    if (reported('budget')) issues.push('budget');
+    if (reported('no-comparable-offers')) issues.push('no-match');
+  }
+  const status = verified ? verified === checked ? 'verified' : 'partial' :
+    checked && checked === publisherReportsNone ? 'not-published' : issues[0] ?? 'unverified';
+  return {field,checked,verified,status,...(publisherReportsNone ? {publisherReportsNone} : {}),...(issues.length ? {issues} : {})};
+}
+
+export function measureChannelFields(report: ChannelReportEvidence, offers: WeeklyObservation[]) {
+  const byChannel = new Map<string,Map<string,WeeklyObservation>>();
+  for (const offer of offers) {
+    const key = canonicalUrl(offer.url);
+    if (!key) continue;
+    const channel = productChannel(offer.url).toLowerCase().replaceAll(' ', '-');
+    const listings = byChannel.get(channel) ?? new Map<string,WeeklyObservation>();
+    if (!listings.has(key)) listings.set(key,offer);
+    byChannel.set(channel,listings);
+  }
+  for (const source of report.sources) {
+    const attempts = source.attempts ?? [];
+    const places = report.locations.filter(item => item.sourceChannel === source.channel);
+    const affiliations = places.filter(item => item.relationshipVerified);
+    if (['dealer','franchise','physical-store','retail-partner'].includes(source.channel)) {
+      source.fields = [measuredField('address',places.length,places.filter(item => item.location).length,attempts),
+        measuredField('affiliation',places.length,affiliations.length,attempts),
+        measuredField('rating',affiliations.length,affiliations.filter(item => item.rating !== null).length,attempts),
+        measuredField('review-count',affiliations.length,affiliations.filter(item => item.reviews !== null).length,attempts),
+        measuredField('positive-reviews',affiliations.length,affiliations.filter(item => item.feedback?.positive).length,attempts),
+        measuredField('critical-reviews',affiliations.length,affiliations.filter(item => item.feedback?.negative).length,attempts)];
+      continue;
+    }
+    const listings = [...(byChannel.get(source.channel)?.values() ?? [])];
+    const measures: [SourceField,(item: WeeklyObservation) => boolean][] = [
+      ['price',item => item.price !== null && !!item.currency],['stock',item => !!item.availability],
+      ['rating',item => item.rating !== null],['review-count',item => item.reviewCount !== null],
+      ['positive-reviews',item => !!item.feedback?.positive],['critical-reviews',item => !!item.feedback?.negative],
+      ['promotions',item => !!item.promotions?.some(label => !label.startsWith('Published list price:'))],
+    ];
+    if (source.channel !== 'website') measures.splice(2,0,
+      ['sales',item => hasMarketEvidence({...item,demand:item.demand?.filter(entry => entry.kind === 'sales')})],
+      ['rank',item => hasMarketEvidence({...item,demand:item.demand?.filter(entry => entry.kind === 'rank')})]);
+    source.fields = measures.map(([field,observed]) => measuredField(field,listings.length,listings.filter(observed).length,attempts,
+      field === 'critical-reviews' ? listings.filter(item => item.noPublishedLowRatings && !item.feedback?.negative).length : 0));
+  }
+}

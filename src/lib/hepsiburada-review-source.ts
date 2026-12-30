@@ -212,7 +212,7 @@ export async function attachHepsiburadaRanks(offers: WeeklyObservation[], url: s
   },cap,budget,signal,36);
   const ranks = ranksFromRead(read,url);
   const { matched,found } = joinHepsiburadaRanks(offers,ranks);
-  attempts.push({source:actor + ' · Hepsiburada best sellers',status:found ? 'verified' :
+  attempts.push({source:actor + ' · Hepsiburada best sellers',fields:['rank'],status:found ? 'verified' :
     ranks.size ? 'no-comparable-offers' : resultStatus(read,0),rows:read.rows.length,offers:found,
     ...(read.httpStatus ? {httpStatus:read.httpStatus} : {})});
   return matched;
@@ -288,14 +288,14 @@ export async function collectHepsiburadaReviewBatch(links: string[], budget: Rep
     if (!category || rankResult) return;
     const ranks = ranksFromRead(read,category);
     rankResult = { url:category,ranks };
-    attempts.push({source:actor + ' · Hepsiburada best sellers',status:resultStatus(read,ranks.size),
+    attempts.push({source:actor + ' · Hepsiburada best sellers',fields:['rank'],status:resultStatus(read,ranks.size),
       rows:read.rows.length,offers:ranks.size,...(read.httpStatus ? {httpStatus:read.httpStatus} : {}) });
   };
 
   const families = missing.filter(link => /-pm-HBC[A-Z0-9]+\/?$/i.test(new URL(link).pathname)).slice(0,2);
   if (authorizeBatch && (domains.length || families.length || category) && !signal.aborted) {
     const blocked = await authorizeBatch(families.length ? HEPSIBURADA_WEEKLY_BATCH_CENTS : 8);
-    if (blocked) return {evidence,attempts:[{source:'Hepsiburada · shared publisher reviews',status:blocked,rows:0,offers:0}]};
+    if (blocked) return {evidence,attempts:[{source:'Hepsiburada · shared publisher reviews',fields:['positive-reviews','critical-reviews'],status:blocked,rows:0,offers:0}]};
   }
   if ((!domains.length || weekly) && families.length && budget.remaining >= cap * 2 && !signal.aborted) {
     const directory = await readHtml(category ? [...families,category] : families);
@@ -305,7 +305,7 @@ export async function collectHepsiburadaReviewBatch(links: string[], budget: Rep
       const url = link && publishedReviewAddress(row,link);
       if (link && url) domains.push({ link,url });
     }
-    attempts.push({ source:'Hepsiburada · publisher review links',status:resultStatus(directory,domains.length),
+    attempts.push({ source:'Hepsiburada · publisher review links',fields:['positive-reviews','critical-reviews'],status:resultStatus(directory,domains.length),
       rows:directory.rows.length,offers:domains.length });
   }
   if (signal.aborted || !domains.length && (!category || rankResult)) return { evidence,attempts,category:rankResult };
@@ -331,7 +331,7 @@ export async function collectHepsiburadaReviewBatch(links: string[], budget: Rep
       feedback:{ ...sample, ...(sample.negative ? { focusedLowRatings:true } : {}) },
     });
   }
-  if (targets.length) attempts.push({ source:actor + ' · Hepsiburada publisher reviews',status:resultStatus(read,freshlyRead.size),
+  if (targets.length) attempts.push({ source:actor + ' · Hepsiburada publisher reviews',fields:['positive-reviews','critical-reviews'],status:resultStatus(read,freshlyRead.size),
     rows:read.rows.length,offers:freshlyRead.size,...(read.httpStatus ? {httpStatus:read.httpStatus} : {}) });
   await recordReviews(freshlyRead,db);
   for (const [key,item] of freshlyRead) evidence.set(key,item);

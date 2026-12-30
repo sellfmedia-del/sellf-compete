@@ -23,6 +23,7 @@ export type WeeklyObservation = {
   gtin?: string;
   demand?: DemandEvidence[];
   feedback?: Feedback;
+  noPublishedLowRatings?: true;
   releasedAt?: string;
   newRelease?: boolean;
   promotions?: string[];
