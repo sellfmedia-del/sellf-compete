@@ -5,6 +5,7 @@ import { channelOptions } from '@/src/lib/channel-selection';
 import type { WeeklyObservation } from '@/src/lib/weekly-competition';
 import { money, panel, ProductSource } from './competition-report-ui';
 import SourceFieldCoverage from './SourceFieldCoverage';
+import { priceComparable, sameMarketplaceOffer, unitPrice } from '@/src/lib/weekly-product-comparison';
 
 function ReviewThemes({ feedback }: { feedback: Feedback }) {
   return <>
@@ -27,8 +28,15 @@ function ReviewThemes({ feedback }: { feedback: Feedback }) {
 export function DemandAndPromotion({ item, prior }: { item: WeeklyObservation; prior?: WeeklyObservation }) {
   const reportsCampaigns = Array.isArray(item.promotions);
   const promos = item.promotions ?? [];
-  const ended = prior?.promotions?.filter(promotion => !promos.includes(promotion)) ?? [];
-  if (!item.demand?.length && !reportsCampaigns) return null;
+  const priorPromo = prior && (!item.marketplacePricing || sameMarketplaceOffer(item,prior)) ? prior : undefined;
+  const ended = priorPromo?.promotions?.filter(promotion => !promos.includes(promotion)) ?? [];
+  const prices = item.marketplacePricing;
+  const offerPrices = prices && ([
+    ['Displayed promotional price',prices.displayed,priorPromo?.marketplacePricing?.displayed],
+    ['Membership price',prices.membership,priorPromo?.marketplacePricing?.membership],
+    ['App price',prices.app,priorPromo?.marketplacePricing?.app],
+  ] as const).filter(([,amount]) => amount !== undefined && amount !== item.price);
+  if (!item.demand?.length && !reportsCampaigns && !offerPrices?.length) return null;
   return <div className="space-y-2 text-xs text-zinc-300">
     {item.demand?.map(evidence => {
       const previous = prior?.demand?.find(old => canonicalUrl(old.url) === canonicalUrl(evidence.url) &&
@@ -46,10 +54,12 @@ export function DemandAndPromotion({ item, prior }: { item: WeeklyObservation; p
           <p>{previous.atLeast || evidence.atLeast ? 'Published sales badge' : 'Published sales'} · {previous.units.toLocaleString('en')}{previous.atLeast ? '+' : ''} → {evidence.units.toLocaleString('en')}{evidence.atLeast ? '+' : ''}</p>}
       </div>;
     })}
-    {reportsCampaigns && <div className="space-y-1">
+    {(reportsCampaigns || !!offerPrices?.length) && <div className="space-y-1">
       <p className="font-semibold text-white">Campaigns and coupons</p>
-      {promos.length ? <ul>{promos.map(label => <li key={label}>{label}{prior?.promotions && !prior.promotions.includes(label) ? ' · newly observed' : ''}</li>)}</ul>
-        : <p className="text-zinc-400">No public promotion observed.</p>}
+      {!!offerPrices?.length && <ul>{offerPrices.map(([label,amount,old]) => <li key={label}>{label} · {old !== undefined && old !== amount && <>
+        {money(old,item.currency)} → </>}{money(amount ?? null,item.currency)}</li>)}</ul>}
+      {promos.length ? <ul>{promos.map(label => <li key={label}>{label}{priorPromo?.promotions && !priorPromo.promotions.includes(label) ? ' · newly observed' : ''}</li>)}</ul>
+        : !offerPrices?.length && <p className="text-zinc-400">No public promotion observed.</p>}
       {!!ended.length && <p className="text-zinc-400">No longer shown · {ended.join(' · ')}</p>}
     </div>}
   </div>;
@@ -66,13 +76,21 @@ function sourceStatus(source: ChannelSourceResult) {
   return 'No matching observations returned';
 }
 
-export default function CompetitionEvidencePanel({ evidence, rivals, channels }: { evidence: CompetitionEvidence; rivals: WeeklyObservation[]; channels?: ChannelReportEvidence }) {
+export default function CompetitionEvidencePanel({ evidence, rivals, channels, productReport = false }: {
+  evidence: CompetitionEvidence; rivals: WeeklyObservation[]; channels?: ChannelReportEvidence; productReport?: boolean;
+}) {
   const { coverage, ownOffers, previousOwnOffers } = evidence;
   const missing = coverage.selectedChannels.filter(channel => !coverage.channelsWithOffers.includes(channel));
   const options = channels && channelOptions(channels.selection.market);
   const label = (id: string) => (options ? [...options.online, ...options.offline].find(item => item.id === id)?.label : undefined) ?? id;
   const currency = ownOffers[0]?.currency;
-  const prices = rivals.flatMap(item => item.currency === currency && item.price !== null ? [item.price] : []).sort((a, b) => a - b);
+  const measure = productReport && ownOffers[0] ? unitPrice(ownOffers[0])?.unit : undefined;
+  const prices = rivals.flatMap(item => {
+    if (item.currency !== currency || item.price === null) return [];
+    if (!productReport) return [item.price];
+    const normalized = unitPrice(item);
+    return normalized && normalized.unit === measure ? [normalized.amount] : [];
+  }).sort((a, b) => a - b);
   const middle = Math.floor(prices.length / 2);
   const median = prices.length % 2 ? prices[middle] : (prices[middle - 1] + prices[middle]) / 2;
   return <>
@@ -109,7 +127,7 @@ export default function CompetitionEvidencePanel({ evidence, rivals, channels }:
     </section>
     {prices.length > 0 && currency && <section className={panel + ' space-y-2'}>
       <h3 className="font-bold">Category price and promotion snapshot</h3>
-      <p className="text-sm text-zinc-300">{prices.length} verified rival offers ranged from {money(prices[0], currency)} to {money(prices[prices.length - 1], currency)} per listing. The median was {money(median, currency)}.</p>
+      <p className="text-sm text-zinc-300">{prices.length} verified rival offers ranged from {money(prices[0], currency)} to {money(prices[prices.length - 1], currency)} per {measure ?? 'listing'}. The median was {money(median, currency)}.</p>
       <p className="text-sm text-zinc-400">{rivals.filter(item => item.promotions?.some(promotion => !promotion.startsWith('Published list price:'))).length} rivals showed a public campaign or coupon.</p>
     </section>}
     <section className={panel + ' space-y-3'}>
@@ -121,7 +139,7 @@ export default function CompetitionEvidencePanel({ evidence, rivals, channels }:
             <ProductSource url={item.url}>{productChannel(item.url)} · {item.name}</ProductSource>
             <p>{money(item.price, item.currency)} · {item.availability} · {item.rating}/5 · {item.reviewCount} published ratings or reviews</p>
             {prior && <p className="text-xs text-zinc-400">
-              {prior.price != null && <>Price · {money(prior.price, prior.currency)} → {money(item.price, item.currency)}. </>}
+              {priceComparable(item,prior) && <>Price · {money(prior.price, prior.currency)} → {money(item.price, item.currency)}. </>}
               {prior.reviewCountKind === item.reviewCountKind && prior.reviewCount != null && item.reviewCount != null && <>Review count · {prior.reviewCount} → {item.reviewCount}.</>}
             </p>}
             <DemandAndPromotion item={item} prior={prior} />

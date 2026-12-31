@@ -81,6 +81,7 @@ export function hasComparableProductName(name: string, terms: string[]) {
   if (terms.length === 2 && terms[1] === 'ozu') {
     if (words[words.indexOf(terms[0]) + 1] !== 'ozu') return false;
     if (/\d\s*(?:kg|g|gr|gram|ml|l)\b[^+]*\+\s*[^+]*\d\s*(?:kg|g|gr|gram|ml|l)\b/i.test(name)) return false;
+    if (/\b(?:ve|ile|and|with)\b.+\b(?:paketi|bundle|seti)\b/i.test(normalizedText(name))) return false;
   }
   return terms.length > 0 && terms.every(word => available.has(term(word))) &&
     !conflictingForms.some(form => available.has(form) && !terms.includes(form));
@@ -89,11 +90,14 @@ export function hasComparableProductName(name: string, terms: string[]) {
 export function packFromLabel(name: string): WeeklyObservation['netContent'] {
   const label = normalizedText(name);
   const measures = [...label.matchAll(/\b(\d{1,5}(?:[.,]\d{1,2})?)\s*(kg|gr|gram|g|ml|cc|lt|litre|l)\b/g)];
-  if (measures.length !== 1 || /\b(?:[2-9]\d*|1\d+)\s*(?:adet|li\b|paket|pack|x\b)/.test(label)) return undefined;
-  const [, value, raw] = measures[0];
-  const amount = Number(value.replace(',', '.')) * (['kg', 'lt', 'litre', 'l'].includes(raw) ? 1000 : 1);
-  if (!Number.isFinite(amount) || amount <= 0) return undefined;
-  return { amount, unit: ['kg', 'gr', 'gram', 'g'].includes(raw) ? 'g' : 'ml' };
+  if (!measures.length || /\b(?:[2-9]\d*|1\d+)\s*(?:adet|li\b|paket|pack|x\b|×)|[+×*]|\b[×x]\s*(?:[2-9]\d*|1\d+)\b/.test(label)) return undefined;
+  const sizes = measures.map(([,value,raw]) => ({
+    amount: Number(value.replace(',', '.')) * (['kg', 'lt', 'litre', 'l'].includes(raw) ? 1000 : 1),
+    unit: ['kg','gr','gram','g'].includes(raw) ? 'g' as const : 'ml' as const,
+  }));
+  const [size] = sizes;
+  if (!Number.isFinite(size.amount) || size.amount <= 0 || sizes.some(item => item.amount !== size.amount || item.unit !== size.unit)) return undefined;
+  return size;
 }
 
 function publicInteger(value: string) {

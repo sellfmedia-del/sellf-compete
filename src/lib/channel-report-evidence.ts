@@ -160,7 +160,9 @@ export function measureChannelFields(report: ChannelReportEvidence, offers: Week
       ['price',item => item.price !== null && !!item.currency],['stock',item => !!item.availability],
       ['rating',item => item.rating !== null],['review-count',item => item.reviewCount !== null],
       ['positive-reviews',item => !!item.feedback?.positive],['critical-reviews',item => !!item.feedback?.negative],
-      ['promotions',item => !!item.promotions?.some(label => !label.startsWith('Published list price:'))],
+      ['promotions',item => !!item.promotions?.some(label => !label.startsWith('Published list price:')) ||
+        item.marketplacePricing?.displayed !== undefined || item.marketplacePricing?.membership !== undefined ||
+        item.marketplacePricing?.app !== undefined],
     ];
     if (source.channel !== 'website') measures.splice(2,0,
       ['sales',item => hasMarketEvidence({...item,demand:item.demand?.filter(entry => entry.kind === 'sales')})],

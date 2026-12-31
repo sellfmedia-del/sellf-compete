@@ -69,10 +69,10 @@ function sourceFor(channel: string, market: AuditMarket, query: string, links: s
   };
   switch (channel) {
     case 'hepsiburada':
-      return { actor:'topapi~hepsiburada-scraper', cap:weekly ? 0.009 : 0.026,
+      return { actor:'topapi~hepsiburada-scraper', cap:weekly ? 0.009 : 0.026,seconds:weekly ? 13 : 16,
         input:{ searchQueries:[query], ...(exact ? { startUrls:[exact] } : {}), sort:'best_selling', skipSponsored:true,
           maxItems:weekly ? 5 : 12, maxItemsPerSource:weekly ? 5 : 10, includeDetails:!weekly,
-          includeReviews:true, maxReviewsPerProduct:weekly ? 1 : 3, includeSellerProfiles:false } };
+          includeReviews:!!exact, maxReviewsPerProduct:weekly ? 1 : 3, includeSellerProfiles:false } };
     case 'n11':
       return { actor:'dodoflix~n11-scraper', cap:weekly ? 0.006 : 0.013,seconds:weekly ? 15 : 21,
         input:{ searchQueries:[query], ...(exact ? { startUrls:[{url:exact}] } : {}),sort:'SALES_VOLUME',
@@ -110,11 +110,11 @@ function alternateSource(channel: string, market: AuditMarket, query: string, li
         maxProductVariantsAsSeparateResults:0, maxOffers:0, scrapeSellers:false, useCaptchaSolver:false },
     };
   }
-  if (weekly) return undefined;
+  if (weekly && channel !== 'hepsiburada') return undefined;
   switch (channel) {
     case 'hepsiburada':
-      return { actor:'scrapewise~hepsiburada-scraper',cap:0.029,seconds:24,
-        input:{ searchTerms:[query],sortBy:'bestSellers',maxItems:7,includeDetails:false,includeReviews:false } };
+      return { actor:'scrapewise~hepsiburada-scraper',cap:weekly ? 0.010 : 0.029,seconds:23,
+        input:{ searchTerms:[query],sortBy:'bestSellers',maxItems:weekly ? 3 : 7,includeDetails:false,includeReviews:false } };
     case 'n11':
       return { actor:'solidcode~n11-scraper',cap:0.029,seconds:23,
         input:{ searchQueries:[query],maxProductsPerQuery:8,scrapeProductDetails:true } };
@@ -294,30 +294,45 @@ function amazonTurkeyVariant(product: RecordRow, label: unknown) {
 }
 
 async function amazonTurkeyReviews(products: RecordRow[], ids: string[], request: ChannelRequest, attempts: SourceAttempt[]) {
-  const selected = ids.slice(0,3);
-  const actor = 'webdatalabs~amazon-reviews-scraper';
-  const reads = await Promise.all([['1','2'],['4','5']].map(starRatings => readCappedActor(actor,{
-    productUrls:selected.map(id => ({url:`https://www.amazon.com.tr/dp/${id}`})),maxReviewsPerProduct:3,
-    starRatings,verifiedOnly:true,includeReviewerNames:false,
-  },0.004 + selected.length * 0.012,request.budget,request.signal,47)));
-  const verified = reads.flatMap((read,index) => {
-    const checked = records(read.rows).filter(row => selected.includes(value(row.productAsin)) &&
-      row.marketplace === 'amazon.com.tr' && row.verifiedPurchase === true && value(row.text).length >= 6 &&
-      (index ? (ratingValue(row.rating) ?? 0) >= 4 : (ratingValue(row.rating) ?? 0) >= 1 && (ratingValue(row.rating) ?? 5) <= 2));
-    const matches = checked.filter(row => products.some(product => product.asin === row.productAsin && amazonTurkeyVariant(product,row.variant)));
-    attempts.push({ source:actor, fields:[index ? 'positive-reviews' : 'critical-reviews'],rows:read.rows.length,
-      offers:new Set(matches.map(row => row.productAsin)).size,
-      status:read.status !== 'rows' ? read.status : matches.length ? 'verified' : checked.length ? 'identity-unverified' : 'unparsed',
-      ...(read.httpStatus ? {httpStatus:read.httpStatus} : {}) });
-    return matches;
-  });
+  const owned = new Set(request.links.flatMap(link => {
+    const url = https(link);
+    return url && productChannel(url) === 'amazon.com.tr' ? [new URL(url).pathname.match(/\/dp\/([A-Z\d]{10})(?:\/|$)/i)?.[1]] : [];
+  }));
+  const publisher = normalizedText(request.publisher?.name ?? '');
+  const byId = new Map(products.map(item => [value(item.asin),item]));
+  const priority = (id: string) => owned.has(id) ? 2 : Number(!!publisher && normalizedText(value(byId.get(id)?.brand)) === publisher);
+  const selected = ids.slice().sort((left,right) => priority(right) - priority(left)).slice(0,request.weekly ? 1 : 2);
+  const url = (id: string) => `https://www.amazon.com.tr/dp/${id}`;
+  const actor = 'jaybird~amazon-reviews-scraper';
+  const read = await readCappedActor(actor,{
+    domain:'amazon.com.tr',productUrls:selected.map(url),maxProducts:selected.length,maxReviewsPerAsin:6,includeMediaReviews:false,
+    verifiedOnly:true,
+  },request.weekly ? 0.009 : 0.004 + selected.length * 0.008,request.budget,request.signal,request.weekly ? 13 : 22);
+  const candidates = records(read.rows).filter(row => row.recordType === 'review' && selected.includes(value(row.asin)) &&
+    row.url === url(value(row.asin)) && row.verifiedPurchase === true && value(row.text).length >= 6);
+  const verified = candidates.filter(row => {
+    const product = byId.get(value(row.asin));
+    return !!product && (row.variantAsin ? row.variantAsin === row.asin : amazonTurkeyVariant(product,row.variant));
+  }).map(row => ({ productAsin:row.asin,text:row.text,rating:row.rating }));
+  for (const low of [false,true]) {
+    const field = low ? 'critical-reviews' : 'positive-reviews';
+    const samePolarity = (row: RecordRow) => {
+      const rating = ratingValue(row.rating);
+      return rating !== null && (low ? rating >= 1 && rating <= 2 : rating >= 4);
+    };
+    const matches = verified.filter(samePolarity);
+    attempts.push({source:actor,fields:[field],rows:read.rows.length,offers:new Set(matches.map(row => row.productAsin)).size,
+      status:read.status !== 'rows' ? read.status : matches.length ? 'verified' : candidates.some(samePolarity) ? 'identity-unverified' :
+        records(read.rows).some(row => /blocked|access denied|request failed/i.test(value(row.statusMessage))) ? 'request-failed' : 'empty',
+      ...(read.httpStatus ? {httpStatus:read.httpStatus} : {})});
+  }
   return products.map(product => ({ ...product,sampledReviews:verified.filter(row => row.productAsin === product.asin) }));
 }
 
 async function amazonWithReviews(rows: unknown[], request: ChannelRequest, attempts: SourceAttempt[]) {
   const country = amazonReviewMarkets[request.market.code];
   const exactMarket = exactAmazonReviewMarkets[request.market.code];
-  const turkey = request.market.code === 'TR' && !request.weekly;
+  const turkey = request.market.code === 'TR';
   if (!country && !turkey && (!exactMarket || request.weekly)) return rows;
   const products = records(rows);
   const ids = [...new Set(products.filter(row => !row.isSponsored && hasComparableProductName(value(row.title), request.terms))
@@ -608,11 +623,16 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
     const attempts: SourceAttempt[] = [];
     const reviewableRows: unknown[] = [];
     const n11ReviewHint = channel === 'n11' && !weekly ? links.map(n11ReviewPage).find(Boolean) : undefined;
+    // A slow primary must not consume the time needed for the bounded weekly backup.
+    const earlyHepsiburada = weekly && channel === 'hepsiburada' && original && alternate &&
+      budget.remaining >= original.cap + alternate.cap ?
+      readCappedActor(alternate.actor,alternate.input,alternate.cap,budget,signal,alternate.seconds ?? 23) : undefined;
     let offers: WeeklyObservation[] = [];
     let source: string | undefined;
     for (const step of sequence) {
       if (!step) continue;
-      const read = await readCappedActor(step.actor, step.input, step.cap, budget, signal, step.seconds ?? (weekly ? 21 : 30));
+      const read = await (step === alternate && earlyHepsiburada ? earlyHepsiburada :
+        readCappedActor(step.actor, step.input, step.cap, budget, signal, step.seconds ?? (weekly ? 21 : 30)));
       const normalized = marketplaceSourceOffers(channel, market, read.rows, observedAt);
       const comparable = normalized.filter(item => hasComparableProductName(item.name, terms));
       const status = attemptStatus(step.actor, read, normalized, comparable);
@@ -622,8 +642,8 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
       if (acceptsReviewRows) reviewableRows.push(...read.rows);
       offers = reportOffers(offers,comparable);
       source ??= step.actor;
-      if (acceptsReviewRows ? offers.filter(hasMarketEvidence).length >= MIN_VERIFIED_RIVALS :
-        offers.filter(contextualFields).length >= MIN_VERIFIED_RIVALS) break;
+      if (!earlyHepsiburada && (acceptsReviewRows ? offers.filter(hasMarketEvidence).length >= MIN_VERIFIED_RIVALS :
+        offers.filter(contextualFields).length >= MIN_VERIFIED_RIVALS)) break;
     }
     const n11Candidate = channel === 'n11' && !weekly ? offers.find(offer => n11ReviewHint && n11ReviewPage(offer.url) === n11ReviewHint &&
       !offer.feedback?.focusedLowRatings && !offer.noPublishedLowRatings) ?? offers.find(offer => hasMarketEvidence(offer) &&

@@ -1,7 +1,7 @@
 import type { ChannelReportEvidence } from './channel-report-evidence';
 import type { CompetitionEvidence, DemandEvidence, Feedback } from './competition-evidence';
 import { canonicalUrl } from './arena-data';
-import { priceComparable } from './weekly-product-comparison';
+import { priceComparable, unitPrice } from './weekly-product-comparison';
 
 export const WEEKLY_TRACKING_LIMIT = 20;
 
@@ -15,6 +15,15 @@ export const WEEKLY_SECTIONS = [
 export type WeeklySection = typeof WEEKLY_SECTIONS[number]['id'];
 export const DEFAULT_WEEKLY_SECTIONS = WEEKLY_SECTIONS.map(section => section.id);
 export type Availability = 'in stock' | 'out of stock' | 'limited' | 'preorder' | 'backorder';
+export type MarketplaceOfferPricing = {
+  sellerId?: string;
+  listingId?: string;
+  itemNumber?: string;
+  standard?: number;
+  displayed?: number;
+  membership?: number;
+  app?: number;
+};
 export type WeeklyObservation = {
   name: string;
   url: string;
@@ -29,6 +38,7 @@ export type WeeklyObservation = {
   promotions?: string[];
   contextLabel?: string;
   price: number | null;
+  marketplacePricing?: MarketplaceOfferPricing;
   currency: string | null;
   availability: Availability | null;
   rating: number | null;
@@ -111,12 +121,15 @@ export function buildWeeklyReport(market: string, product: WeeklyObservation, co
 
   const actions: string[] = [];
   if (product.availability === 'out of stock') actions.push('Review replenishment for the tracked product.');
-  const price = product.price;
-  const pack = product.netContent;
-  if (price !== null && product.currency && pack && competitors.some(item => item.price !== null &&
-    item.currency === product.currency && item.netContent?.unit === pack.unit &&
-    item.price / item.netContent.amount < price / pack.amount)) {
-    actions.push('Review your unit price and offer against lower-priced comparable packs in the same currency.');
+  const measuredPrice = unitPrice(product);
+  const lowerOffer = measuredPrice && competitors.flatMap(item => {
+    const measured = unitPrice(item);
+    return measured && item.currency === product.currency && measured.unit === measuredPrice.unit && measured.amount < measuredPrice.amount ?
+      [{item,amount:measured.amount}] : [];
+  }).sort((first,second) => first.amount - second.amount)[0];
+  if (measuredPrice && lowerOffer && product.currency) {
+    const currency = new Intl.NumberFormat('en',{style:'currency',currency:product.currency});
+    actions.push(`Review your position against ${lowerOffer.item.brand ?? lowerOffer.item.name}: ${currency.format(lowerOffer.amount)} per ${measuredPrice.unit} versus ${currency.format(measuredPrice.amount)} for your offer.`);
   }
   if (!competitors.length) actions.push('Review the product category and compare public offers when more listings are available.');
   return { market, observedAt: observedAt.toISOString(), previousAt: prior?.observedAt ?? null, product, competitors, changes, actions };

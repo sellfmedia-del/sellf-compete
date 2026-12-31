@@ -13,6 +13,7 @@ import { linkRivalOffers, measureChannelFields, sourceFieldLabels, type ChannelR
 import { canonicalUrl, type ProductObservation } from './arena-data';
 import { publicUrl } from './input-validation';
 import { AccessError } from './server-access';
+import { isTrendyolPrice } from './weekly-product-comparison';
 import { observeWeeklyProduct } from './weekly-product-source';
 import { discoverBoynerBestsellerLinks, recoverBoynerOffers, recoverPublisherProduct } from './structured-product-fallback';
 import { collectHepsiburadaReviewBatch, HEPSIBURADA_WEEKLY_BATCH_CENTS, hepsiburadaListing, type SharedHepsiburadaRead } from './hepsiburada-review-source';
@@ -196,7 +197,8 @@ export function rankTrendyolCategories(discovered: Discovery[], terms: string[],
 }
 
 async function observeTrendyol(query: string, brand: string, known: string[], category: string | undefined, signal: AbortSignal,
-  onDemand: boolean, scheduled?: { productId?: string; seed: Promise<unknown[]>; compact?: boolean }, attempts?: SourceAttempt[]) {
+  onDemand: boolean, scheduled?: { productId?: string; seed: Promise<unknown[]>; compact?: boolean }, attempts?: SourceAttempt[],
+  previousRivals: WeeklyObservation[] = []) {
   const reviewInput = { reviewsOnly:true, includeReviews:true, reviewSort:'newest' };
   const lowRatingInput = { ...reviewInput, reviewRatings:['1', '2'] };
   function ownLowReviews(productId: string) {
@@ -210,18 +212,40 @@ async function observeTrendyol(query: string, brand: string, known: string[], ca
   const pinnedId = scheduled?.productId;
   const terms = query.split(' ');
   const keyword = terms.length === 2 && terms[1] === 'ozu' ? query : terms[0];
+  const prior = previousRivals.filter(item => isTrendyolProduct(item.url) && hasComparableProductName(item.name,terms)).slice(0,5);
+  const priorRead = category && prior.length ? trendyolDataset({
+    startUrls:prior.map(item => {
+      const url = new URL(item.url);
+      const offer = item.marketplacePricing;
+      if (offer?.sellerId) url.searchParams.set('merchantId',offer.sellerId);
+      if (offer?.sellerId && offer.itemNumber) url.searchParams.set('itemNumber',offer.itemNumber);
+      return url.href;
+    }), maxResults:prior.length,includeDetails:false,
+  }, onDemand ? '0.008' : '0.0025',signal,onDemand ? '18' : '12',attempts) : undefined;
   // Start both product review samples while the category is still being read.
   const earlyOwnReviews = pinnedId && category ? ownLowReviews(pinnedId) : undefined;
   const earlyOwnRecent = pinnedId && category ? ownRecentReviews(pinnedId) : undefined;
   const data = category ? await trendyolDataset({
     startUrls:[category], sort:'bestSeller', maxResults:onDemand ? 100 : 16,
     // The actor retains the original unfiltered category position for matching rows.
-    ...(onDemand ? {} : { includeKeywords:[keyword] }),
-  }, onDemand ? '0.038' : scheduled?.compact ? '0.008' : '0.0183', signal, onDemand ? '17' : '14',attempts) : await trendyolDataset({
+    ...(!onDemand || prior.length || brand && terms[1] === 'ozu' ? { includeKeywords:[keyword] } : {}),
+  }, onDemand ? '0.038' : scheduled?.compact ? priorRead ? '0.0055' : '0.008' : priorRead ? '0.0158' : '0.0183',
+  signal, onDemand ? '20' : '14',attempts) : await trendyolDataset({
     searchQueries:[query], startUrls:known.filter(isTrendyolProduct).slice(0, 5), maxResults:onDemand ? 16 : 10,
     includeReviews:true, maxReviewsPerProduct:onDemand ? 5 : 2, reviewSort:'newest',
   }, onDemand ? '0.062' : scheduled?.compact ? '0.008' : '0.0196', signal, onDemand ? '24' : '16',attempts);
   const listings = readTrendyolListings(data, category);
+  if (priorRead) {
+    const rows = await priorRead;
+    const returned = readTrendyolListings(rows).filter(item => prior.some(old =>
+      canonicalUrl(old.url) === canonicalUrl(item.url) &&
+      (!old.marketplacePricing?.sellerId || old.marketplacePricing.sellerId === item.marketplacePricing?.sellerId) &&
+      (!old.marketplacePricing?.itemNumber || old.marketplacePricing.itemNumber === item.marketplacePricing?.itemNumber)));
+    const notRanked = returned.filter(item => !listings.some(ranked => canonicalUrl(ranked.url) === canonicalUrl(item.url)));
+    attempts?.push({source:'Trendyol · prior listings',fields:['rank'],rows:rows.length,offers:returned.length,
+      status:returned.some(hasMarketEvidence) ? 'verified' : returned.length ? 'demand-unverified' : 'empty'});
+    listings.push(...notRanked);
+  }
   const comparable = listings.filter(item => hasComparableProductName(item.name, terms));
   if (data.length && !comparable.length) attempts?.push({source:'Trendyol · listings', status:listings.length ? 'no-comparable-offers' : 'unparsed',
     rows:data.length,offers:0});
@@ -506,7 +530,8 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
   const category = knownCategory ?? onDemandCategory?.category ?? (categorySearch && scheduled
     ? await resolveScheduledCategory(scheduled.seed, categorySearch, initialTerms, actorLinks) : undefined);
   const trendyolAttempts: SourceAttempt[] = [];
-  const actor = hasTrendyol ? observeTrendyol(query, job.brand_name, actorLinks, category, signal, onDemand, scheduled,trendyolAttempts) : Promise.resolve([]);
+  const actor = hasTrendyol ? observeTrendyol(query, job.brand_name, actorLinks, category, signal, onDemand, scheduled,
+    trendyolAttempts,previous?.competitors) : Promise.resolve([]);
   const boyner = await publisherBoyner;
   if (boyner) boynerSearch.push(boyner.attempt);
   const discovered = [...(boyner?.urls ?? []).map(url => ({url,raw:''})),...(await categorySearch ?? onDemandCategory?.categorySearch ?? []),
@@ -566,7 +591,9 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
     }
   }
   const observedAt = product.collectedAt ? new Date(product.collectedAt) : startedAt;
-  const baseline = previous && isPriorCompetitionPeriod(previous.observedAt, observedAt.getTime()) ? previous : null;
+  const legacyTrendPrices = previous && [previous.product,...previous.competitors].some(item => isTrendyolPrice(item) && !item.marketplacePricing) &&
+    [product,...found.competitors].some(item => item.marketplacePricing?.standard !== undefined);
+  const baseline = previous && !legacyTrendPrices && isPriorCompetitionPeriod(previous.observedAt, observedAt.getTime()) ? previous : null;
   const competition = buildCompetitionEvidence(found, baseline, observedAt.getTime());
   if (competition.productFeedback.sampled < 2 || competition.categoryFeedback.sampled < 5 ||
     found.competitors.filter(item => item.feedback?.sampled).length < MIN_VERIFIED_RIVALS ||
@@ -592,12 +619,13 @@ async function finishWeeklyJob(admin: SupabaseClient, job: WeeklyJob, sourceRead
   const eligibility = await admin.rpc('compete_weekly_run_allowed', claim);
   if (eligibility.error) throw new Error('Weekly eligibility could not be confirmed.');
   const report = eligibility.data === true ? await collectWeeklyReport(job,false,undefined,sourceReads).catch(cause => {
-    console.warn('Weekly competition evidence unavailable', { reason: cause instanceof CompetitionCoverageError ? cause.message : 'Source request failed' });
+    console.warn('Weekly competition evidence unavailable', { week:job.week_start,
+      reason: cause instanceof CompetitionCoverageError ? cause.message : 'Source request failed' });
     return null;
   }) : null;
   const { data, error } = await admin.rpc('compete_weekly_finish', { ...claim, p_report: report });
   if (error) throw new Error('Weekly report result could not be persisted.');
-  return data === 'ready' && report?.phase === 'report';
+  return data === 'ready' && !!report;
 }
 
 type HepsiburadaTarget = {job: WeeklyJob; link: string};
@@ -734,6 +762,40 @@ async function loadWeeklyArenaReferences(admin: SupabaseClient, byOwner: Map<str
   }));
 }
 
+async function loadWeeklyManualHistory(admin: SupabaseClient, jobs: WeeklyJob[]) {
+  if (!jobs.length) return;
+  const now = Date.now();
+  const history = await admin.from('compete_on_demand_product_reports')
+    .select('brand_id,product_url,sku,report')
+    .eq('status','ready')
+    .in('brand_id',[...new Set(jobs.map(job => job.brand_id))])
+    .in('product_url',[...new Set(jobs.map(job => job.product_url))])
+    .gte('saved_at',new Date(now - 32 * 86_400_000).toISOString())
+    .order('saved_at',{ascending:false})
+    .limit(jobs.length * 32);
+  if (history.error) {
+    console.warn('Prior on-demand observations could not be loaded for weekly reports.');
+    return;
+  }
+  for (const job of jobs) {
+    const market = findAuditMarket(job.market)?.code;
+    const sameScope = (candidate: WeeklyReport) => {
+      const selection = candidate.channelEvidence?.selection;
+      return (!job.selection && !selection) || (!!job.selection && !!selection &&
+        [...job.selection.channels].sort().join(',') === [...selection.channels].sort().join(',') &&
+        [...job.selection.locations].sort().join(',') === [...selection.locations].sort().join(','));
+    };
+    const latest = (history.data ?? []).flatMap(row => {
+      const report = row.report as WeeklyReport | null;
+      return row.brand_id === job.brand_id && row.product_url === job.product_url && row.sku === job.product.sku &&
+        report?.market === market && report?.competition && sameScope(report) && isPriorCompetitionPeriod(report.observedAt,now) ? [report] : [];
+    }).sort((a,b) => Date.parse(b.observedAt) - Date.parse(a.observedAt))[0];
+    if (latest && (!job.previous_report || Date.parse(latest.observedAt) > Date.parse(job.previous_report.observedAt))) {
+      job.previous_report = latest;
+    }
+  }
+}
+
 export async function refreshWeeklyReports(admin: SupabaseClient) {
   const { data, error } = await admin.rpc('compete_weekly_claim', { p_now: new Date().toISOString(), p_limit: 20 });
   if (error || !Array.isArray(data)) throw new Error('Weekly report jobs could not be reserved.');
@@ -751,10 +813,12 @@ export async function refreshWeeklyReports(admin: SupabaseClient) {
     entries: catalogItems(Array.isArray(brand.details?.products) ? brand.details.products : []),
   }]));
   const arenaJobsByOwner = new Map<string, WeeklyJob[]>();
+  const catalogJobs: WeeklyJob[] = [];
   const selectionsByProduct = new Map((preferences.data ?? []).map(row => [JSON.stringify([row.brand_id, row.product_key]), row.selection]));
   for (const job of jobs) {
     const catalog = catalogByBrand.get(job.brand_id);
     const entry = catalog?.entries.find(item => item.urls.includes(job.product_url));
+    if (entry && !entry.sharedListing) catalogJobs.push(job);
     const selection = entry ? readChannelSelection(selectionsByProduct.get(JSON.stringify([job.brand_id, entry.key])), catalog?.details) : null;
     const effective = selection ?? readChannelSelection(defaultChannelSelection(catalog?.details), catalog?.details);
     job.selection = effective?.market === findAuditMarket(job.market)?.code ? effective ?? undefined : undefined;
@@ -771,7 +835,7 @@ export async function refreshWeeklyReports(admin: SupabaseClient) {
       arenaJobsByOwner.set(catalog.owner, ownerJobs);
     }
   }
-  await loadWeeklyArenaReferences(admin, arenaJobsByOwner);
+  await Promise.all([loadWeeklyArenaReferences(admin,arenaJobsByOwner),loadWeeklyManualHistory(admin,catalogJobs)]);
   const hepsiburadaBatches = weeklyHepsiburadaSourceBatches(admin,jobs);
   const walmartBatches = weeklyWalmartSourceBatches(admin,jobs);
   const categoryReads: WeeklyCategoryReads = new Map();

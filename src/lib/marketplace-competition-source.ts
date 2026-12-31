@@ -1,7 +1,7 @@
 import { canonicalUrl } from './arena-data';
 import { demandFromText, feedbackFromReviews, hasComparableProductName, normalizedText, packFromLabel, productChannel, type DemandEvidence } from './competition-evidence';
 import { publicUrl } from './input-validation';
-import type { WeeklyObservation } from './weekly-competition';
+import type { MarketplaceOfferPricing, WeeklyObservation } from './weekly-competition';
 
 type Fields = Record<string, unknown>;
 function fields(value: unknown): Fields {
@@ -27,6 +27,25 @@ function countOf(input: unknown) {
 function codes(input: unknown) {
   const value = String(input ?? '');
   return /^(?:\d{8}|\d{12,14})$/.test(value) ? value : undefined;
+}
+
+function trendyolOfferPricing(row: Fields): MarketplaceOfferPricing {
+  const standard = valueOf(row.sellingPrice);
+  const displayed = valueOf(row.price);
+  const membership = valueOf(row.plusPrice);
+  const app = valueOf(row.appPrice);
+  const sellerId = String(row.sellerId ?? '');
+  const listingId = text(row.listingId);
+  const itemNumber = String(row.itemNumber ?? '');
+  return {
+    ...(/^\d+$/.test(sellerId) ? {sellerId} : {}),
+    ...(/^[a-z\d-]{8,80}$/i.test(listingId) ? {listingId} : {}),
+    ...(/^\d+$/.test(itemNumber) ? {itemNumber} : {}),
+    ...(standard !== null ? {standard} : {}),
+    ...(displayed !== null && displayed !== standard ? {displayed} : {}),
+    ...(membership !== null && membership !== standard ? {membership} : {}),
+    ...(app !== null && app !== standard ? {app} : {}),
+  };
 }
 
 export function isTrendyolProduct(url: string) {
@@ -88,17 +107,18 @@ export function readTrendyolListings(input: unknown, bestsellerCategory?: string
         if (rank.name !== 'bestSeller' || !countOf(rank.rank)) continue;
         demand.push({ kind:'rank', position:Number(rank.rank), scope:category, metric:'bestselling', url:link });
       }
-      const position = countOf(row.position);
-      if (bestsellerCategory && row.sourceType === 'categoryUrl' && row.isSponsored === false && position &&
-        trendyolCompetitionCategory(row.sourceInput) === bestsellerCategory) {
-        const scope = new URL(bestsellerCategory).pathname.slice(1).replace(/-x-c\d+$/, '').replaceAll('-', ' ');
-        demand.push({ kind:'rank', position, scope:`${scope} · Best-selling sort`, metric:'bestselling',
-          url:`${bestsellerCategory}?sst=BEST_SELLER` });
-      }
+    }
+    const position = countOf(row.position);
+    if (bestsellerCategory && row.sourceType === 'categoryUrl' && row.isSponsored === false && position &&
+      trendyolCompetitionCategory(row.sourceInput) === bestsellerCategory) {
+      const scope = new URL(bestsellerCategory).pathname.slice(1).replace(/-x-c\d+$/, '').replaceAll('-', ' ');
+      demand.push({ kind:'rank', position, scope:`${scope} · Best-selling sort`, metric:'bestselling',
+        url:`${bestsellerCategory}?sst=BEST_SELLER` });
     }
     const sales = demandFromText(text(row.orderCountText), link);
     if (sales) demand.push(sales);
-    const price = valueOf(row.price);
+    const marketplacePricing = trendyolOfferPricing(row);
+    const price = marketplacePricing.standard ?? valueOf(row.price);
     const regular = valueOf(row.originalPrice);
     const promotions = rows(row.promotions, 12)
       .filter(promotion => !promotion.endDate || Date.parse(String(promotion.endDate)) > Date.now())
@@ -109,7 +129,7 @@ export function readTrendyolListings(input: unknown, bestsellerCategory?: string
     const written = countOf(row.reviewCount);
     const collectedAt = typeof row.scrapedAt === 'string' && Number.isFinite(Date.parse(row.scrapedAt))
       ? new Date(row.scrapedAt).toISOString() : undefined;
-    return [{ url:link, name, brand, gtin:codes(row.barcode), price, currency:'TRY',
+    return [{ url:link, name, brand, gtin:codes(row.barcode), price, currency:'TRY', marketplacePricing,
       ...(collectedAt ? { collectedAt } : {}),
       availability:row.inStock === true ? 'in stock' as const : row.inStock === false ? 'out of stock' as const : null,
       rating:ratingOf(row.rating), reviewCount:written ?? countOf(row.ratingCount), reviewCountKind:written !== null ? 'reviews' as const : 'ratings' as const,
@@ -160,6 +180,11 @@ export function mergeMarketplaceObservations(list: WeeklyObservation[]): WeeklyO
     if (!key) continue;
     const current = merged.get(key);
     if (!current) { merged.set(key, item); continue; }
+    const firstOffer = current.marketplacePricing;
+    const secondOffer = item.marketplacePricing;
+    if (firstOffer && secondOffer && ((firstOffer.sellerId && secondOffer.sellerId && firstOffer.sellerId !== secondOffer.sellerId) ||
+      (firstOffer.listingId && secondOffer.listingId && firstOffer.listingId !== secondOffer.listingId) ||
+      (firstOffer.itemNumber && secondOffer.itemNumber && firstOffer.itemNumber !== secondOffer.itemNumber))) continue;
     const currentPrice = current.price !== null && !!current.currency;
     const currentReviews = current.reviewCount !== null;
     const currentHasBoth = !!(current.feedback?.positive && current.feedback.negative);

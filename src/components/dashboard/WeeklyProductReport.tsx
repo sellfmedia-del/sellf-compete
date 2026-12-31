@@ -4,7 +4,9 @@ import { useState } from 'react';
 import CompetitionEvidencePanel, { DemandAndPromotion } from './CompetitionEvidencePanel';
 import { button, field, money, panel, ProductSource, shortDate } from './competition-report-ui';
 import { findAuditMarket } from '@/src/lib/audit-markets';
-import { compareWeeklyProduct, priceComparable } from '@/src/lib/weekly-product-comparison';
+import { canonicalUrl } from '@/src/lib/arena-data';
+import { normalizedText, productChannel } from '@/src/lib/competition-evidence';
+import { compareWeeklyProduct, isTrendyolPrice, priceComparable, sameMarketplaceOffer, unitPrice } from '@/src/lib/weekly-product-comparison';
 import type { WeeklyObservation, WeeklyReport, WeeklyReportEntry } from '@/src/lib/weekly-competition';
 
 export { button, field, money, panel, ProductSource, shortDate } from './competition-report-ui';
@@ -27,7 +29,7 @@ function Offer({ item, before, showChanges, showOffer, showReviews, note }: {
   const old = showChanges ? before : undefined;
   const samePriceBasis = priceComparable(item, old);
   const pack = item.netContent;
-  const unitPrice = pack && item.price !== null && item.currency ? money(item.price / pack.amount * (pack.unit === 'item' ? 1 : 100), item.currency) : null;
+  const normalizedPrice = unitPrice(item);
   return (
     <div className="space-y-3 py-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm font-semibold">
@@ -37,10 +39,12 @@ function Offer({ item, before, showChanges, showOffer, showReviews, note }: {
       </div>
       <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
         {showOffer && <>
-          <div><dt className="text-xs text-zinc-400">Price</dt><dd>{money(item.price, item.currency)}
+          <div><dt className="text-xs text-zinc-400">{isTrendyolPrice(item) ? item.marketplacePricing?.standard !== undefined ? 'Standard price' : 'Observed price' : 'Price'}</dt><dd>{money(item.price, item.currency)}
             {samePriceBasis && old && (
               <span className="block text-xs text-zinc-400">{old.price === item.price ? 'Unchanged' : `${money(old.price, old.currency)} → ${money(item.price, item.currency)}`}</span>
             )}
+            {old && !samePriceBasis && isTrendyolPrice(item) &&
+              <span className="block text-xs text-zinc-400">Same seller, variant and standard price not verified for both dates.</span>}
           </dd></div>
           <div><dt className="text-xs text-zinc-400">Availability</dt><dd className="first-letter:uppercase">{item.availability ?? 'Unavailable'}
             {old?.availability && item.availability && <span className="block text-xs text-zinc-400">{old.availability === item.availability ? 'Unchanged' : `${old.availability} → ${item.availability}`}</span>}
@@ -53,7 +57,7 @@ function Offer({ item, before, showChanges, showOffer, showReviews, note }: {
       </dl>
       {showOffer && pack && (
         <p className="text-xs text-zinc-400">Declared quantity {pack.amount} {pack.unit}
-          {unitPrice && <> · {unitPrice} / {pack.unit === 'item' ? 'item' : `100 ${pack.unit}`}</>}
+          {normalizedPrice && <> · {money(normalizedPrice.amount,item.currency)} / {normalizedPrice.unit}</>}
         </p>
       )}
       {showReviews && item.themes.length > 0 && <p className="text-xs text-zinc-400">Recurring feedback · {item.themes.join(', ')}</p>}
@@ -117,36 +121,53 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
                 <ul className="space-y-2 text-sm">
                   {report.changes.map((change, index) => <li key={index}>
                     <span className="font-semibold">{change.name}</span>
-                    {change.price && <span className="ml-2">{money(change.price.previous, change.price.currency)} → {money(change.price.current, change.price.currency)}</span>}
+                    {change.price && ![report.product,...report.competitors].some(item => item.name === change.name && isTrendyolPrice(item)) &&
+                      <span className="ml-2">{money(change.price.previous, change.price.currency)} → {money(change.price.current, change.price.currency)}</span>}
                     {change.availability && <span className="ml-2">{change.availability.previous} → {change.availability.current}</span>}
                     {showReviews && change.reviewCount !== null && <span className="ml-2">{change.reviewCount > 0 ? '+' : ''}{change.reviewCount} published reviews or ratings</span>}
                   </li>)}
                 </ul>
               )}
               {comparison.prior && (() => {
-                const pairs = [{ item: report.product, before: comparison.prior.product }, ...comparison.rivals];
+                const ownAlternates = (report.competition?.ownOffers ?? []).filter(item => canonicalUrl(item.url) !== canonicalUrl(report.product.url))
+                  .map(item => ({item,before:comparison.prior?.competition?.ownOffers.find(old => canonicalUrl(old.url) === canonicalUrl(item.url))}));
+                const pairs = [{ item: report.product, before: comparison.prior.product }, ...ownAlternates, ...comparison.rivals];
                 const changes = pairs.flatMap(({ item, before }) => {
                   if (!before) return [];
                   const signals: string[] = [];
                   if (priceComparable(item, before) && item.price !== before.price) signals.push(
-                    `${money(before.price, before.currency)} → ${money(item.price, item.currency)}`);
-                  if (item.availability && before.availability && item.availability !== before.availability) signals.push(
+                    `Standard price ${money(before.price, before.currency)} → ${money(item.price, item.currency)}`);
+                  const sameOffer = !isTrendyolPrice(item) || sameMarketplaceOffer(item,before);
+                  if (sameOffer && item.availability && before.availability && item.availability !== before.availability) signals.push(
                     `${before.availability} → ${item.availability}`);
+                  const rank = item.demand?.find(entry => entry.kind === 'rank' && entry.metric === 'bestselling');
+                  const olderRank = rank?.kind === 'rank' && before.demand?.find(entry => entry.kind === 'rank' &&
+                    entry.metric === rank.metric && canonicalUrl(entry.url) === canonicalUrl(rank.url) &&
+                    normalizedText(entry.scope) === normalizedText(rank.scope));
+                  if (rank?.kind === 'rank' && olderRank && olderRank.kind === 'rank' && rank.position !== olderRank.position) {
+                    signals.push(`Best-seller rank #${olderRank.position} → #${rank.position}`);
+                  }
+                  if (sameOffer && before.marketplacePricing?.displayed !== item.marketplacePricing?.displayed &&
+                    item.marketplacePricing?.displayed !== undefined) {
+                    signals.push(`Displayed promotional price ${money(item.marketplacePricing.displayed,item.currency)}`);
+                  }
+                  const campaign = sameOffer && before.promotions && item.promotions?.find(label =>
+                    !label.startsWith('Published list price:') && !before.promotions?.includes(label));
+                  if (campaign) signals.push(`Newly observed campaign · ${campaign}`);
                   if (showReviews && item.rating !== null && before.rating !== null && item.rating !== before.rating) signals.push(
                     `Rating ${before.rating} → ${item.rating}`);
                   if (showReviews && item.reviewCountKind === before.reviewCountKind && item.reviewCount !== null && before.reviewCount !== null && item.reviewCount !== before.reviewCount) signals.push(
-                    `Published reviews or ratings ${before.reviewCount} → ${item.reviewCount}`);
+                    `${item.reviewCountKind === 'ratings' ? 'Ratings' : item.reviewCountKind === 'reviews' ? 'Written reviews' : 'Published reviews or ratings'} ${before.reviewCount} → ${item.reviewCount}`);
                   return signals.length ? [{ item, signals }] : [];
                 });
                 return <>
                   {changes.length > 0 ? <ul className="divide-y divide-zinc-800 text-sm">
                     {changes.map(({ item, signals }) => <li key={item.url} className="flex flex-wrap justify-between gap-2 py-2">
-                      <ProductSource url={item.url}>{item.name}</ProductSource><span>{signals.join(' · ')}</span>
+                      <ProductSource url={item.url}>{item.name} · {productChannel(item.url)}</ProductSource><span>{signals.join(' · ')}</span>
                     </li>)}
                   </ul> : <p className="text-sm text-zinc-300">No change was verified in the available measures.</p>}
                   <p className="text-xs text-zinc-400">
-                    {comparison.category.matched} of {report.competitors.length} rival listings were verified in both reports.
-                    {comparison.missingRivals.length > 0 && <> {comparison.missingRivals.length} previous {comparison.missingRivals.length === 1 ? 'listing was' : 'listings were'} unavailable to verify this week.</>}
+                    {comparison.category.matched} of {comparison.prior.competitors.length} previous rivals were verified again. {report.competitors.length} verified in this report.
                   </p>
                 </>;
               })()}
@@ -166,7 +187,7 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
                     note={showChanges && comparison.prior && !before ? 'Newly observed' : undefined} />)}
                 </div> : <p className="pt-3 text-sm text-zinc-400">No comparable rival offers were verified for this observation.</p>}
                 {showChanges && comparison.missingRivals.length > 0 && <div className="space-y-1 border-t border-zinc-800 pt-3 text-sm text-zinc-400">
-                  <p>Not verified this week</p>
+                  <p>Previous rivals without verified evidence in this report</p>
                   <ul>{comparison.missingRivals.map(item => <li key={item.url}><ProductSource url={item.url}>{item.name}</ProductSource></li>)}</ul>
                 </div>}
               </section>
@@ -176,16 +197,17 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
             <section className={panel + ' space-y-3'}>
               <h3 className="font-bold">Category signals{categoryLabel ? ` · ${categoryLabel}` : ''}</h3>
               <p className="text-sm text-zinc-400">Based on comparable rival offers for this product in {market?.label ?? report.market}.</p>
-              {comparison.category.price && <p className="text-sm">
-                Median price · <strong>{money(comparison.category.price.before, comparison.category.price.currency)} → {money(comparison.category.price.after, comparison.category.price.currency)}</strong> · {comparison.category.priced} matched listings
+              {comparison.category.unitPrice && <p className="text-sm">
+                Median price per {comparison.category.unitPrice.unit} · <strong>{money(comparison.category.unitPrice.before, comparison.category.unitPrice.currency)} → {money(comparison.category.unitPrice.after, comparison.category.unitPrice.currency)}</strong> · {comparison.category.unitPrice.count} matched listings
               </p>}
               {comparison.category.stock && <p className="text-sm">
                 In stock · <strong>{comparison.category.stock.before} → {comparison.category.stock.after}</strong> out of {comparison.category.stock.count} matched listings
               </p>}
-              {!comparison.category.price && !comparison.category.stock && <p className="text-sm text-zinc-400">A category comparison needs at least two rival listings with the same metric verified in both reports.</p>}
+              {showReviews && comparison.category.reviews && <p className="text-sm">Written review sample across the same {comparison.category.reviews.count} rivals · {comparison.category.reviews.before.count} → {comparison.category.reviews.after.count} sampled. Positive {comparison.category.reviews.before.positive} → {comparison.category.reviews.after.positive}, low-rated {comparison.category.reviews.before.negative} → {comparison.category.reviews.after.negative}.</p>}
+              {!comparison.category.unitPrice && !comparison.category.stock && <p className="text-sm text-zinc-400">A category comparison needs at least two rival listings with the same metric verified in both reports.</p>}
             </section>
           )}
-          {report.competition && <CompetitionEvidencePanel evidence={report.competition} rivals={report.competitors} channels={report.channelEvidence} />}
+          {report.competition && <CompetitionEvidencePanel evidence={report.competition} rivals={report.competitors} channels={report.channelEvidence} productReport />}
           {showActions && (
             <section className={panel + ' space-y-2'}>
               <h3 className="font-bold">Priority actions</h3>
