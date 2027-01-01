@@ -369,9 +369,15 @@ test('Arena and Quick Audit use verified Trendyol rows from the same capped coll
   }));
   const allCalls = [];
   let truncated = false;
+  const hepsiburada = 'https://www.hepsiburada.com/first-brand-karadut-ozu-p-HBCV00004QLXSI';
   global.fetch = async (source, options) => {
     const url = new URL(source);
     const input = JSON.parse(options.body);
+    if (url.host === 'api.tavily.com') return Response.json({results:[]});
+    if (url.pathname.includes('topapi~hepsiburada')) return Response.json([{url:hepsiburada,name:'Karadut Özü 670 Gr',brand:brands[1],
+      price:115,currency:'TRY',rating:4.5,reviewCount:20,inStock:true,
+      reviews:[{text:'Kargo paketi dökülmüş.',rating:1},{text:'Tadı ve kıvamı güzel.',rating:5}]}]);
+    if (url.pathname.includes('scrapewise~hepsiburada')) return Response.json([]);
     assert.equal(url.pathname,'/v2/acts/scrapersdelight~trendyol-scraper/run-sync-get-dataset-items');
     const limit = Number(url.searchParams.get('maxTotalChargeUsd'));
     assert.ok(limit > 0);
@@ -398,6 +404,92 @@ test('Arena and Quick Audit use verified Trendyol rows from the same capped coll
   assert.ok(audit.deepSentiment.product_praises.length);
   assert.ok(audit.deepSentiment.product_pain_points.length);
   assert.ok(allCalls.splice(0).reduce((sum, amount)=>sum + amount,0) < 0.60);
+  const selection = {market:'TR',channels:['trendyol','hepsiburada'],locations:[]};
+  const scoped = await runAuditEngine(listing,'product','My Website',market,'','Turkish',undefined,selection,undefined,'competition');
+  assert.equal(scoped.quickAudit.distinctRivals,5);
+  assert.deepEqual(scoped.quickAudit.channels.map(channel => channel.channel),selection.channels);
+  assert.equal(scoped.quickAudit.channels[1].offers[0].role,'context');
+  assert.deepEqual(scoped.quickAudit.comparisons[0].offers.map(entry => entry.offer.price),[101,115]);
+  assert.ok(scoped.quickAudit.reservedUsd <= 0.90);
   truncated = true;
   await assert.rejects(runAuditEngine(listing,'product','Trendyol',market), /Only 3 of 5/);
+  const pricing = await runAuditEngine(listing,'product','My Website',market,'','Turkish',undefined,selection,undefined,'pricing');
+  assert.equal(pricing.quickAudit.focus,'pricing');
+  assert.ok(pricing.quickAudit.channels[0].offers.some(offer => offer.price === 101));
+  const reviews = await runAuditEngine(listing,'product','My Website',market,'','Turkish',undefined,selection,undefined,'reviews');
+  assert.equal(reviews.quickAudit.focus,'reviews');
+  assert.ok(reviews.quickAudit.channels[0].offers.some(offer => offer.feedback.negative));
+});
+
+test('a saved Quick Audit SKU resolves within its brand and calculates a two-channel report for one credit',async()=>{
+  const db = mockDB(3);
+  const brandId = '12345678-1234-4321-1234-123456789abc';
+  const brand = {id:brandId,user_id:'owner',tier:'pro',details:{name:'Zühre Ana',website:'https://shop.example.test',market:'TR',products:[
+    {name:'Karadut Özü 670 g',sku:'K-670',url:'https://shop.example.test/karadut'},
+  ]}};
+  const original = db.from.bind(db);
+  db.from = table => {
+    if (table !== 'compete_brands') return original(table);
+    const filters = [];
+    const query = {select:()=>query,eq:(key,value)=>{filters.push([key,value]);return query;},
+      maybeSingle:async()=>({data:filters.every(([key,value])=>brand[key]===value) ? brand : null})};
+    return query;
+  };
+  let user = 'owner';
+  const route = loadRoute({
+    '@/src/lib/services/auditService':{runAuditEngine:async()=>assert.fail('Profitability must not call the research engine'), AuditSourceError:class extends Error {}},
+    '@/src/lib/audit-markets':auditMarketOptions,
+    '@/src/lib/server-access':{...access,adminClient:()=>db,authenticatedClient:async()=>({user:{id:user}})},
+  },'../src/app/api/audit/route.ts');
+  const body = {type:'product',market:'TR',focus:'profitability',brandId,productRef:{source:'catalog',id:'["sku","K-670"]'},
+    selection:{market:'TR',channels:['website','trendyol'],locations:[]},
+    profit:{productCost:100,channels:{website:{price:300,commission:10,shipping:20,packaging:10},trendyol:{price:350,commission:20,shipping:25,packaging:5}}}};
+  const request = input => route.POST(new Request('http://localhost/api/audit',{method:'POST',body:JSON.stringify(input)}));
+  const result = await request(body);
+  assert.equal(result.status,200);
+  const resultBody = JSON.parse(JSON.stringify(await result.json()));
+  const {readAuditReport} = require('../src/types/audit.ts');
+  const report = readAuditReport(JSON.stringify(resultBody));
+  assert.equal(report.product_name,'Karadut Özü 670 g');
+  assert.equal(report.quickAudit.sku,'K-670');
+  assert.equal(report.quickAudit.reservedUsd,0);
+  assert.deepEqual(report.quickAudit.channels.map(channel=>channel.profit.contribution),[140,150]);
+  assert.equal(report.quickAudit.channels[1].profit.breakEven,162.5);
+  assert.equal(db.profile.credits,2);
+  const incomplete = await request({...body,profit:{...body.profit,channels:{website:body.profit.channels.website}}});
+  assert.equal(incomplete.status,200);
+  assert.ok((await incomplete.json()).quickAudit.channels[1].profit.missing.includes('commission'));
+  assert.equal(db.profile.credits,1);
+  assert.equal((await request({...body,profit:{productCost:100,channels:{}}})).status,422);
+  user = 'another-user';
+  assert.equal((await request(body)).status,404);
+  assert.equal((await request({...body,brandId:undefined,productRef:{source:'arena',id:db.product.id}})).status,404);
+  assert.equal(db.profile.credits,1);
+});
+
+test('Quick Audit rejects an overspend or an incomplete competition report and refunds the reservation',async()=>{
+  const db = mockDB(2);
+  const {QUICK_AUDIT_USD,SINGLE_REPORT_USD,WEEKLY_ATTEMPT_USD,ReportBudget} = require('../src/lib/report-budget.ts');
+  assert.deepEqual([QUICK_AUDIT_USD,SINGLE_REPORT_USD,WEEKLY_ATTEMPT_USD],[0.90,0.60,0.03]);
+  const budget = new ReportBudget(QUICK_AUDIT_USD);
+  assert.equal(budget.reserve(.60) && budget.reserve(.29),true);
+  assert.equal(budget.reserve(.02),false);
+  let result;
+  const route = loadRoute({
+    '@/src/lib/services/auditService':{runAuditEngine:async()=>result, AuditSourceError:class extends Error {}},
+    '@/src/lib/audit-markets':auditMarketOptions,
+    '@/src/lib/server-access':{...access,adminClient:()=>db,authenticatedClient:async()=>({user:{id:'owner'}})},
+  },'../src/app/api/audit/route.ts');
+  const selection = {market:'TR',channels:['trendyol','hepsiburada'],locations:[]};
+  const request = () => route.POST(new Request('http://localhost/api/audit',{method:'POST',body:JSON.stringify({
+    market:'TR',type:'idea',url:'Karadut özü',focus:'competition',selection,
+  })}));
+  for (const [distinctRivals,reservedUsd] of [[5,.901],[4,.90]]) {
+    result = {quickAudit:{selection,focus:'competition',distinctRivals,reservedUsd,channels:selection.channels.map(channel=>({channel}))}};
+    assert.equal((await request()).status,502);
+    assert.equal(db.profile.credits,2);
+  }
+  result.quickAudit.distinctRivals = 5;
+  assert.equal((await request()).status,200);
+  assert.equal(db.profile.credits,1);
 });

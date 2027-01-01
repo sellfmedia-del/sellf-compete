@@ -2,28 +2,29 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import type { ReportPublisher } from '../publisher-retail-directory';
 import type { ChannelSelection } from '../channel-selection';
-import { ReportBudget, SINGLE_REPORT_USD, generateReportContent } from '../report-budget';
+import { ReportBudget, QUICK_AUDIT_USD, generateReportContent } from '../report-budget';
 import { amazonMarketplace, publicUrl } from '../input-validation';
 import { normalizeMarketplaceDataset, normalizeMarketplaceItem } from '../arena-data';
 import { runTrendyolAudit, type TrendyolCatalogTarget } from './trendyol-reports';
 import { CompetitionCoverageError } from '../weekly-competition-server';
 import type { AuditChannel, AuditMarket, AuditType } from '../audit-markets';
+import type { AuditMarketFocus } from '../quick-audit';
 
 const genAI = new GoogleGenerativeAI(process.env.GOOGLE_GENERATIVE_AI_API_KEY!);
 
 export class AuditSourceError extends Error {}
 
 // YENİ ÖZELLİK: documentContent ve language (TR/EN) parametreleri eklendi
-export async function runAuditEngine(url: string, type: AuditType, platform: AuditChannel, market: AuditMarket, documentContent: string = "", language: string = "English", target?: TrendyolCatalogTarget, selection?: ChannelSelection, publisher?: ReportPublisher) {
+export async function runAuditEngine(url: string, type: AuditType, platform: AuditChannel, market: AuditMarket, documentContent: string = "", language: string = "English", target?: TrendyolCatalogTarget, selection?: ChannelSelection, publisher?: ReportPublisher, focus?: AuditMarketFocus) {
   if (selection || platform === 'Trendyol') {
     if (!selection && market.code !== 'TR') throw new AuditSourceError('Trendyol is available for Türkiye.');
-    try { return await runTrendyolAudit(url, type, documentContent, language, target, selection, publisher); }
+    try { return await runTrendyolAudit(url, type, documentContent, language, target, selection, publisher, focus); }
     catch (error) {
       if (error instanceof CompetitionCoverageError) throw new AuditSourceError(error.message);
       throw error;
     }
   }
-  const budget = new ReportBudget(SINGLE_REPORT_USD);
+  const budget = new ReportBudget(QUICK_AUDIT_USD);
   let scrapedData = "";
   let searchResearch = "";
   

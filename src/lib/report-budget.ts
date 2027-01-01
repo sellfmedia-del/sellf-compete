@@ -1,5 +1,6 @@
 export const WEEKLY_ATTEMPT_USD = 0.03;
 export const SINGLE_REPORT_USD = 0.60;
+export const QUICK_AUDIT_USD = 0.90;
 export const TAVILY_BASIC_USD = 0.008;
 const microsPerDollar = 1_000_000;
 

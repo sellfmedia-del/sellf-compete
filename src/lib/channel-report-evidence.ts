@@ -82,7 +82,7 @@ export type ChannelSourceResult = {
     { matchingRivalUrl?: string })[];
 };
 
-function sameRivalOffer(rival: WeeklyObservation, offer: WeeklyObservation) {
+export function sameRivalOffer(rival: WeeklyObservation, offer: WeeklyObservation) {
   if (!rival.brand || !offer.brand || normalizedText(rival.brand) !== normalizedText(offer.brand)) return false;
   const multipack = hasMultipackLabel(rival.name);
   if (!samePackageCount(rival.name,offer.name)) return false;
@@ -117,6 +117,7 @@ export type ChannelReportEvidence = {
   sources: ChannelSourceResult[];
   locations: LocalCompetitor[];
   reservedUsd: number;
+  auditOffers?: WeeklyObservation[];
 };
 
 function measuredField(field: SourceField, checked: number, verified: number, history: SourceAttempt[], publisherReportsNone = 0): FieldCoverage {

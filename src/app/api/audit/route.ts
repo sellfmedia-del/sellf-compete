@@ -1,8 +1,13 @@
 import { NextResponse } from 'next/server';
 import { resolveReportChannels, trendyolCatalogTarget } from '@/src/lib/services/trendyol-reports';
 import { AuditSourceError, runAuditEngine } from '@/src/lib/services/auditService';
-import { auditChannels, auditTargetError, findAuditMarket, legacyAuditMarket } from '@/src/lib/audit-markets';
+import { auditChannels, auditTargetError, findAuditMarket, legacyAuditMarket, reportCurrency } from '@/src/lib/audit-markets';
 import { AccessError, adminClient, authenticatedClient, withCredit } from '@/src/lib/server-access';
+import { prepareQuickAudit } from '../../../lib/services/quick-audit-target';
+import { quickAuditDetails } from '../../../lib/quick-audit-report';
+import { QUICK_AUDIT_USD } from '../../../lib/report-budget';
+import { MIN_VERIFIED_RIVALS } from '../../../lib/competition-evidence';
+import type { AuditReportData } from '../../../types/audit';
 
 export const maxDuration = 300;
 
@@ -14,12 +19,32 @@ export async function POST(request: Request) {
     const type = body.type;
     const documentContent = typeof body.documentContent === 'string' ? body.documentContent : '';
     const language = body.language === 'Turkish' ? 'Turkish' : 'English';
-    if ((type !== 'product' && type !== 'idea') || !url || url.length > 10000 || documentContent.length > 100000) {
+    const focused = body.focus !== undefined;
+    if ((type !== 'product' && type !== 'idea') || (!url && (!focused || body.productRef === undefined)) || url.length > 10000 || documentContent.length > 100000) {
       return NextResponse.json({ error: 'Please provide a valid target, platform and document.' }, { status: 400 });
     }
     const legacy = body.market === undefined;
     const market = legacy ? legacyAuditMarket(body.platform, type, url) : findAuditMarket(body.market);
     if (!market) return NextResponse.json({ error: 'Choose a supported target market.' }, { status: 400 });
+    if (focused) {
+      const admin = adminClient();
+      const input = await prepareQuickAudit(admin,user.id,body,market,type,url);
+      const report = await withCredit(admin,user.id,false,async () => {
+        const data: AuditReportData = input.focus === 'profitability' && input.profit ? {
+          quickAudit:quickAuditDetails(input.selection,input.focus,reportCurrency(market.code),0,undefined,[],[],input.target?.product.sku,input.profit),
+        } : await runAuditEngine(input.url,type,'My Website',market,documentContent,language,input.target,input.selection,input.publisher,
+          input.focus === 'profitability' ? undefined : input.focus);
+        const details = data.quickAudit;
+        if (!details || !Number.isFinite(details.reservedUsd) || details.reservedUsd > QUICK_AUDIT_USD ||
+          details.focus !== input.focus || details.channels.length !== input.selection.channels.length ||
+          (input.focus === 'competition' && details.distinctRivals < MIN_VERIFIED_RIVALS)) {
+          throw new AuditSourceError('The requested audit could not be verified.');
+        }
+        return {...data,product_name:input.name || data.product_name || url || input.url,market_code:market.code,
+          report_id:crypto.randomUUID(),created_at:new Date().toISOString()};
+      });
+      return NextResponse.json(report);
+    }
     const platform = legacy && body.platform === 'General' ? 'General' :
       auditChannels(market).find(channel => channel.id === body.platform)?.id;
     if (!platform) {

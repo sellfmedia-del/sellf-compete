@@ -7,6 +7,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, Loader2, TrendingUp, Lightbulb, Target, AlertTriangle, ShieldCheck } from 'lucide-react';
 import { useSingleAudit } from '@/src/hooks/useSingleAudit';
 import { findAuditMarket } from '@/src/lib/audit-markets';
+import AuditReport from '@/src/components/dashboard/AuditReport';
 
 export default function SingleAuditPage() {
   const params = useParams();
@@ -35,6 +36,9 @@ export default function SingleAuditPage() {
     );
   }
   const market = findAuditMarket(parsedData.market_code);
+  if (parsedData.quickAudit) return <div className="mx-auto max-w-6xl px-4 py-8 sm:px-8">
+    <AuditReport data={parsedData} auditType={audit.input_type} platform={audit.platform} archived onReset={() => router.push('/dashboard/history')} />
+  </div>;
 
   return (
     <div className="p-8 max-w-6xl mx-auto space-y-10 pb-24 animate-in fade-in slide-in-from-bottom-8 duration-700">

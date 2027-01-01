@@ -1,4 +1,5 @@
-import type { AuditMarket } from './audit-markets';
+import { reportCurrency, type AuditMarket } from './audit-markets';
+import type { AuditMarketFocus } from './quick-audit';
 import { canonicalUrl } from './arena-data';
 import { linkLocationReviews, measureChannelFields, type ChannelReportEvidence, type ChannelSourceResult, type LocalCompetitor, type SourceAttempt } from './channel-report-evidence';
 import { channelOptions, type ChannelSelection } from './channel-selection';
@@ -56,9 +57,7 @@ function allegroProductUrl(link: string) {
   return url.pathname.startsWith('/produkt/') ? url.origin + url.pathname : undefined;
 }
 
-export function reportCurrency(code: string) {
-  return ({ TR:'TRY', US:'USD', GB:'GBP', PL:'PLN' } as Record<string, string>)[code] ?? 'EUR';
-}
+export { reportCurrency } from './audit-markets';
 
 function sourceFor(channel: string, market: AuditMarket, query: string, links: string[], weekly: boolean): Source | undefined {
   const exact = links.find(url => productChannel(url).toLowerCase() === channel.replaceAll('-', ' '));
@@ -592,6 +591,7 @@ type ChannelRequest = {
   sharedHepsiburadaReviews?: Promise<SharedHepsiburadaRead>;
   sharedWalmartReviews?: Promise<SharedWalmartRead>;
   categoryReads?: WeeklyCategoryReads;
+  auditFocus?: AuditMarketFocus;
 };
 
 function sharedCategoryRead(request: ChannelRequest, channel: string, url: string, read: () => Promise<ActorRead>) {
@@ -610,6 +610,8 @@ function sharedCategoryRead(request: ChannelRequest, channel: string, url: strin
 
 export async function collectChannelSources(input: ChannelRequest): Promise<ChannelCollection> {
   const { selection, market, query, terms, links, weekly, observedAt, budget, signal } = input;
+  const pricingOnly = input.auditFocus === 'pricing';
+  const needsRanks = !input.auditFocus || input.auditFocus === 'competition';
   const offline = selection.channels.filter(id => id in offlineTerms);
   const channels = selection.channels.filter(id => !offline.includes(id) && id !== 'trendyol' && id !== 'website');
   // Start the sources that can verify demand before sources with offer context only.
@@ -643,14 +645,14 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
       attempts.push(status);
       if (!comparable.length) continue;
       const acceptsReviewRows = channel.startsWith('amazon.') || channel === 'walmart-marketplace';
-      if (acceptsReviewRows) reviewableRows.push(...read.rows);
+      if (acceptsReviewRows && !pricingOnly) reviewableRows.push(...read.rows);
       offers = reportOffers(offers,comparable);
       source ??= step.actor;
       if (weekly && channel === 'amazon.com.tr' && step === alternate && comparable.some(hasMarketEvidence)) break;
       if (!earlyHepsiburada && (acceptsReviewRows ? offers.filter(hasMarketEvidence).length >= MIN_VERIFIED_RIVALS :
         offers.filter(contextualFields).length >= MIN_VERIFIED_RIVALS)) break;
     }
-    const n11Candidate = channel === 'n11' && !weekly ? offers.find(offer => n11ReviewHint && n11ReviewPage(offer.url) === n11ReviewHint &&
+    const n11Candidate = channel === 'n11' && !weekly && !pricingOnly ? offers.find(offer => n11ReviewHint && n11ReviewPage(offer.url) === n11ReviewHint &&
       !offer.feedback?.focusedLowRatings && !offer.noPublishedLowRatings) ?? offers.find(offer => hasMarketEvidence(offer) &&
       n11ReviewPage(offer.url) && !offer.feedback?.focusedLowRatings && !offer.noPublishedLowRatings) : undefined;
     const n11ReviewUrl = n11Candidate && n11ReviewPage(n11Candidate.url);
@@ -658,7 +660,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
     const knownDemand = offers.filter(hasMarketEvidence).length;
     let prefetchedWalmart: Promise<unknown[]> | undefined;
     let walmartDetailRows: unknown[] = [];
-    if (channel === 'walmart-marketplace' && knownDemand < MIN_VERIFIED_RIVALS && !signal.aborted && (!weekly || knownDemand === MIN_VERIFIED_RIVALS - 1)) {
+    if (channel === 'walmart-marketplace' && needsRanks && knownDemand < MIN_VERIFIED_RIVALS && !signal.aborted && (!weekly || knownDemand === MIN_VERIFIED_RIVALS - 1)) {
       const priorIds = new Set((input.priorRivalUrls ?? []).flatMap(url => walmartListingId(url) ?? []));
       const candidates = offers.filter(item => !hasMarketEvidence(item) && walmartListingId(item.url))
         .sort((a,b) => Number(priorIds.has(walmartListingId(b.url)!)) - Number(priorIds.has(walmartListingId(a.url)!)))
@@ -693,8 +695,8 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
         .filter(item => hasComparableProductName(item.name,terms)));
     }
     if (channel === 'hepsiburada' && offers.length && !signal.aborted) {
-      const reviews = enrichHepsiburadaReviews(offers,links,budget,signal,attempts,weekly,input.sharedHepsiburadaReviews);
-      const rank = !weekly && !offers.some(hasMarketEvidence) ? (async () => {
+      const reviews = pricingOnly ? offers : enrichHepsiburadaReviews(offers,links,budget,signal,attempts,weekly,input.sharedHepsiburadaReviews);
+      const rank = needsRanks && !weekly && !offers.some(hasMarketEvidence) ? (async () => {
         if (budget.remaining < 0.079) {
           attempts.push({source:'Hepsiburada · best sellers',fields:['rank'],status:'budget',rows:0,offers:0});
           return [];
@@ -716,7 +718,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
         }
       }
     }
-    if (channel === 'n11' && !signal.aborted && (rankedWeekly || !weekly) && !offers.some(hasMarketEvidence)) {
+    if (channel === 'n11' && needsRanks && !signal.aborted && (rankedWeekly || !weekly) && !offers.some(hasMarketEvidence)) {
       const category = priorCategory ? {url:priorCategory,attempt:undefined} : await discoverSortedCategory(channel, query, budget, signal);
       if (category.attempt) attempts.push(category.attempt);
       if (category.url) {
@@ -763,7 +765,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
         }
       }
     }
-    if (channel === 'pazarama' && !signal.aborted && (rankedWeekly || !weekly || budget.remaining >= 0.017) && !offers.some(hasMarketEvidence)) {
+    if (channel === 'pazarama' && needsRanks && !signal.aborted && (rankedWeekly || !weekly || budget.remaining >= 0.017) && !offers.some(hasMarketEvidence)) {
       const category = priorCategory ? {url:priorCategory,attempt:undefined} : await discoverSortedCategory(channel,query,budget,signal);
       if (category.attempt) attempts.push(category.attempt);
       if (category.url) {
@@ -822,7 +824,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
         if (offers.some(hasMarketEvidence)) source = provider;
       }
     }
-    if (channel === 'allegro' && !weekly && offers.length && !signal.aborted) {
+    if (channel === 'allegro' && !weekly && !pricingOnly && offers.length && !signal.aborted) {
       offers = await allegroWithReviews(offers,input,attempts);
     }
     if (n11Reviews && n11ReviewUrl) {

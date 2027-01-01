@@ -1,11 +1,14 @@
 import type { ChannelSelection } from './channel-selection';
+import type { AuditProductRef, ProfitInput, QuickAuditFocus } from './quick-audit';
 import { BRAND_MARKETS, findBrandMarket } from './brand-market-options';
 import { AMAZON_MARKETPLACES, amazonMarketplace, publicUrl } from './input-validation';
 
 export type AuditMarket = { code: string; label: string; amazonHost?: string };
 export type AuditType = 'product' | 'idea';
+export type AuditTargetKind = AuditType | 'saved';
 export type AuditChannel = 'Trendyol' | 'Amazon' | 'My Website' | 'N11' | 'Physical Store' | 'General';
-export type AuditFormData = { url: string; platform: AuditChannel; market: string; documentContent: string; brandId?: string; selection?: ChannelSelection };
+export type AuditFormData = { url: string; platform?: AuditChannel; market: string; documentContent: string; brandId?: string;
+  selection?: ChannelSelection; focus?: QuickAuditFocus; productRef?: AuditProductRef; profit?: ProfitInput };
 
 const countryNames = new Intl.DisplayNames('en', { type: 'region' });
 const marketCodes = [...new Set([...BRAND_MARKETS.map(market => market.code), ...Object.keys(AMAZON_MARKETPLACES)])];
@@ -30,6 +33,10 @@ export function auditChannels(market: AuditMarket): { id: AuditChannel; label: s
   if (market.code === 'TR') channels.push({ id: 'N11', label: 'n11' });
   channels.push({ id: 'My Website', label: 'My Website' }, { id: 'Physical Store', label: 'Physical Store' });
   return channels;
+}
+
+export function reportCurrency(code: string) {
+  return ({ TR:'TRY', US:'USD', GB:'GBP', PL:'PLN' } as Record<string,string>)[code] ?? 'EUR';
 }
 
 export function legacyAuditMarket(platform: unknown, type: AuditType, url: string): AuditMarket | undefined {

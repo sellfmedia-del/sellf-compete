@@ -33,14 +33,21 @@ export default async function WorkspacePreview({ searchParams }: { searchParams:
   if (!previewIsReadOnly()) notFound();
   const { setup, view } = await searchParams;
   const weekly = view === 'weekly' || view === 'products';
-  const brands = setup === 'first' ? [] : exampleBrands.map(brand => weekly && brand.tier === 'pro' ? {
+  const audit = view === 'audit';
+  const brands = setup === 'first' ? [] : exampleBrands.map(brand => audit && brand.tier === 'pro' ? {
+    ...brand,
+    details: {...brand.details,name:'Karadut Özü pilot',categories:['Fruit extracts'],market:'Türkiye',website:'https://mulberry.example',
+      marketplaces:['Trendyol','Amazon.com.tr','Hepsiburada'],locations:['İstanbul'],assets:[],products:[
+        {name:'Karadut Özü 670 g',sku:'PILOT-670',url:'https://mulberry.example/karadut-ozu'},
+      ]},
+  } : weekly && brand.tier === 'pro' ? {
     ...brand,
     details: { ...brand.details, products: [
       { name: 'Northline linen cushion cover', sku: 'NL-100', url: 'https://northline.example/linen-cover' },
       { name: 'Northline cotton throw', sku: 'NL-200', url: 'https://northline.example/cotton-throw' },
     ] },
   } : brand);
-  const selected = weekly ? brands.find(brand => brand.tier === 'pro') : brands[0];
+  const selected = weekly || audit ? brands.find(brand => brand.tier === 'pro') : brands[0];
   const initial: BrandWorkspace = { brands, selectedId: selected?.id ?? null, canStart: true, firstTier: 'essential' };
   return (
     <BrandWorkspaceProvider demo initial={initial}>

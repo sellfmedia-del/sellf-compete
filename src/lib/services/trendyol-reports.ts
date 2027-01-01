@@ -15,13 +15,15 @@ import { recoverBoynerOffers, recoverPublisherProduct } from '../structured-prod
 import type { ReportPublisher } from '../publisher-retail-directory';
 import { readChannelSelection, type ChannelSelection } from '../channel-selection';
 import { publicUrl } from '../input-validation';
-import { ReportBudget, SINGLE_REPORT_USD } from '../report-budget';
-import { findAuditMarket } from '../audit-markets';
+import { QUICK_AUDIT_USD, ReportBudget, SINGLE_REPORT_USD } from '../report-budget';
+import { findAuditMarket, reportCurrency } from '../audit-markets';
 import { identifyMarketplaceProduct } from '../verified-channel-sources';
 import { marketAcceptsListing, productChannel } from '../competition-evidence';
 import { competitionDay, type WeeklyObservation } from '../weekly-competition';
 import type { ChannelReportEvidence, LocalCompetitor } from '../channel-report-evidence';
 import type { AuditReportData } from '../../types/audit';
+import type { AuditMarketFocus } from '../quick-audit';
+import { quickAuditDetails } from '../quick-audit-report';
 
 export type TrendyolCatalogTarget = { brand: string; product: BrandProduct; urls: string[] };
 
@@ -50,7 +52,7 @@ export async function resolveReportChannels(admin: SupabaseClient, userId: strin
 }
 
 async function collectReportProduct(url: string, target: TrendyolCatalogTarget | undefined, selection: ChannelSelection | undefined,
-  budget: ReportBudget, relatedUrls: string[] = [], publisher?: ReportPublisher) {
+  budget: ReportBudget, relatedUrls: string[] = [], publisher?: ReportPublisher, auditFocus?: AuditMarketFocus) {
   const market = findAuditMarket(selection?.market ?? 'TR');
   if (!market || !marketAcceptsListing(url, market.code, market.amazonHost)) {
     throw new CompetitionCoverageError('Use a product link from the selected market.');
@@ -70,7 +72,7 @@ async function collectReportProduct(url: string, target: TrendyolCatalogTarget |
   const report = await collectWeeklyReport({
     product_url: url, product, brand_name: brand, market:market.code, categories:[],
     publisher, marketplaces:selection ? undefined : ['Trendyol'], alternateUrls:target?.urls, relatedUrls,
-    trendyolEnabled:selection ? selection.channels.includes('trendyol') : true, selection, previous_report:null,
+    trendyolEnabled:selection ? selection.channels.includes('trendyol') : true, selection, previous_report:null, auditFocus,
   }, true, budget);
   const offer = selection ? report.product : report.competition?.ownOffers.find(item => isTrendyolProduct(item.url));
   if (!offer || !report.competition) throw new CompetitionCoverageError('An offer could not be verified for this product and variant.');
@@ -183,8 +185,7 @@ export async function runTrendyolArena(url: string, category: string, competitor
   };
 }
 
-async function analyzeReference(document: string, evidence: object, language: string, budget: ReportBudget) {
-  if (!budget.reserve(0.034)) throw new CompetitionCoverageError('The reference analysis exceeds this report budget.');
+async function analyzeReference(document: string, evidence: object, language: string) {
   const generationConfig = { maxOutputTokens:512, responseMimeType:'application/json', thinkingConfig:{ thinkingLevel:'minimal' } };
   const model = new GoogleGenerativeAI(process.env.GOOGLE_GENERATIVE_AI_API_KEY!).getGenerativeModel({
     model:'gemini-3.1-flash-lite', generationConfig,
@@ -203,10 +204,11 @@ Document: ${document}`;
 }
 
 export async function runTrendyolAudit(url: string, type: AuditType, document: string, language: string,
-  target?: TrendyolCatalogTarget, selection?: ChannelSelection, publisher?: ReportPublisher): Promise<AuditReportData> {
-  const budget = new ReportBudget(SINGLE_REPORT_USD);
-  const product = type === 'product' && (publicUrl(url) || !selection) ? await collectReportProduct(url, target, selection, budget, [], publisher) : null;
-  const result = product ?? (selection ? await collectSelectedIdea(url, selection, budget, publisher) : await collectTrendyolIdea(url, budget));
+  target?: TrendyolCatalogTarget, selection?: ChannelSelection, publisher?: ReportPublisher, focus?: AuditMarketFocus): Promise<AuditReportData> {
+  const budget = new ReportBudget(QUICK_AUDIT_USD);
+  if (document) budget.reserve(0.034);
+  const product = type === 'product' && (publicUrl(url) || !selection) ? await collectReportProduct(url, target, selection, budget, [], publisher, focus) : null;
+  const result = product ?? (selection ? await collectSelectedIdea(url, selection, budget, publisher, focus, target?.brand) : await collectTrendyolIdea(url, budget));
   const { competitors, evidence } = result;
   const turkish = language === 'Turkish';
   const unavailable = turkish ? 'Kamuya açık veri bulunamadı' : 'No public data verified';
@@ -214,7 +216,7 @@ export async function runTrendyolAudit(url: string, type: AuditType, document: s
   const pain = themes(evidence.categoryFeedback, 'negative', turkish);
   const prices = competitors.map(item => item.price).filter((price): price is number => price !== null);
   const currency = competitors[0]?.currency;
-  const range = `${Math.min(...prices)}–${Math.max(...prices)} ${currency}`;
+  const range = prices.length && currency ? `${Math.min(...prices)}–${Math.max(...prices)} ${currency}` : unavailable;
   const topSellers = competitors.map((item, index) => {
     const signals = item.demand?.filter(signal => signal.kind === 'sales' || signal.metric === 'bestselling') ?? [];
     return {
@@ -223,7 +225,15 @@ export async function runTrendyolAudit(url: string, type: AuditType, document: s
       source_url:item.url, demand:signals.map(signal => ({ url:signal.url, label:demandText(signal, turkish) })),
     };
   });
-  const strategicGaps = document ? await analyzeReference(document, { topSellers, praise, pain }, language, budget) : {
+  const details = focus && selection ? quickAuditDetails(selection,focus,reportCurrency(selection.market),budget.reserved,
+    result.channelEvidence,competitors,evidence.ownOffers,target?.product.sku) : undefined;
+  if (details && (focus === 'pricing' || focus === 'reviews')) {
+    const applicable = focus === 'pricing' ? details.channels.some(channel => channel.offers.some(offer => offer.price !== null || !!offer.promotions?.length)) :
+      details.channels.some(channel => channel.offers.some(offer => offer.feedback?.sampled) || channel.places.some(place => place.feedback?.sampled));
+    if (!applicable) throw new CompetitionCoverageError(focus === 'pricing' ? 'No public prices or promotions were verified for the selected channels.' :
+      'No written review samples could be verified for the selected channels.');
+  }
+  const strategicGaps = document ? await analyzeReference(document, { topSellers, praise, pain, channelEvidence:details?.channels }, language) : focus && focus !== 'competition' ? undefined : {
     pricing_opportunity: turkish ? `Rakip fiyat aralığı ${range}. Birim fiyatı ve kuponları karşılaştırın.` :
       `Comparable offers span ${range}. Benchmark the unit price and published coupons.`,
     product_improvement: turkish ? `Önce şu şikayetleri inceleyin: ${pain.join(', ')}.` : `Prioritize these review complaints: ${pain.join(', ')}.`,
@@ -231,7 +241,7 @@ export async function runTrendyolAudit(url: string, type: AuditType, document: s
       `Test messaging around the most praised themes: ${praise.join(', ')}.`,
   };
   return {
-    product_name:product?.offer.name, topSellers,
+    product_name:target?.product.name ?? product?.offer.name, topSellers, ...(details ? {quickAudit:details} : {}),
     ...(result.channelEvidence ? { channelCoverage:result.channelEvidence.sources.map(({channel,fields}) => ({channel,fields})) } : {}),
     deepSentiment: {
       overall_score:`${evidence.categoryFeedback.positive}/${evidence.categoryFeedback.sampled}`,

@@ -7,6 +7,7 @@ import Link from 'next/link';
 import { History, Calendar, ExternalLink, Trash2, Tag, Search, Loader2 } from 'lucide-react';
 // Az önce yazdığımız iş mantığı (Hook) içeri aktarılıyor
 import { useAuditHistory } from '@/src/hooks/useAuditHistory';
+import { QUICK_AUDIT_FOCUSES } from '@/src/lib/quick-audit';
 import { findAuditMarket } from '@/src/lib/audit-markets';
 
 export default function AuditHistoryPage() {
@@ -79,7 +80,8 @@ export default function AuditHistoryPage() {
                           {audit.input_type === 'product' ? 'PRODUCT' : 'IDEA'}
                         </span>
                       )}
-                      <span className="flex items-center gap-1"><Tag size={10} /> {[audit.platform, findAuditMarket(audit.raw_data?.market_code)?.label].filter(Boolean).join(' · ')}</span>
+                      <span className="flex items-center gap-1"><Tag size={10} /> {[audit.raw_data?.quickAudit ?
+                        QUICK_AUDIT_FOCUSES[audit.raw_data.quickAudit.focus] : audit.platform, findAuditMarket(audit.raw_data?.market_code)?.label].filter(Boolean).join(' · ')}</span>
                       <span className="w-1 h-1 bg-zinc-800 rounded-full" />
                       <span className="flex items-center gap-1"><Calendar size={10} /> {formatDate(audit.created_at)}</span>
                     </div>

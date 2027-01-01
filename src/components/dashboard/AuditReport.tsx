@@ -14,6 +14,7 @@ import { publicUrl } from '@/src/lib/input-validation';
 import { findAuditMarket } from '@/src/lib/audit-markets';
 import { channelOptions } from '@/src/lib/channel-selection';
 import SourceFieldCoverage from './SourceFieldCoverage';
+import QuickAuditResults, { quickAuditWordSections } from './QuickAuditResults';
 
 interface Props {
   data: AuditReportData;
@@ -21,10 +22,13 @@ interface Props {
   platform: string | null;
   onReset: () => void; 
   isTrial?: boolean; // YENİ: trial kullanıcısıysa true gelir
+  archived?: boolean;
 }
 
-export default function AuditReport({ data, auditType, platform, onReset, isTrial = false }: Props) {
+export default function AuditReport({ data, auditType, platform, onReset, isTrial = false, archived = false }: Props) {
   const market = findAuditMarket(data.market_code);
+  const notes = [data.strategicGaps?.pricing_opportunity,data.strategicGaps?.product_improvement,data.strategicGaps?.marketing_angle]
+    .filter((line): line is string => !!line);
   const [isDownloading, setIsDownloading] = useState(false);
   
   // YENİ STATES: Supabase kaydetme durumları
@@ -47,7 +51,11 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
               heading: HeadingLevel.TITLE,
               spacing: { after: 400 },
             }),
+            ...(data.product_name ? [new Paragraph({text:data.product_name,heading:HeadingLevel.HEADING_2})] : []),
             ...(market ? [new Paragraph({ text: `Target market: ${market.label}`, spacing: { after: 160 } })] : []),
+            ...(data.quickAudit ? [...quickAuditWordSections(data.quickAudit),...(notes.length ? [{title:'Analysis notes',lines:notes}] : [])].flatMap(section => [
+              new Paragraph({text:section.title,heading:HeadingLevel.HEADING_1}),...section.lines.map(text => new Paragraph({text})),
+            ]) : [
 
             new Paragraph({ text: "1. Category Top Sellers", heading: HeadingLevel.HEADING_1, spacing: { before: 200, after: 100 } }),
             ...(data.topSellers || []).map((seller, i) => new Paragraph({
@@ -80,6 +88,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
             new Paragraph({ children: [new TextRun({ text: "Pricing Opportunity: ", bold: true }), new TextRun({ text: data.strategicGaps?.pricing_opportunity || "Not available" })], spacing: { after: 100 } }),
             new Paragraph({ children: [new TextRun({ text: "Product Improvement: ", bold: true }), new TextRun({ text: data.strategicGaps?.product_improvement || "Not available" })], spacing: { after: 100 } }),
             new Paragraph({ children: [new TextRun({ text: "Marketing Angle: ", bold: true }), new TextRun({ text: data.strategicGaps?.marketing_angle || "Not available" })], spacing: { after: 100 } }),
+            ]),
           ],
         }],
       });
@@ -135,7 +144,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
         onClick={onReset} 
         className="text-zinc-600 hover:text-white transition-colors flex items-center gap-2 text-[10px] font-black uppercase tracking-widest mb-4"
       >
-        <ArrowLeft size={14} /> New Audit
+        <ArrowLeft size={14} /> {archived ? 'Back to History' : 'New Audit'}
       </button>
 
       <div className="flex flex-col md:flex-row justify-between items-end gap-4 mb-10">
@@ -152,7 +161,13 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+      {data.quickAudit ? <>
+        <QuickAuditResults details={data.quickAudit} />
+        {notes.length > 0 && <section className="space-y-2 rounded-2xl border border-zinc-800 p-5">
+          <h3 className="font-semibold">Analysis notes</h3>
+          <ul className="list-inside list-disc space-y-1 text-sm text-zinc-300">{notes.map((line,index) => <li key={index}>{line}</li>)}</ul>
+        </section>}
+      </> : <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
         {/* 1. KATEGORİ EN ÇOK SATANLAR (10'LU LİSTE - KAYDIRILABİLİR) */}
         <div className="md:col-span-7 bg-zinc-900/40 border border-zinc-800 rounded-[2.5rem] p-8 relative group flex flex-col h-[500px]">
           <h3 className="text-lg font-black uppercase italic tracking-tight flex items-center gap-2 mb-6 shrink-0">
@@ -300,7 +315,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
              </div>
           </div>
         </div>
-      </div>
+      </div>}
 
       {/* AKSİYON BUTONLARI */}
       {actionError && <p role="alert" className="text-sm text-red-400">{actionError}</p>}
@@ -325,14 +340,14 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
               {isDownloading ? 'Generating Word...' : 'Download Word Audit'}
             </button>
             
-            <button 
+            {!archived && <button
               onClick={handleSaveToHistory}
               disabled={isSaving || isSaved}
               className={`flex-1 border border-zinc-800 py-6 rounded-full font-black uppercase italic tracking-tight transition-all flex items-center justify-center gap-3 ${isSaved ? 'bg-green-500/10 text-green-500 border-green-500/30' : 'bg-zinc-900 text-white hover:bg-zinc-800'}`}
             >
               {isSaving ? <Loader2 size={20} className="animate-spin text-orange-500" /> : isSaved ? <CheckCircle2 size={20} className="text-green-500" /> : <Save size={20} className="text-orange-500" />}
               {isSaving ? 'Saving...' : isSaved ? 'Saved to History' : 'Save to History'}
-            </button>
+            </button>}
           </>
         )}
       </div>

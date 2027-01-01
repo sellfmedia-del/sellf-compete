@@ -1,4 +1,30 @@
-import type { ChannelSourceResult } from '../lib/channel-report-evidence';
+import type { ChannelSourceResult, LocalCompetitor } from '../lib/channel-report-evidence';
+import type { ChannelSelection } from '../lib/channel-selection';
+import type { ProfitScenario, QuickAuditFocus } from '../lib/quick-audit';
+import type { WeeklyObservation } from '../lib/weekly-competition';
+
+export type AuditChannelOffer = Pick<WeeklyObservation,'name' | 'url' | 'price' | 'currency' | 'availability' | 'rating' |
+  'reviewCount' | 'reviewCountKind' | 'feedback' | 'demand' | 'promotions' | 'marketplacePricing' | 'netContent'> & {
+    role: 'own' | 'rival' | 'context';
+  };
+export type AuditChannelSection = Pick<ChannelSourceResult,'channel' | 'fields' | 'status'> & {
+  label: string;
+  offers: AuditChannelOffer[];
+  places: LocalCompetitor[];
+  issues: ('request-failed' | 'budget' | 'no-match' | 'unverified')[];
+  profit?: ProfitScenario;
+};
+export type QuickAuditDetails = {
+  focus: QuickAuditFocus;
+  selection: ChannelSelection;
+  currency: string;
+  sku?: string;
+  distinctRivals: number;
+  channels: AuditChannelSection[];
+  comparisons: { name:string; offers: {channel:string; offer:AuditChannelOffer}[] }[];
+  productCost?: number | null;
+  reservedUsd: number;
+};
 
 export interface AuditReportData {
   product_name?: string;
@@ -12,6 +38,7 @@ export interface AuditReportData {
   sources?: { url: string; title: string }[];
   channelCoverage?: Pick<ChannelSourceResult,'channel' | 'fields'>[];
   warnings?: string[];
+  quickAudit?: QuickAuditDetails;
 }
 
 export function readAuditReport(value: unknown): AuditReportData | null {

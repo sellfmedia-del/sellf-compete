@@ -7,7 +7,7 @@ import AuditInputForm from '@/src/components/dashboard/AuditInputForm';
 import AuditReport from '@/src/components/dashboard/AuditReport';
 import BrandWorkspacePanel from '@/src/components/dashboard/BrandWorkspacePanel';
 import { useBrandWorkspace } from '@/src/components/dashboard/BrandWorkspaceProvider';
-import type { AuditFormData } from '@/src/lib/audit-markets';
+import type { AuditFormData, AuditTargetKind } from '@/src/lib/audit-markets';
 import type { Brand } from '@/src/lib/brand-workspace';
 import type { AuditReportData } from '@/src/types/audit';
 import { isUnpaidTrial } from '@/src/lib/payment-policy';
@@ -31,7 +31,8 @@ export default function DashboardPage() {
 
 function AuditDashboard({ brand }: { brand?: Brand }) {
   const [step, setStep] = useState(1); 
-  const [auditType, setAuditType] = useState<'product' | 'idea' | null>(null);
+  const [targetKind, setTargetKind] = useState<AuditTargetKind | null>(null);
+  const auditType = targetKind === 'saved' ? 'product' : targetKind;
   
   const [reportData, setReportData] = useState<AuditReportData | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -67,15 +68,15 @@ function AuditDashboard({ brand }: { brand?: Brand }) {
     fetchProfile();
   }, [supabase]);
 
-  const handleTypeSelect = (type: 'product' | 'idea') => {
-    setAuditType(type);
+  const handleTypeSelect = (type: AuditTargetKind) => {
+    setTargetKind(type);
     setStep(2);
   };
 
   const startAudit = async (formData: AuditFormData) => {
     setIsLoading(true);
     setAuditError(null); // YENİ: önceki hatayı temizle
-    setSelectedPlatform(formData.platform);
+    setSelectedPlatform(formData.platform ?? 'My Website');
 
     try {
       const response = await fetch('/api/audit', {
@@ -178,7 +179,6 @@ function AuditDashboard({ brand }: { brand?: Brand }) {
                 <h2 className="text-3xl font-black tracking-tighter uppercase italic text-white leading-tight">
                   Start New <span className="text-orange-500">Audit</span>
                 </h2>
-                <p className="text-zinc-500 text-xs mt-3 font-bold uppercase tracking-[0.2em]">Select your entry point to the ecosystem</p>
              </div>
              <AuditTypeSelector onSelect={handleTypeSelect} />
           </div>
@@ -187,7 +187,7 @@ function AuditDashboard({ brand }: { brand?: Brand }) {
         {step >= 2 && (
           <div className={`animate-in fade-in slide-in-from-bottom-4 duration-700 ${step === 3 ? 'opacity-50 pointer-events-none grayscale' : ''}`}>
             <AuditInputForm 
-              type={auditType!} 
+              type={targetKind!}
               primaryMarket={brand?.details.market}
               brand={brand}
               onBack={() => setStep(1)} 
@@ -208,7 +208,7 @@ function AuditDashboard({ brand }: { brand?: Brand }) {
               isTrial={profile?.is_trial ?? false}
               onReset={() => {
                 setStep(1);             // İlk adıma geri dön
-                setAuditType(null);     // Seçimi temizle
+                setTargetKind(null);
                 setReportData(null);    // Eski rapor verisini uçur
               }}
             /> 

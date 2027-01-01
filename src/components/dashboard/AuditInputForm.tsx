@@ -1,13 +1,17 @@
 'use client';
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { FileUp, ArrowLeft, Zap, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
-import { AUDIT_MARKETS, auditChannels, auditTargetError, findAuditMarket, type AuditChannel, type AuditFormData, type AuditType } from '@/src/lib/audit-markets';
-import { CHANNEL_MARKETS, type ChannelSelection } from '@/src/lib/channel-selection';
+import { AUDIT_MARKETS, auditChannels, auditTargetError, findAuditMarket, type AuditChannel, type AuditFormData, type AuditTargetKind } from '@/src/lib/audit-markets';
+import { CHANNEL_MARKETS, defaultChannelSelection, hasOfflineChannel, readChannelSelection, savedChannelLocations, type ChannelSelection } from '@/src/lib/channel-selection';
 import type { Brand } from '@/src/lib/brand-workspace';
-import ChannelPreferences from './ChannelPreferences';
+import { profitScenario, QUICK_AUDIT_FOCUSES, readProfitInput, readQuickAuditFocus, type ProfitInput, type QuickAuditFocus } from '@/src/lib/quick-audit';
+import { publicUrl } from '@/src/lib/input-validation';
+import ChannelSelectionFields from './ChannelSelectionFields';
+import AuditProductPicker, { type AuditProductOption } from './AuditProductPicker';
+import AuditProfitFields from './AuditProfitFields';
 
 interface Props {
-  type: AuditType;
+  type: AuditTargetKind;
   primaryMarket?: string;
   brand?: Brand;
   demo?: boolean;
@@ -24,19 +28,38 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
   const [marketCode, setMarketCode] = useState(defaultMarket?.code ?? '');
   const [platform, setPlatform] = useState<AuditChannel | ''>(() => defaultMarket ? auditChannels(defaultMarket)[0].id : '');
   const [targetError, setTargetError] = useState('');
-  const [savedChannels, setSavedChannels] = useState<ChannelSelection>();
-  const selection = savedChannels?.market === marketCode ? savedChannels : undefined;
+  const [savedChannels, setSavedChannels] = useState<ChannelSelection | null>(null);
+  const [drafts,setDrafts] = useState<Record<string,ChannelSelection>>({});
+  const [focus,setFocus] = useState<QuickAuditFocus>('competition');
+  const [picked,setPicked] = useState<AuditProductOption | null>(null);
+  const [profits,setProfits] = useState<Record<string,ProfitInput>>({});
+  const profit = profits[marketCode] ?? {productCost:null,channels:{}};
+  const defaultSelection = defaultChannelSelection(brand?.details,marketCode);
+  const selection = drafts[marketCode] ?? (savedChannels?.market === marketCode ? savedChannels : defaultSelection);
   const market = findAuditMarket(marketCode);
   const channels = market ? auditChannels(market) : [];
+  const scoped = CHANNEL_MARKETS.some(option => option.code === marketCode);
+  const offlineOnly = selection.channels.length > 0 && selection.channels.every(id => hasOfflineChannel([id]));
+  const brandId = brand?.id;
+  const target = type === 'saved' ? picked?.url ?? '' : url.trim();
 
-  const applySavedSource = useCallback((selection: ChannelSelection) => {
-    setSavedChannels(selection);
-  }, []);
+  useEffect(() => {
+    if (!brandId || demo) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({brandId,useCase:'audit',productKey:''});
+    void fetch(`/api/channel-preferences?${query}`,{signal:controller.signal,cache:'no-store'}).then(async response => {
+      if (response.ok && !controller.signal.aborted) {
+        const result = await response.json();
+        if (!controller.signal.aborted) setSavedChannels(readChannelSelection(result.selection));
+      }
+    }).catch(() => { /* Brand defaults are available when preferences cannot load. */ });
+    return () => controller.abort();
+  }, [brandId,demo]);
 
   function changeMarket(code: string) {
     const selected = findAuditMarket(code);
     setMarketCode(code);
-    if (!selected || !auditChannels(selected).some(channel => channel.id === platform)) setPlatform('');
+    setPlatform(selected ? auditChannels(selected)[0].id : '');
     setTargetError('');
   }
 
@@ -46,15 +69,30 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
   }
 
   function submitAudit() {
-    const target = url.trim();
-    if (!market || !platform || !target) return;
-    const error = auditTargetError(type, selection && platform !== 'Physical Store' ? 'My Website' : platform, target, market);
+    if (!market || (type === 'saved' ? !picked : !target)) return;
+    if (scoped) {
+      const selected = readChannelSelection(selection,brand?.details);
+      if (!selected) { setTargetError('Choose at least one channel and a location for any offline channel.'); return; }
+      if (type === 'product' && !offlineOnly && !publicUrl(target)) { setTargetError('Enter a valid public product link.'); return; }
+      const profitInput = focus === 'profitability' ? readProfitInput({...profit,channels:Object.fromEntries(
+        selected.channels.map(channel => [channel,profit.channels[channel] ?? {}]))},selected) : null;
+      if (focus === 'profitability' && (!profitInput || !selected.channels.some(channel => !profitScenario(profitInput,channel).missing.length))) {
+        setTargetError('Enter valid figures for at least one channel. Enter 0 for costs that do not apply.');
+        return;
+      }
+      setTargetError('');
+      onStart({url:type === 'saved' ? '' : target, market:market.code, documentContent:profitInput ? '' : documentContent,
+        brandId, selection:selected,focus,productRef:picked?.ref,...(profitInput ? {profit:profitInput} : {})});
+      return;
+    }
+    if (!platform || !target) {setTargetError('Choose a channel and provide a product link or a description.'); return;}
+    const error = auditTargetError(type === 'idea' ? 'idea' : 'product', platform, target, market);
     if (error) {
       setTargetError(error);
       return;
     }
     setTargetError('');
-    onStart({ url: target, platform, market: market.code, documentContent, brandId: brand?.id, selection });
+    onStart({ url: target, platform, market: market.code, documentContent, brandId });
   }
   
   // YENİ STATES: Dosya yönetimi ve metin çıkarma durumları
@@ -132,6 +170,8 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
       </button>
 
       <div className="pt-12 space-y-10">
+        {type === 'saved' && <AuditProductPicker brand={brand} demo={demo} disabled={isLoading} selected={picked}
+          onPick={item => {setPicked(item);setTargetError('');}} />}
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="text-sm font-medium text-zinc-200">Target market
             <select className={selectClass} value={marketCode} onChange={e => changeMarket(e.target.value)} disabled={isLoading} required>
@@ -139,7 +179,7 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
               {AUDIT_MARKETS.map(option => <option key={option.code} value={option.code}>{option.label}</option>)}
             </select>
           </label>
-          <label className="text-sm font-medium text-zinc-200">Current audit source
+          {!scoped && market && <label className="text-sm font-medium text-zinc-200">Audit channel
             <select className={selectClass} value={platform} onChange={e => {
               setPlatform(channels.find(channel => channel.id === e.target.value)?.id ?? '');
               setTargetError('');
@@ -147,13 +187,15 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
               <option value="">Choose a channel</option>
               {channels.map(channel => <option key={channel.id} value={channel.id}>{channel.label}</option>)}
             </select>
-          </label>
+          </label>}
         </div>
-        {CHANNEL_MARKETS.some(option => option.code === marketCode) && <ChannelPreferences key={marketCode}
-          brand={brand} useCase="audit" title="Quick Audit channels" market={marketCode} demo={demo} onSavedSelection={applySavedSource} />}
-        <div className="space-y-4">
+        {scoped && <ChannelSelectionFields key={marketCode} value={selection} fixedMarket disabled={isLoading}
+          savedLocations={savedChannelLocations(marketCode,brand?.details)} update={value => {
+            setDrafts({...drafts,[marketCode]:value});setTargetError('');
+          }} />}
+        {type !== 'saved' && <div className="space-y-4">
           <h3 className="text-3xl font-black tracking-tighter uppercase italic">
-            {type === 'product' ? (platform === 'Physical Store' ? 'Describe the Store or Product' : 'Paste Product URL') : 'Describe Your Vision'}
+            {type === 'product' ? ((scoped ? offlineOnly : platform === 'Physical Store') ? 'Describe the store or product' : 'Product link') : 'Product idea'}
           </h3>
           <div className="relative group">
             {type === 'product' ? (
@@ -162,8 +204,8 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
                 value={url}
                 onChange={(e) => changeTarget(e.target.value)}
                 disabled={isLoading}
-                aria-label={platform === 'Physical Store' ? 'Store or product' : 'Product URL'}
-                placeholder={platform === 'Physical Store' ? 'Store, city or product sold in-store' : 'https://…'}
+                aria-label={(scoped ? offlineOnly : platform === 'Physical Store') ? 'Store or product' : 'Product URL'}
+                placeholder={(scoped ? offlineOnly : platform === 'Physical Store') ? 'Store, city or product sold in-store' : 'https://…'}
                 className="w-full bg-black/50 border border-zinc-800 rounded-[2rem] py-6 px-8 text-lg focus:outline-none focus:border-orange-500/50 transition-all placeholder:text-zinc-700 disabled:opacity-50"
               />
             ) : (
@@ -177,7 +219,14 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
               />
             )}
           </div>
-        </div>
+        </div>}
+        {scoped && <label className="block text-sm font-medium text-zinc-200">Audit focus
+          <select className={selectClass} value={focus} onChange={event => {
+            setFocus(readQuickAuditFocus(event.target.value) ?? 'competition');setTargetError('');
+          }} disabled={isLoading}>{Object.entries(QUICK_AUDIT_FOCUSES).map(([id,label]) => <option key={id} value={id}>{label}</option>)}</select>
+        </label>}
+        {scoped && focus === 'profitability' && <AuditProfitFields value={profit} selection={selection} disabled={isLoading}
+          onChange={value => {setProfits({...profits,[marketCode]:value});setTargetError('');}} />}
         {targetError && <p role="alert" className="text-sm text-red-400">{targetError}</p>}
 
         <div className="flex flex-col md:flex-row gap-4 items-center">
@@ -190,7 +239,7 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
             className="hidden" 
           />
           
-          <button 
+          {(!scoped || focus !== 'profitability') && <button
             onClick={handleUploadClick}
             disabled={isLoading || isExtracting} 
             className={`flex-1 w-full border py-5 rounded-[2rem] flex items-center justify-center gap-3 transition-all disabled:opacity-20 ${fileName && !isExtracting ? 'bg-orange-500/10 border-orange-500/30 text-orange-500 hover:bg-orange-500/20' : 'bg-zinc-800/50 border-zinc-700/50 text-zinc-400 hover:bg-zinc-800 hover:text-white'}`}
@@ -205,14 +254,14 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
             <span className="text-[10px] font-black uppercase tracking-widest truncate max-w-[200px]">
               {isExtracting ? 'Extracting Text...' : fileName ? fileName : 'Upload Reference (PDF/Word)'}
             </span>
-          </button>
+          </button>}
           
           <button 
             onClick={submitAudit}
-            disabled={isLoading || isExtracting || !market || !platform || !url.trim()}
+            disabled={isLoading || isExtracting || !market || (type === 'saved' ? !picked : !target)}
             className="flex-[0.5] w-full bg-white text-black py-5 rounded-full font-black uppercase italic tracking-tight hover:bg-orange-500 transition-all flex items-center justify-center gap-3 shadow-xl shadow-white/5 disabled:bg-zinc-800 disabled:text-zinc-500 disabled:opacity-50"
           >
-            {isLoading ? <Loader2 className="animate-spin" size={20} /> : <>Start Deep Audit <Zap size={18} fill="currentColor" /></>}
+            {isLoading ? <Loader2 className="animate-spin" size={20} /> : <>Run Quick Audit <Zap size={18} fill="currentColor" /></>}
           </button>
         </div>
 
