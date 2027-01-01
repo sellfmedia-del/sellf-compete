@@ -293,6 +293,85 @@ test('category movement compares the same rival URLs, market, currency and decla
   assert.equal(compareWeeklyProduct({ ...current, competitors: [rival('a', 18), rival('b', 28, { netContent: { amount: 200, unit: 'g' } })] }, prior).category.price, null);
 });
 
+test('Trendyol compares the same offer at its standard price and keeps discounts separate', () => {
+  const { readTrendyolListings } = require('../src/lib/marketplace-competition-source.ts');
+  const { priceComparable } = require('../src/lib/weekly-product-comparison.ts');
+  const row = {recordType:'product',productId:'764503470',storefront:'TR',currency:'TRY',inStock:true,isSponsored:false,
+    url:'https://www.trendyol.com/mamma-emada/karadut-ozu-330gr-p-764503470',name:'Karadut Özü 330 g',brand:'Mamma Emada',
+    sellerId:'476929',listingId:'32c57331e44894bbf575b1bd0d3870c3',itemNumber:1008875361,rating:4.76,ratingCount:784,
+    promotions:[],hasCoupon:false};
+  const first = readTrendyolListings([{...row,sellingPrice:489,price:489,plusPrice:489}])[0];
+  const next = readTrendyolListings([{...row,sellingPrice:489,price:391.2,plusPrice:391.2,appPrice:376.2,appPriceCode:'HELLO40'}])[0];
+  assert.equal(first.price,489);
+  assert.equal(next.price,489);
+  assert.deepEqual(next.marketplacePricing,{
+    sellerId:'476929',listingId:row.listingId,itemNumber:'1008875361',standard:489,
+    displayed:391.2,membership:391.2,app:376.2,appCode:'HELLO40',
+  });
+  assert.equal(priceComparable(next,first),true);
+  assert.equal(priceComparable(next,{...first,marketplacePricing:undefined}),false);
+  for (const [field,value] of [['sellerId','111'],['listingId','new-listing'],['itemNumber','222']]) {
+    const changed = {...first,marketplacePricing:{...first.marketplacePricing,[field]:value}};
+    assert.equal(priceComparable(next,changed),false);
+  }
+  assert.deepEqual(buildWeeklyReport('TR',next,[],buildWeeklyReport('TR',first,[])).changes,[]);
+});
+
+test('Trendyol does not add a coupon from a seller or variant it cannot match', () => {
+  const { mergeMarketplaceObservations, readPublishedMarketplaceBlock } = require('../src/lib/marketplace-competition-source.ts');
+  const known = {url:'https://www.trendyol.com/brand/karadut-ozu-p-123',name:'Karadut Özü 670 g',price:489,currency:'TRY',
+    availability:'in stock',promotions:['Verified seller coupon'],marketplacePricing:{
+      sellerId:'100',listingId:'listing-100',itemNumber:'500',standard:489,
+    }};
+  const anonymous = {...known,price:399,availability:'out of stock',marketplacePricing:undefined,promotions:['Anonymous coupon']};
+  assert.deepEqual(mergeMarketplaceObservations([known,anonymous]),[known]);
+  assert.deepEqual(mergeMarketplaceObservations([anonymous,known]),[known]);
+  for (const change of [{sellerId:'200',listingId:'listing-200'},{itemNumber:'501'}]) {
+    const other = {...anonymous,marketplacePricing:{...known.marketplacePricing,...change}};
+    assert.deepEqual(mergeMarketplaceObservations([known,other]),[known]);
+  }
+  const scraped = readPublishedMarketplaceBlock('# Karadut Özü 670 g\nSepette %20 indirim',known);
+  assert.deepEqual(scraped.promotions,known.promotions);
+});
+
+test('a prior Trendyol seller keeps its own price when the category selects a different seller', () => {
+  const { preferTrackedTrendyolOffers } = require('../src/lib/marketplace-competition-source.ts');
+  const category = 'https://www.trendyol.com/gurme-ve-organik-urunler-x-c103996?sst=BEST_SELLER';
+  const old = {url:'https://www.trendyol.com/brand/karadut-ozu-p-123',name:'Karadut Özü 670 g',price:489,currency:'TRY',
+    netContent:{amount:670,unit:'g'},promotions:['Old coupon'],marketplacePricing:{
+      sellerId:'100',listingId:'listing-100',itemNumber:'500',standard:489,
+    },demand:[{kind:'rank',metric:'bestselling',position:8,scope:'Gurme',url:category}]};
+  const exact = {...old,price:495,availability:'out of stock',promotions:['New verified coupon'],
+    marketplacePricing:{...old.marketplacePricing,standard:495},demand:[]};
+  const ranked = {...old,price:399,availability:'in stock',promotions:['Different seller coupon'],
+    marketplacePricing:{...old.marketplacePricing,sellerId:'200',listingId:'listing-200',standard:399},
+    demand:[{...old.demand[0],position:9},{kind:'sales',units:100,period:'Last 7 days',url:old.url}]};
+  const [selected] = preferTrackedTrendyolOffers([ranked],[exact],[old]);
+  assert.deepEqual(selected,{...exact,demand:[ranked.demand[0]]});
+  const differentVariant = {...ranked,marketplacePricing:{...ranked.marketplacePricing,itemNumber:'501'}};
+  assert.deepEqual(preferTrackedTrendyolOffers([differentVariant],[exact],[old]),[exact]);
+  assert.deepEqual(preferTrackedTrendyolOffers([ranked],[],[old]),[ranked]);
+});
+
+test('repeated net weight can match one package while conflicting barcodes and multipacks never match it', () => {
+  const { packFromLabel, sameVariant, selectCompetition } = require('../src/lib/competition-evidence.ts');
+  const name = 'Zühre Ana Karadut Özü 670 Gr, Konsantre Karadut İçecek 670gr';
+  const own = {...readWeeklyProduct(html(),new URL(listing)),name:'Karadut Özü 670 g',brand:'Zühre Ana',currency:'TRY',
+    gtin:'8690000000001',netContent:{amount:670,unit:'g'},promotions:[]};
+  const amazon = {...own,url:'https://www.amazon.com.tr/dp/B0CWVDJKH9',gtin:undefined,name,price:540,netContent:packFromLabel(name)};
+  assert.deepEqual(amazon.netContent,own.netContent);
+  assert.deepEqual(selectCompetition(own,[amazon],'Zühre Ana',['karadut','ozu'],['amazon.com.tr']).ownOffers,[own,amazon]);
+  assert.equal(sameVariant(own,{...amazon,gtin:'8690000000002'},['karadut','ozu'],'Zühre Ana'),false);
+  for (const label of ['2 şişe 670 g','670gr x2','2×670 g','2’li 670 g','iki şişe 670 g','670 g + 670 g','pack of 2 670 g']) {
+    const multipack = {...amazon,name:'Zühre Ana Karadut Özü '+label,gtin:own.gtin};
+    assert.equal(packFromLabel(multipack.name),undefined,label);
+    assert.equal(sameVariant(own,multipack,['karadut','ozu'],'Zühre Ana'),false,label);
+  }
+  const two = {...own,name:'Zühre Ana Karadut Özü 2 şişe 670 g'};
+  const three = {...amazon,name:'Zühre Ana Karadut Özü 3 şişe 670 g',gtin:own.gtin};
+  assert.equal(sameVariant(two,three,['karadut','ozu'],'Zühre Ana'),false);
+});
+
 test('unit prices can use explicitly declared net contents and ignore shipping weight', () => {
   const structured = product => '<script type="application/ld+json">' + JSON.stringify({
     '@type': 'Product', name: 'Sample', offers: { price: '12', priceCurrency: 'GBP' }, ...product,
@@ -729,6 +808,17 @@ test('the product gets low-rated reviews separately from rivals within both repo
   const reviewCalls = [];
   const productCalls = [];
   let scrapedAt = new Date().toISOString();
+  let newDefaultSeller = false;
+  const offer = (productId, fields = {}) => {
+    const index = ids.indexOf(productId);
+    return {
+      recordType:'product',storefront:'TR',isSponsored:false,productId,name:'Karadut Özü 670 gr',
+      brand:productId === ownId ? 'Example' : `Brand ${index}`,url:offerUrl(productId),categoryName:'Gurme',
+      currency:'TRY',price:350 + index,sellingPrice:350 + index,rating:4.7,reviewCount:24,
+      sellerId:productId,listingId:`listing-${productId}`,itemNumber:productId,inStock:true,hasCoupon:false,promotions:[],
+      scrapedAt,...fields,
+    };
+  };
   global.fetch = async (input, options) => {
     const url = new URL(input);
     const body = JSON.parse(options.body);
@@ -749,12 +839,19 @@ test('the product gets low-rated reviews separately from rivals within both repo
         comment:lowRating ? 'Tadı çok bozuk geldi' : 'Lezzeti çok güzeldi' })));
     }
     productCalls.push(body);
+    if (body.startUrls?.length && body.startUrls.every(link => new URL(link).searchParams.has('merchantId'))) {
+      return Response.json(body.startUrls.map(link => {
+        const seller = new URL(link).searchParams.get('merchantId');
+        const current = seller === rivalIds[0] ? {price:355,sellingPrice:355,promotions:[{name:'Verified seller coupon'}]} : {};
+        return offer(seller,{...current,sourceType:'productUrl',requestedOfferMatched:true});
+      }));
+    }
     if (body.sort !== 'bestSeller') return Response.json([]);
-    return Response.json(ids.slice(0, body.maxResults === 16 ? 6 : 9).map((productId, index) => ({
-      recordType:'product', storefront:'TR', sourceType:'categoryUrl', sourceInput:category,
-      isSponsored:false, productId, name:'Karadut Özü 670 gr', brand:productId === ownId ? 'Example' : `Brand ${index}`, url:offerUrl(productId),
-      categoryName:'Gurme', position:index + 1, currency:'TRY', price:350 + index, rating:4.7, reviewCount:24,
-      inStock:true, hasCoupon:false, promotions:[], scrapedAt,
+    return Response.json(ids.slice(0,body.maxResults === 16 ? 6 : 9).map((productId,index) => offer(productId,{
+      sourceType:'categoryUrl',sourceInput:category,position:index + 1,
+      ...(newDefaultSeller && productId === rivalIds[0] ? {
+        price:300,sellingPrice:300,sellerId:'999',listingId:'listing-999',promotions:[{name:'Different seller coupon'}],
+      } : {}),
     })));
   };
   const { collectWeeklyReport, refreshWeeklyReports } = withMocks('../src/lib/weekly-competition-server.ts', {
@@ -780,6 +877,20 @@ test('the product gets low-rated reviews separately from rivals within both repo
   assert.deepEqual(reviewCalls.filter(input => input.reviewRatings?.[0] === '1').map(input => input.productIds), [[ownId], rivalIds]);
   assert.deepEqual(caps.sort((a,b) => a-b), [0.0004,0.001,0.008,0.008,0.009,0.015,0.038]);
   assert.ok(caps.reduce((a,b) => a+b,0) <= 0.60);
+  caps.length = 0;
+  productCalls.length = 0;
+  newDefaultSeller = true;
+  const tracked = await collectWeeklyReport({...job,previous_report:{...observation,observedAt:prior.observedAt}},true);
+  const trackedOffer = tracked.competitors.find(item => item.url === offerUrl(rivalIds[0]));
+  assert.equal(tracked.phase,'report');
+  assert.equal(tracked.competition.comparison.matchedRivals,5);
+  assert.equal(trackedOffer.marketplacePricing.sellerId,rivalIds[0]);
+  assert.equal(trackedOffer.price,355);
+  assert.deepEqual(trackedOffer.promotions,['Verified seller coupon']);
+  assert.equal(trackedOffer.demand[0].position,2);
+  assert.ok(productCalls[0].startUrls.every(link=>new URL(link).searchParams.has('itemNumber')));
+  assert.ok(caps.reduce((a,b) => a+b,0) <= 0.11);
+  newDefaultSeller = false;
   caps.length = 0;
   productCalls.length = 0;
   const trackedUrl = 'https://example.test/products/karadut-ozu';

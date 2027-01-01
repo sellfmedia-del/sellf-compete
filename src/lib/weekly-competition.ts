@@ -1,7 +1,7 @@
 import type { ChannelReportEvidence } from './channel-report-evidence';
 import type { CompetitionEvidence, DemandEvidence, Feedback } from './competition-evidence';
 import { canonicalUrl } from './arena-data';
-import { priceComparable } from './weekly-product-comparison';
+import { isTrendyolPrice, priceComparable, sameMarketplaceOffer } from './weekly-product-comparison';
 
 export const WEEKLY_TRACKING_LIMIT = 20;
 
@@ -15,6 +15,16 @@ export const WEEKLY_SECTIONS = [
 export type WeeklySection = typeof WEEKLY_SECTIONS[number]['id'];
 export const DEFAULT_WEEKLY_SECTIONS = WEEKLY_SECTIONS.map(section => section.id);
 export type Availability = 'in stock' | 'out of stock' | 'limited' | 'preorder' | 'backorder';
+export type MarketplaceOfferPricing = {
+  sellerId?: string;
+  listingId?: string;
+  itemNumber?: string;
+  standard?: number;
+  displayed?: number;
+  membership?: number;
+  app?: number;
+  appCode?: string;
+};
 export type WeeklyObservation = {
   name: string;
   url: string;
@@ -29,6 +39,7 @@ export type WeeklyObservation = {
   promotions?: string[];
   contextLabel?: string;
   price: number | null;
+  marketplacePricing?: MarketplaceOfferPricing;
   currency: string | null;
   availability: Availability | null;
   rating: number | null;
@@ -102,7 +113,8 @@ export function buildWeeklyReport(market: string, product: WeeklyObservation, co
     if (!older) return [];
     const price = priceComparable(item, older) && item.currency && item.price !== null && older.price !== null && item.price !== older.price
       ? { previous: older.price, current: item.price, currency: item.currency } : null;
-    const availability = item.availability && older.availability && item.availability !== older.availability
+    const availability = (!isTrendyolPrice(item) || sameMarketplaceOffer(item,older)) &&
+      item.availability && older.availability && item.availability !== older.availability
       ? { previous: older.availability, current: item.availability } : null;
     const reviewCount = item.reviewCountKind === older.reviewCountKind && item.reviewCount !== null && older.reviewCount !== null && item.reviewCount !== older.reviewCount
       ? item.reviewCount - older.reviewCount : null;

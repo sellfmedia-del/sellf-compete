@@ -1,7 +1,8 @@
 import { canonicalUrl } from './arena-data';
-import { demandFromText, feedbackFromReviews, hasComparableProductName, normalizedText, packFromLabel, productChannel, type DemandEvidence } from './competition-evidence';
+import { demandFromText, feedbackFromReviews, hasComparableProductName, normalizedText, packFromLabel, productChannel, samePackageCount, type DemandEvidence } from './competition-evidence';
 import { publicUrl } from './input-validation';
-import type { WeeklyObservation } from './weekly-competition';
+import { hasMarketplaceOfferIdentity, isTrendyolPrice, sameMarketplaceOffer } from './weekly-product-comparison';
+import type { MarketplaceOfferPricing, WeeklyObservation } from './weekly-competition';
 
 type Fields = Record<string, unknown>;
 function fields(value: unknown): Fields {
@@ -27,6 +28,27 @@ function countOf(input: unknown) {
 function codes(input: unknown) {
   const value = String(input ?? '');
   return /^(?:\d{8}|\d{12,14})$/.test(value) ? value : undefined;
+}
+
+function trendyolOfferPricing(row: Fields): MarketplaceOfferPricing {
+  const standard = valueOf(row.sellingPrice);
+  const displayed = valueOf(row.price);
+  const membership = valueOf(row.plusPrice);
+  const app = valueOf(row.appPrice);
+  const sellerId = String(row.sellerId ?? '');
+  const listingId = text(row.listingId);
+  const itemNumber = String(row.itemNumber ?? '');
+  const appCode = text(row.appPriceCode);
+  return {
+    ...(/^\d+$/.test(sellerId) ? {sellerId} : {}),
+    ...(/^[a-z\d-]{8,80}$/i.test(listingId) ? {listingId} : {}),
+    ...(/^\d+$/.test(itemNumber) ? {itemNumber} : {}),
+    ...(standard !== null ? {standard} : {}),
+    ...(displayed !== null && displayed !== standard ? {displayed} : {}),
+    ...(membership !== null && membership !== standard ? {membership} : {}),
+    ...(app !== null && app !== standard ? {app} : {}),
+    ...(app !== null && app !== standard && /^[a-z\d_-]{2,40}$/i.test(appCode) ? {appCode} : {}),
+  };
 }
 
 export function isTrendyolProduct(url: string) {
@@ -88,17 +110,18 @@ export function readTrendyolListings(input: unknown, bestsellerCategory?: string
         if (rank.name !== 'bestSeller' || !countOf(rank.rank)) continue;
         demand.push({ kind:'rank', position:Number(rank.rank), scope:category, metric:'bestselling', url:link });
       }
-      const position = countOf(row.position);
-      if (bestsellerCategory && row.sourceType === 'categoryUrl' && row.isSponsored === false && position &&
-        trendyolCompetitionCategory(row.sourceInput) === bestsellerCategory) {
-        const scope = new URL(bestsellerCategory).pathname.slice(1).replace(/-x-c\d+$/, '').replaceAll('-', ' ');
-        demand.push({ kind:'rank', position, scope:`${scope} · Best-selling sort`, metric:'bestselling',
-          url:`${bestsellerCategory}?sst=BEST_SELLER` });
-      }
+    }
+    const position = countOf(row.position);
+    if (bestsellerCategory && row.sourceType === 'categoryUrl' && row.isSponsored === false && position &&
+      trendyolCompetitionCategory(row.sourceInput) === bestsellerCategory) {
+      const scope = new URL(bestsellerCategory).pathname.slice(1).replace(/-x-c\d+$/, '').replaceAll('-', ' ');
+      demand.push({ kind:'rank', position, scope:`${scope} · Best-selling sort`, metric:'bestselling',
+        url:`${bestsellerCategory}?sst=BEST_SELLER` });
     }
     const sales = demandFromText(text(row.orderCountText), link);
     if (sales) demand.push(sales);
-    const price = valueOf(row.price);
+    const marketplacePricing = trendyolOfferPricing(row);
+    const price = marketplacePricing.standard ?? valueOf(row.price);
     const regular = valueOf(row.originalPrice);
     const promotions = rows(row.promotions, 12)
       .filter(promotion => !promotion.endDate || Date.parse(String(promotion.endDate)) > Date.now())
@@ -109,7 +132,7 @@ export function readTrendyolListings(input: unknown, bestsellerCategory?: string
     const written = countOf(row.reviewCount);
     const collectedAt = typeof row.scrapedAt === 'string' && Number.isFinite(Date.parse(row.scrapedAt))
       ? new Date(row.scrapedAt).toISOString() : undefined;
-    return [{ url:link, name, brand, gtin:codes(row.barcode), price, currency:'TRY',
+    return [{ url:link, name, brand, gtin:codes(row.barcode), price, currency:'TRY', marketplacePricing,
       ...(collectedAt ? { collectedAt } : {}),
       availability:row.inStock === true ? 'in stock' as const : row.inStock === false ? 'out of stock' as const : null,
       rating:ratingOf(row.rating), reviewCount:written ?? countOf(row.ratingCount), reviewCountKind:written !== null ? 'reviews' as const : 'ratings' as const,
@@ -145,12 +168,37 @@ export function readPublishedMarketplaceBlock(raw: string, item: WeeklyObservati
     const splitRank = label.match(/^(En Çok (?:Satılan|Satan|Favorilenen|Değerlendirilen))\s*(#\s*\d{1,6})$/i);
     // Trendyol prints the category and the scoped rank on successive lines beside the product heading.
     const evidence = demandFromText(category && splitRank ? `${splitRank[1]} ${category} ${splitRank[2]}` : label, item.url);
-    return evidence ? [evidence] : [];
+    return evidence && (!isTrendyolPrice(item) || evidence.kind === 'rank') ? [evidence] : [];
   });
   const promos = visible.map(line => line.replace(/^\*{1,2}|\*{1,2}$/g, ''))
     .filter(line => line.length < 100 && /^(sepette (?:%\d+|\d+\s*tl) indirim|\d+(?:[.,]\d+)?\s*tl kupon|[2-9] al [1-8] ode|kupon firsati|flash sale)\b/i.test(normalizedText(line)));
   return { ...item, demand: uniqueDemand([...(item.demand ?? []), ...signals]),
-    ...(promos.length ? { promotions: [...new Set([...(item.promotions ?? []), ...promos])].slice(0, 6) } : {}) };
+    ...(!isTrendyolPrice(item) && promos.length ? { promotions: [...new Set([...(item.promotions ?? []), ...promos])].slice(0, 6) } : {}) };
+}
+
+export function preferTrackedTrendyolOffers(ranked: WeeklyObservation[], exact: WeeklyObservation[], previous: WeeklyObservation[]) {
+  const original = new Map(previous.map(item => [canonicalUrl(item.url),item]));
+  const tracked = new Map(exact.flatMap(item => {
+    const key = canonicalUrl(item.url);
+    const prior = original.get(key);
+    return prior && sameMarketplaceOffer(item,prior) && item.price !== null ? [[key,item] as const] : [];
+  }));
+  const result = ranked.map(item => {
+    const key = canonicalUrl(item.url);
+    const match = tracked.get(key);
+    if (!match) return item;
+    tracked.delete(key);
+    if (sameMarketplaceOffer(item,match)) return mergeMarketplaceObservations([match,item])[0];
+    // Category position belongs to the item, whereas the price, coupons and stock belong to the seller.
+    const sameItem = !!item.marketplacePricing?.itemNumber && item.marketplacePricing.itemNumber === match.marketplacePricing?.itemNumber &&
+      (!item.gtin || !match.gtin || item.gtin === match.gtin) && samePackageCount(item.name,match.name) &&
+      (!item.netContent || !match.netContent || item.netContent.amount === match.netContent.amount && item.netContent.unit === match.netContent.unit);
+    if (!sameItem) return match;
+    const categoryRanks = item.demand?.filter(entry => entry.kind === 'rank' && entry.metric === 'bestselling' &&
+      trendyolCompetitionCategory(entry.url) && new URL(entry.url).searchParams.get('sst') === 'BEST_SELLER') ?? [];
+    return {...match,demand:uniqueDemand([...(match.demand ?? []),...categoryRanks])};
+  });
+  return [...result,...tracked.values()];
 }
 
 export function mergeMarketplaceObservations(list: WeeklyObservation[]): WeeklyObservation[] {
@@ -160,7 +208,12 @@ export function mergeMarketplaceObservations(list: WeeklyObservation[]): WeeklyO
     if (!key) continue;
     const current = merged.get(key);
     if (!current) { merged.set(key, item); continue; }
-    const currentPrice = current.price !== null && !!current.currency;
+    if (isTrendyolPrice(current) && !sameMarketplaceOffer(current,item)) {
+      if (!hasMarketplaceOfferIdentity(current) && hasMarketplaceOfferIdentity(item)) merged.set(key,item);
+      continue;
+    }
+    const currentPrice = current.price !== null && !!current.currency && (
+      current.marketplacePricing?.standard !== undefined || item.marketplacePricing?.standard === undefined);
     const currentReviews = current.reviewCount !== null;
     const currentHasBoth = !!(current.feedback?.positive && current.feedback.negative);
     const nextHasBoth = !!(item.feedback?.positive && item.feedback.negative);
@@ -171,6 +224,7 @@ export function mergeMarketplaceObservations(list: WeeklyObservation[]): WeeklyO
     merged.set(key, {
       ...observation, brand: current.brand || item.brand, gtin: current.gtin || item.gtin,
       price: currentPrice ? current.price : item.price, currency: currentPrice ? current.currency : item.currency,
+      ...(item.marketplacePricing && !currentPrice ? {marketplacePricing:item.marketplacePricing} : {}),
       availability: current.availability ?? item.availability, rating: current.rating ?? item.rating,
       reviewCount: currentReviews ? current.reviewCount : item.reviewCount,
       reviewCountKind: currentReviews ? current.reviewCountKind : item.reviewCountKind, netContent: current.netContent ?? item.netContent,

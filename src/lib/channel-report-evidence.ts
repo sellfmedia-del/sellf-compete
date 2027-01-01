@@ -1,6 +1,6 @@
 import type { ChannelSelection } from './channel-selection';
 import { canonicalUrl } from './arena-data';
-import { hasMarketEvidence, normalizedText, productChannel, productTerms, type Feedback } from './competition-evidence';
+import { hasMarketEvidence, hasMultipackLabel, normalizedText, productChannel, productTerms, samePackageCount, type Feedback } from './competition-evidence';
 import type { WeeklyObservation } from './weekly-competition';
 
 export type LocalCompetitor = {
@@ -84,9 +84,11 @@ export type ChannelSourceResult = {
 
 function sameRivalOffer(rival: WeeklyObservation, offer: WeeklyObservation) {
   if (!rival.brand || !offer.brand || normalizedText(rival.brand) !== normalizedText(offer.brand)) return false;
+  const multipack = hasMultipackLabel(rival.name);
+  if (!samePackageCount(rival.name,offer.name)) return false;
   if (rival.gtin && offer.gtin) return rival.gtin === offer.gtin;
   const pack = rival.netContent;
-  return !!pack && pack.amount === offer.netContent?.amount && pack.unit === offer.netContent.unit &&
+  return !multipack && !!pack && pack.amount === offer.netContent?.amount && pack.unit === offer.netContent.unit &&
     productTerms(rival.name, rival.brand).sort().join(' ') === productTerms(offer.name, offer.brand).sort().join(' ');
 }
 
@@ -160,7 +162,9 @@ export function measureChannelFields(report: ChannelReportEvidence, offers: Week
       ['price',item => item.price !== null && !!item.currency],['stock',item => !!item.availability],
       ['rating',item => item.rating !== null],['review-count',item => item.reviewCount !== null],
       ['positive-reviews',item => !!item.feedback?.positive],['critical-reviews',item => !!item.feedback?.negative],
-      ['promotions',item => !!item.promotions?.some(label => !label.startsWith('Published list price:'))],
+      ['promotions',item => !!item.promotions?.some(label => !label.startsWith('Published list price:')) ||
+        item.marketplacePricing?.displayed !== undefined || item.marketplacePricing?.membership !== undefined ||
+        item.marketplacePricing?.app !== undefined],
     ];
     if (source.channel !== 'website') measures.splice(2,0,
       ['sales',item => hasMarketEvidence({...item,demand:item.demand?.filter(entry => entry.kind === 'sales')})],

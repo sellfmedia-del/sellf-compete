@@ -4,7 +4,7 @@ import { useState } from 'react';
 import CompetitionEvidencePanel, { DemandAndPromotion } from './CompetitionEvidencePanel';
 import { button, field, money, panel, ProductSource, shortDate } from './competition-report-ui';
 import { findAuditMarket } from '@/src/lib/audit-markets';
-import { compareWeeklyProduct, priceComparable } from '@/src/lib/weekly-product-comparison';
+import { compareWeeklyProduct, isTrendyolPrice, priceComparable, sameMarketplaceOffer } from '@/src/lib/weekly-product-comparison';
 import type { WeeklyObservation, WeeklyReport, WeeklyReportEntry } from '@/src/lib/weekly-competition';
 
 export { button, field, money, panel, ProductSource, shortDate } from './competition-report-ui';
@@ -26,6 +26,8 @@ function Offer({ item, before, showChanges, showOffer, showReviews, note }: {
 }) {
   const old = showChanges ? before : undefined;
   const samePriceBasis = priceComparable(item, old);
+  const trendyol = isTrendyolPrice(item);
+  const sameOffer = !trendyol || !!old && sameMarketplaceOffer(item,old);
   const pack = item.netContent;
   const unitPrice = pack && item.price !== null && item.currency ? money(item.price / pack.amount * (pack.unit === 'item' ? 1 : 100), item.currency) : null;
   return (
@@ -37,13 +39,14 @@ function Offer({ item, before, showChanges, showOffer, showReviews, note }: {
       </div>
       <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
         {showOffer && <>
-          <div><dt className="text-xs text-zinc-400">Price</dt><dd>{money(item.price, item.currency)}
+          <div><dt className="text-xs text-zinc-400">{trendyol ? item.marketplacePricing?.standard === undefined ? 'Observed price' : 'Standard price' : 'Price'}</dt><dd>{money(item.price, item.currency)}
             {samePriceBasis && old && (
               <span className="block text-xs text-zinc-400">{old.price === item.price ? 'Unchanged' : `${money(old.price, old.currency)} → ${money(item.price, item.currency)}`}</span>
             )}
+            {old && trendyol && !samePriceBasis && <span className="block text-xs text-zinc-400">Standard prices for the same seller and variant are unverified across these dates.</span>}
           </dd></div>
           <div><dt className="text-xs text-zinc-400">Availability</dt><dd className="first-letter:uppercase">{item.availability ?? 'Unavailable'}
-            {old?.availability && item.availability && <span className="block text-xs text-zinc-400">{old.availability === item.availability ? 'Unchanged' : `${old.availability} → ${item.availability}`}</span>}
+            {sameOffer && old?.availability && item.availability && <span className="block text-xs text-zinc-400">{old.availability === item.availability ? 'Unchanged' : `${old.availability} → ${item.availability}`}</span>}
           </dd></div>
         </>}
         {showReviews && <>
@@ -117,8 +120,10 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
                 <ul className="space-y-2 text-sm">
                   {report.changes.map((change, index) => <li key={index}>
                     <span className="font-semibold">{change.name}</span>
-                    {change.price && <span className="ml-2">{money(change.price.previous, change.price.currency)} → {money(change.price.current, change.price.currency)}</span>}
-                    {change.availability && <span className="ml-2">{change.availability.previous} → {change.availability.current}</span>}
+                    {!([report.product,...report.competitors].some(item => item.name === change.name && isTrendyolPrice(item))) && <>
+                      {change.price && <span className="ml-2">{money(change.price.previous, change.price.currency)} → {money(change.price.current, change.price.currency)}</span>}
+                      {change.availability && <span className="ml-2">{change.availability.previous} → {change.availability.current}</span>}
+                    </>}
                     {showReviews && change.reviewCount !== null && <span className="ml-2">{change.reviewCount > 0 ? '+' : ''}{change.reviewCount} published reviews or ratings</span>}
                   </li>)}
                 </ul>
@@ -130,8 +135,13 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
                   const signals: string[] = [];
                   if (priceComparable(item, before) && item.price !== before.price) signals.push(
                     `${money(before.price, before.currency)} → ${money(item.price, item.currency)}`);
-                  if (item.availability && before.availability && item.availability !== before.availability) signals.push(
+                  const sameOffer = !isTrendyolPrice(item) || sameMarketplaceOffer(item,before);
+                  if (sameOffer && item.availability && before.availability && item.availability !== before.availability) signals.push(
                     `${before.availability} → ${item.availability}`);
+                  const displayed = item.marketplacePricing?.displayed;
+                  if (sameOffer && displayed !== undefined && displayed !== before.marketplacePricing?.displayed) {
+                    signals.push(`Displayed offer price ${money(displayed,item.currency)}`);
+                  }
                   if (showReviews && item.rating !== null && before.rating !== null && item.rating !== before.rating) signals.push(
                     `Rating ${before.rating} → ${item.rating}`);
                   if (showReviews && item.reviewCountKind === before.reviewCountKind && item.reviewCount !== null && before.reviewCount !== null && item.reviewCount !== before.reviewCount) signals.push(
@@ -145,8 +155,8 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
                     </li>)}
                   </ul> : <p className="text-sm text-zinc-300">No change was verified in the available measures.</p>}
                   <p className="text-xs text-zinc-400">
-                    {comparison.category.matched} of {report.competitors.length} rival listings were verified in both reports.
-                    {comparison.missingRivals.length > 0 && <> {comparison.missingRivals.length} previous {comparison.missingRivals.length === 1 ? 'listing was' : 'listings were'} unavailable to verify this week.</>}
+                    {comparison.category.matched} of {comparison.prior.competitors.length} previous rival listings were verified again.
+                    {comparison.missingRivals.length > 0 && <> {comparison.missingRivals.length} previous {comparison.missingRivals.length === 1 ? 'listing was' : 'listings were'} outside the verified results.</>}
                   </p>
                 </>;
               })()}
@@ -166,7 +176,7 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
                     note={showChanges && comparison.prior && !before ? 'Newly observed' : undefined} />)}
                 </div> : <p className="pt-3 text-sm text-zinc-400">No comparable rival offers were verified for this observation.</p>}
                 {showChanges && comparison.missingRivals.length > 0 && <div className="space-y-1 border-t border-zinc-800 pt-3 text-sm text-zinc-400">
-                  <p>Not verified this week</p>
+                  <p>Outside the verified results in this report</p>
                   <ul>{comparison.missingRivals.map(item => <li key={item.url}><ProductSource url={item.url}>{item.name}</ProductSource></li>)}</ul>
                 </div>}
               </section>

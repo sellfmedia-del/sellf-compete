@@ -86,14 +86,42 @@ export function hasComparableProductName(name: string, terms: string[]) {
     !conflictingForms.some(form => available.has(form) && !terms.includes(form));
 }
 
+function declaredPackCount(name: string): number | null | undefined {
+  const label = normalizedText(name);
+  if (/\d\s*(?:kg|gr|gram|g|ml|lt)\b\s*\+\s*\d/.test(label)) return null;
+  const words = {iki:2,uc:3,dort:4,cift:2,two:2,three:3,four:4,double:2};
+  const word = label.match(/\b(iki|uc|dort|cift|two|three|four|double)[\s-]+(?:sise|kavanoz|paket|adet|pack|bottles?|jars?)\b/)?.[1];
+  const counts = [
+    label.match(/\b([2-9]|[1-9]\d+)\s*(?:['’-]\s*)?(?:li|lu|adet|sise|kavanoz|paket|pack|bottles?|jars?|pieces?|pcs)\b/)?.[1],
+    label.match(/\b([2-9]|[1-9]\d*)\s*[x×*]\s*\d/)?.[1],
+    label.match(/\d\s*(?:kg|gr|g|ml|lt)\s*[x×*]\s*([2-9]|[1-9]\d+)\b/)?.[1],
+    label.match(/\b(?:pack of|set of|lot de|paquete de)\s*([2-9]|[1-9]\d+)\b/)?.[1],
+    word ? words[word as keyof typeof words] : undefined,
+  ].flatMap(value => value ? [Number(value)] : []);
+  const [count] = counts;
+  return counts.some(value => value !== count) ? null : count;
+}
+
+export function hasMultipackLabel(name: string) {
+  return declaredPackCount(name) !== undefined;
+}
+
+export function samePackageCount(name: string, other: string) {
+  const count = declaredPackCount(name);
+  return count !== null && count === declaredPackCount(other);
+}
+
 export function packFromLabel(name: string): WeeklyObservation['netContent'] {
   const label = normalizedText(name);
   const measures = [...label.matchAll(/\b(\d{1,5}(?:[.,]\d{1,2})?)\s*(kg|gr|gram|g|ml|cc|lt|litre|l)\b/g)];
-  if (measures.length !== 1 || /\b(?:[2-9]\d*|1\d+)\s*(?:adet|li\b|paket|pack|x\b)/.test(label)) return undefined;
-  const [, value, raw] = measures[0];
-  const amount = Number(value.replace(',', '.')) * (['kg', 'lt', 'litre', 'l'].includes(raw) ? 1000 : 1);
-  if (!Number.isFinite(amount) || amount <= 0) return undefined;
-  return { amount, unit: ['kg', 'gr', 'gram', 'g'].includes(raw) ? 'g' : 'ml' };
+  if (!measures.length || hasMultipackLabel(name) || measures.length > 1 && /[+×*]/.test(label)) return undefined;
+  const sizes = measures.map(([, value, raw]) => ({
+    amount:Number(value.replace(',', '.')) * (['kg','lt','litre','l'].includes(raw) ? 1000 : 1),
+    unit:['kg','gr','gram','g'].includes(raw) ? 'g' as const : 'ml' as const,
+  }));
+  const [size] = sizes;
+  return Number.isFinite(size.amount) && size.amount > 0 &&
+    sizes.every(item => item.amount === size.amount && item.unit === size.unit) ? size : undefined;
 }
 
 function publicInteger(value: string) {
@@ -227,10 +255,13 @@ function fullOffer(item: WeeklyObservation, currency: string | null) {
     item.reviewCount !== null && Array.isArray(item.promotions);
 }
 
-function sameVariant(main: WeeklyObservation, item: WeeklyObservation, terms: string[], brand: string) {
-  if (item.gtin && main.gtin && item.gtin === main.gtin) return true;
+export function sameVariant(main: Pick<WeeklyObservation,'name'|'gtin'|'netContent'>,
+  item: WeeklyObservation, terms: string[], brand: string) {
+  const referenceMultipack = hasMultipackLabel(main.name);
+  if (!samePackageCount(main.name,item.name)) return false;
+  if (item.gtin && main.gtin) return item.gtin === main.gtin;
   const owner = normalizedText(brand);
-  if (!owner || normalizedText(item.brand ?? '') !== owner || !main.netContent || !item.netContent) return false;
+  if (referenceMultipack || !owner || normalizedText(item.brand ?? '') !== owner || !main.netContent || !item.netContent) return false;
   return main.netContent.amount === item.netContent.amount && main.netContent.unit === item.netContent.unit &&
     hasComparableProductName(item.name, terms);
 }

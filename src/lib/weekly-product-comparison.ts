@@ -23,12 +23,12 @@ export function compareWeeklyProduct(current: WeeklyReport, previous?: WeeklyRep
   const missingRivals = [...older].filter(([key]) => !matched.has(key)).map(([, item]) => item);
   const currency = current.product.currency ?? prior?.product.currency;
   const pairs = rivals.flatMap(({ item, before }) => {
-    if (!before || !currency || item.currency !== currency || before.currency !== currency ||
-      item.price === null || before.price === null) return [];
-    if (item.netContent?.unit !== before.netContent?.unit || item.netContent?.amount !== before.netContent?.amount) return [];
+    if (!before || !currency || item.currency !== currency || item.price === null || before.price === null ||
+      !priceComparable(item,before)) return [];
     return [{ before: before.price, after: item.price }];
   });
-  const comparableStock = rivals.filter(({ item, before }) => item.availability && before?.availability);
+  const comparableStock = rivals.filter(({ item, before }) => item.availability && before?.availability &&
+    (!isTrendyolPrice(item) || sameMarketplaceOffer(item,before)));
   const category = {
     matched: matched.size,
     priced: pairs.length,
@@ -44,7 +44,29 @@ export function compareWeeklyProduct(current: WeeklyReport, previous?: WeeklyRep
   return { prior, rivals, missingRivals, category };
 }
 
+export function isTrendyolPrice(item: Pick<WeeklyObservation,'url'>) {
+  return /^https?:\/\/(?:www\.)?trendyol\.com\//i.test(item.url);
+}
+
+export function hasMarketplaceOfferIdentity(item: WeeklyObservation) {
+  const identity = item.marketplacePricing;
+  return !!identity?.sellerId && !!identity.listingId && !!identity.itemNumber;
+}
+
+export function sameMarketplaceOffer(current: WeeklyObservation, previous: WeeklyObservation) {
+  const currentId = current.marketplacePricing;
+  const previousId = previous.marketplacePricing;
+  return !!currentId?.sellerId && !!currentId.listingId && !!currentId.itemNumber &&
+    canonicalUrl(current.url) === canonicalUrl(previous.url) &&
+    currentId.sellerId === previousId?.sellerId && currentId.listingId === previousId?.listingId &&
+    currentId.itemNumber === previousId?.itemNumber && (!current.gtin || !previous.gtin || current.gtin === previous.gtin);
+}
+
 export function priceComparable(current: WeeklyObservation, previous?: WeeklyObservation) {
-  return !!previous && current.price !== null && previous.price !== null && !!current.currency && current.currency === previous.currency &&
-    current.netContent?.unit === previous.netContent?.unit && current.netContent?.amount === previous.netContent?.amount;
+  if (!previous || current.price === null || previous.price === null || !current.currency || current.currency !== previous.currency ||
+    current.netContent?.unit !== previous.netContent?.unit || current.netContent?.amount !== previous.netContent?.amount ||
+    (current.gtin && previous.gtin && current.gtin !== previous.gtin)) return false;
+  if (!isTrendyolPrice(current) && !isTrendyolPrice(previous)) return true;
+  return sameMarketplaceOffer(current,previous) && current.marketplacePricing?.standard === current.price &&
+    previous.marketplacePricing?.standard === previous.price;
 }
