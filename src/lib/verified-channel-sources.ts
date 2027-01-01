@@ -304,28 +304,35 @@ async function amazonTurkeyReviews(products: RecordRow[], ids: string[], request
   const selected = ids.slice().sort((left,right) => priority(right) - priority(left)).slice(0,request.weekly ? 1 : 2);
   const url = (id: string) => `https://www.amazon.com.tr/dp/${id}`;
   const actor = 'jaybird~amazon-reviews-scraper';
-  const read = await readCappedActor(actor,{
-    domain:'amazon.com.tr',productUrls:selected.map(url),maxProducts:selected.length,maxReviewsPerAsin:6,includeMediaReviews:false,
+  // A slow Quick Audit ASIN must not discard another listing's finished sample.
+  const individual = request.weekly || !!request.auditFocus;
+  const groups = individual ? selected.map(id => [id]) : [selected];
+  const reads = await Promise.all(groups.map(ids => readCappedActor(actor,{
+    domain:'amazon.com.tr',productUrls:ids.map(url),maxProducts:ids.length,maxReviewsPerAsin:6,includeMediaReviews:false,
     verifiedOnly:true,
-  },request.weekly ? 0.009 : 0.004 + selected.length * 0.008,request.budget,request.signal,request.weekly ? 13 : 22);
-  const candidates = records(read.rows).filter(row => row.recordType === 'review' && selected.includes(value(row.asin)) &&
-    row.url === url(value(row.asin)) && row.verifiedPurchase === true && value(row.text).length >= 6);
-  const verified = candidates.filter(row => {
-    const product = byId.get(value(row.asin));
-    return !!product && (row.variantAsin ? row.variantAsin === row.asin : amazonTurkeyVariant(product,row.variant));
-  }).map(row => ({ productAsin:row.asin,text:row.text,rating:row.rating }));
-  for (const low of [false,true]) {
-    const field = low ? 'critical-reviews' : 'positive-reviews';
-    const samePolarity = (row: RecordRow) => {
-      const rating = ratingValue(row.rating);
-      return rating !== null && (low ? rating >= 1 && rating <= 2 : rating >= 4);
-    };
-    const matches = verified.filter(samePolarity);
-    attempts.push({source:actor,fields:[field],rows:read.rows.length,offers:new Set(matches.map(row => row.productAsin)).size,
-      status:read.status !== 'rows' ? read.status : matches.length ? 'verified' : candidates.some(samePolarity) ? 'identity-unverified' :
-        records(read.rows).some(row => /blocked|access denied|request failed/i.test(value(row.statusMessage))) ? 'request-failed' : 'empty',
-      ...(read.httpStatus ? {httpStatus:read.httpStatus} : {})});
-  }
+  },individual ? 0.009 : 0.004 + ids.length * 0.008,request.budget,request.signal,individual ? 13 : 22)));
+  const verified = reads.flatMap((read,index) => {
+    const rows = records(read.rows);
+    const candidates = rows.filter(row => row.recordType === 'review' && groups[index].includes(value(row.asin)) &&
+      row.url === url(value(row.asin)) && row.verifiedPurchase === true && value(row.text).length >= 6);
+    const valid = candidates.filter(row => {
+      const product = byId.get(value(row.asin));
+      return !!product && (row.variantAsin ? row.variantAsin === row.asin : amazonTurkeyVariant(product,row.variant));
+    });
+    for (const low of [false,true]) {
+      const field = low ? 'critical-reviews' : 'positive-reviews';
+      const samePolarity = (row: RecordRow) => {
+        const rating = ratingValue(row.rating);
+        return rating !== null && (low ? rating >= 1 && rating <= 2 : rating >= 4);
+      };
+      const matches = valid.filter(samePolarity);
+      attempts.push({source:actor,fields:[field],rows:rows.length,offers:new Set(matches.map(row => row.asin)).size,
+        status:read.status !== 'rows' ? read.status : matches.length ? 'verified' : candidates.some(samePolarity) ? 'identity-unverified' :
+          rows.some(row => /blocked|access denied|request failed/i.test(value(row.statusMessage))) ? 'request-failed' : 'empty',
+        ...(read.httpStatus ? {httpStatus:read.httpStatus} : {})});
+    }
+    return valid.map(row => ({ productAsin:row.asin,text:row.text,rating:row.rating }));
+  });
   return products.map(product => ({ ...product,sampledReviews:verified.filter(row => row.productAsin === product.asin) }));
 }
 

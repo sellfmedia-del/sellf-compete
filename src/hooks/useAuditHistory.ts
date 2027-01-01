@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { createClient } from '@/src/utils/supabase/client';
 
 import { readAuditReport, type AuditReportData } from '@/src/types/audit';
+import { QUICK_AUDIT_FOCUSES } from '@/src/lib/quick-audit';
 
 export type Audit = {
   id: string;
@@ -42,12 +43,13 @@ export function useAuditHistory() {
     fetchAudits();
   }, [supabase]);
 
-  const lowerQuery = searchQuery.toLowerCase();
-  const filteredAudits = audits.filter(audit =>
-    audit.platform?.toLowerCase().includes(lowerQuery) ||
-    audit.input_type?.toLowerCase().includes(lowerQuery) ||
-    audit.id.toLowerCase().includes(lowerQuery)
-  );
+  const lowerQuery = searchQuery.trim().toLowerCase();
+  const filteredAudits = audits.filter(audit => {
+    const details = audit.raw_data?.quickAudit;
+    return [audit.platform,audit.input_type,audit.id,audit.raw_data?.product_name, details?.sku,
+      details && QUICK_AUDIT_FOCUSES[details.focus], ...(details?.channels.map(channel => channel.label) ?? [])]
+      .some(value => value?.toLowerCase().includes(lowerQuery));
+  });
 
   // Dosya Yolu: src/hooks/useAuditHistory.ts
 

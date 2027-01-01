@@ -6,7 +6,7 @@ import { readChannelSelection, channelOptions } from '../channel-selection';
 import { marketAcceptsListing, productChannel } from '../competition-evidence';
 import { publicUrl } from '../input-validation';
 import { catalogItems } from '../product-hub';
-import { profitScenario, readAuditProductRef, readProfitInput, readQuickAuditFocus } from '../quick-audit';
+import { canVerifyCompetition, profitScenario, readAuditProductRef, readProfitInput, readQuickAuditFocus, type AuditTargetBasis } from '../quick-audit';
 import { AccessError } from '../server-access';
 import type { TrendyolCatalogTarget } from './trendyol-reports';
 
@@ -20,6 +20,9 @@ export async function prepareQuickAudit(admin: SupabaseClient, userId: string, b
   const selection = readChannelSelection(body.selection,brand?.details);
   if (!selection || selection.market !== market.code) {
     throw new AccessError('Choose valid channels and locations for the target market.',422,'INVALID_CHANNEL_SELECTION');
+  }
+  if (focus === 'competition' && !canVerifyCompetition(selection)) {
+    throw new AccessError('Select a marketplace to verify published sales or best-seller ranks for the competition audit.',422,'COMPETITION_SOURCE_REQUIRED');
   }
   const productRef = readAuditProductRef(body.productRef);
   if (body.productRef !== undefined && (!productRef || type !== 'product')) {
@@ -65,12 +68,13 @@ export async function prepareQuickAudit(admin: SupabaseClient, userId: string, b
   if (focus === 'profitability' && !listing && !name && !input) {
     throw new AccessError('Choose a product or enter a target for the calculation.',422,'INVALID_AUDIT_PRODUCT');
   }
-  const url = listing ?? name ?? input;
+  const url = listing ?? (productRef ? name : input);
   if (!url) throw new AccessError('This product needs a name or a link in the selected market.',422,'INVALID_AUDIT_PRODUCT');
   const profit = focus === 'profitability' ? readProfitInput(body.profit,selection) : null;
   if (focus === 'profitability' && (!profit || !selection.channels.some(channel => !profitScenario(profit,channel).missing.length))) {
     throw new AccessError('Enter the product cost and complete the figures for at least one channel.',422,'INVALID_PROFIT_INPUT');
   }
   const publisher = brand ? { name:brand.details.name,website:brand.details.website } : undefined;
-  return {focus,selection,target,name,url,profit,publisher};
+  const targetBasis: AuditTargetBasis = productRef && !listing ? 'saved-name' : listing ? 'listing' : 'description';
+  return {focus,selection,target,name,url,profit,publisher,targetBasis};
 }

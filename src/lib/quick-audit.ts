@@ -1,4 +1,4 @@
-import type { ChannelSelection } from './channel-selection';
+import { hasOfflineChannel, type ChannelSelection } from './channel-selection';
 
 export const QUICK_AUDIT_FOCUSES = {
   competition:'Competitors and market', pricing:'Prices and promotions', reviews:'Customer reviews', profitability:'Profitability',
@@ -7,6 +7,11 @@ export const QUICK_AUDIT_FOCUSES = {
 export type QuickAuditFocus = keyof typeof QUICK_AUDIT_FOCUSES;
 export type AuditMarketFocus = Exclude<QuickAuditFocus,'profitability'>;
 export type AuditProductRef = { source:'catalog' | 'arena'; id:string };
+export type AuditTargetBasis = 'listing' | 'saved-name' | 'description';
+
+export function canVerifyCompetition(selection: ChannelSelection) {
+  return selection.channels.some(channel => channel !== 'website' && !hasOfflineChannel([channel]));
+}
 
 export const PROFIT_FIELDS = {
   price:'Sale price', commission:'Commission (%)', shipping:'Shipping', packaging:'Packaging',
@@ -65,5 +70,7 @@ export function profitScenario(input: ProfitInput, channel: string): ProfitScena
   const kept = 1 - commission / 100;
   const costs = input.productCost + shipping + packaging;
   const contribution = price * kept - costs;
-  return {inputs,missing,contribution,margin:contribution / price * 100,breakEven:costs / kept};
+  const breakEvenCents = costs / kept * 100;
+  const breakEven = Math.ceil(breakEvenCents - Number.EPSILON * breakEvenCents) / 100;
+  return {inputs,missing,contribution,margin:contribution / price * 100,breakEven};
 }

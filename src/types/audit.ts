@@ -1,6 +1,6 @@
 import type { ChannelSourceResult, LocalCompetitor } from '../lib/channel-report-evidence';
 import type { ChannelSelection } from '../lib/channel-selection';
-import type { ProfitScenario, QuickAuditFocus } from '../lib/quick-audit';
+import type { AuditTargetBasis, ProfitScenario, QuickAuditFocus } from '../lib/quick-audit';
 import type { WeeklyObservation } from '../lib/weekly-competition';
 
 export type AuditChannelOffer = Pick<WeeklyObservation,'name' | 'url' | 'price' | 'currency' | 'availability' | 'rating' |
@@ -16,6 +16,7 @@ export type AuditChannelSection = Pick<ChannelSourceResult,'channel' | 'fields' 
 };
 export type QuickAuditDetails = {
   focus: QuickAuditFocus;
+  targetBasis?: AuditTargetBasis;
   selection: ChannelSelection;
   currency: string;
   sku?: string;

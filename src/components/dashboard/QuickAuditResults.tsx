@@ -96,11 +96,13 @@ function channelSummary(details: QuickAuditDetails, channel: AuditChannelSection
 }
 
 export const profitBasis = 'Per-unit calculation before tax, based on the entered costs and fees.';
+const savedNameBasis = 'The report used the saved product name. No saved listing was available for this market.';
 
 export function quickAuditWordSections(details: QuickAuditDetails) {
   const summary = [QUICK_AUDIT_FOCUSES[details.focus],...(details.sku ? [`SKU ${details.sku}`] : []),
     ...(details.focus === 'competition' ? [`${details.distinctRivals} distinct verified rivals`] : []),
     ...(details.focus === 'profitability' ? [profitBasis] : []),
+    ...(details.focus !== 'profitability' && details.targetBasis === 'saved-name' ? [savedNameBasis] : []),
     ...details.channels.map(channel => `${channel.label} · ${channelSummary(details,channel)}`)];
   return [{title:'Channel comparison',lines:summary},...details.channels.map(channel => ({title:channel.label,lines:[
     ...(channel.profit ? profitRows(details,channel).map(([label,value]) => `${label} · ${value}`) : [
@@ -110,7 +112,7 @@ export function quickAuditWordSections(details: QuickAuditDetails) {
       ...channel.offers.flatMap(offer => [`${offer.name} · ${roles[offer.role]}`,offer.url,...offerLines(offer,details.focus),
         ...(offer.demand ?? []).flatMap(item => [demandLabel(item),item.url])]),
       ...channel.places.flatMap(place => [`${place.name} · ${place.location} · ${place.relationshipVerified ? 'Publisher directory verified' : 'Map listing, affiliation unverified'}`,place.url,
-        ...(place.rating !== null ? [`${place.rating}/5`] : []),...samples(place)]),
+        ...(place.rating !== null ? [`${place.rating}/5`] : []),...samples(place),...(place.reviewSourceUrl ? [place.reviewSourceUrl] : [])]),
     ]),
   ]})),...details.comparisons.map(group => ({title:group.name,lines:group.offers.flatMap(({channel,offer}) =>
     [`${channel} · ${prices(offer).join(' · ') || 'Price unavailable'}`,offer.url])}))];
@@ -125,6 +127,7 @@ export default function QuickAuditResults({details}: {details:QuickAuditDetails}
       </div>
       {details.focus === 'competition' && <p className="mb-3 text-sm text-zinc-300">{details.distinctRivals} distinct verified rivals across selected channels.</p>}
       {details.focus === 'profitability' && <p className="mb-3 text-sm text-zinc-300">{profitBasis}</p>}
+      {details.focus !== 'profitability' && details.targetBasis === 'saved-name' && <p className="mb-3 text-sm text-zinc-300">{savedNameBasis}</p>}
       <table className="w-full text-left text-sm"><thead className="text-zinc-400"><tr><th className="py-2 pr-3">Channel</th><th className="py-2">Key findings</th></tr></thead>
         <tbody className="divide-y divide-zinc-800">{details.channels.map(channel => <tr key={channel.channel}>
           <th scope="row" className="py-2 pr-3"><a className="text-orange-300 underline" href={`#audit-channel-${channel.channel}`}>{channel.label}</a></th>

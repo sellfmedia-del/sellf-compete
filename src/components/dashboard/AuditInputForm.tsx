@@ -4,7 +4,7 @@ import { FileUp, ArrowLeft, Zap, Loader2, CheckCircle2, AlertCircle } from 'luci
 import { AUDIT_MARKETS, auditChannels, auditTargetError, findAuditMarket, type AuditChannel, type AuditFormData, type AuditTargetKind } from '@/src/lib/audit-markets';
 import { CHANNEL_MARKETS, defaultChannelSelection, hasOfflineChannel, readChannelSelection, savedChannelLocations, type ChannelSelection } from '@/src/lib/channel-selection';
 import type { Brand } from '@/src/lib/brand-workspace';
-import { profitScenario, QUICK_AUDIT_FOCUSES, readProfitInput, readQuickAuditFocus, type ProfitInput, type QuickAuditFocus } from '@/src/lib/quick-audit';
+import { canVerifyCompetition, profitScenario, QUICK_AUDIT_FOCUSES, readProfitInput, readQuickAuditFocus, type ProfitInput, type QuickAuditFocus } from '@/src/lib/quick-audit';
 import { publicUrl } from '@/src/lib/input-validation';
 import ChannelSelectionFields from './ChannelSelectionFields';
 import AuditProductPicker, { type AuditProductOption } from './AuditProductPicker';
@@ -40,6 +40,7 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
   const channels = market ? auditChannels(market) : [];
   const scoped = CHANNEL_MARKETS.some(option => option.code === marketCode);
   const offlineOnly = selection.channels.length > 0 && selection.channels.every(id => hasOfflineChannel([id]));
+  const marketplaceNeeded = scoped && focus === 'competition' && selection.channels.length > 0 && !canVerifyCompetition(selection);
   const brandId = brand?.id;
   const target = type === 'saved' ? picked?.url ?? '' : url.trim();
 
@@ -73,6 +74,7 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
     if (scoped) {
       const selected = readChannelSelection(selection,brand?.details);
       if (!selected) { setTargetError('Choose at least one channel and a location for any offline channel.'); return; }
+      if (marketplaceNeeded) { setTargetError('Select a marketplace to verify published sales or best-seller ranks.'); return; }
       if (type === 'product' && !offlineOnly && !publicUrl(target)) { setTargetError('Enter a valid public product link.'); return; }
       const profitInput = focus === 'profitability' ? readProfitInput({...profit,channels:Object.fromEntries(
         selected.channels.map(channel => [channel,profit.channels[channel] ?? {}]))},selected) : null;
@@ -225,6 +227,7 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
             setFocus(readQuickAuditFocus(event.target.value) ?? 'competition');setTargetError('');
           }} disabled={isLoading}>{Object.entries(QUICK_AUDIT_FOCUSES).map(([id,label]) => <option key={id} value={id}>{label}</option>)}</select>
         </label>}
+        {marketplaceNeeded && <p role="status" className="text-sm text-amber-200">Select a marketplace to verify sales or best-seller ranks for this focus.</p>}
         {scoped && focus === 'profitability' && <AuditProfitFields value={profit} selection={selection} disabled={isLoading}
           onChange={value => {setProfits({...profits,[marketCode]:value});setTargetError('');}} />}
         {targetError && <p role="alert" className="text-sm text-red-400">{targetError}</p>}
@@ -258,7 +261,7 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
           
           <button 
             onClick={submitAudit}
-            disabled={isLoading || isExtracting || !market || (type === 'saved' ? !picked : !target)}
+            disabled={isLoading || isExtracting || marketplaceNeeded || !market || (type === 'saved' ? !picked : !target)}
             className="flex-[0.5] w-full bg-white text-black py-5 rounded-full font-black uppercase italic tracking-tight hover:bg-orange-500 transition-all flex items-center justify-center gap-3 shadow-xl shadow-white/5 disabled:bg-zinc-800 disabled:text-zinc-500 disabled:opacity-50"
           >
             {isLoading ? <Loader2 className="animate-spin" size={20} /> : <>Run Quick Audit <Zap size={18} fill="currentColor" /></>}

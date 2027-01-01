@@ -35,12 +35,13 @@ export async function POST(request: Request) {
         } : await runAuditEngine(input.url,type,'My Website',market,documentContent,language,input.target,input.selection,input.publisher,
           input.focus === 'profitability' ? undefined : input.focus);
         const details = data.quickAudit;
-        if (!details || !Number.isFinite(details.reservedUsd) || details.reservedUsd > QUICK_AUDIT_USD ||
-          details.focus !== input.focus || details.channels.length !== input.selection.channels.length ||
+        if (!details || !Number.isFinite(details.reservedUsd) || details.reservedUsd < 0 || details.reservedUsd > QUICK_AUDIT_USD ||
+          details.focus !== input.focus || details.selection.market !== input.selection.market ||
+          details.channels.length !== input.selection.channels.length || details.channels.some((source,index) => source.channel !== input.selection.channels[index]) ||
           (input.focus === 'competition' && details.distinctRivals < MIN_VERIFIED_RIVALS)) {
           throw new AuditSourceError('The requested audit could not be verified.');
         }
-        return {...data,product_name:input.name || data.product_name || url || input.url,market_code:market.code,
+        return {...data,quickAudit:{...details,targetBasis:input.targetBasis},product_name:input.name || data.product_name || input.url,market_code:market.code,
           report_id:crypto.randomUUID(),created_at:new Date().toISOString()};
       });
       return NextResponse.json(report);

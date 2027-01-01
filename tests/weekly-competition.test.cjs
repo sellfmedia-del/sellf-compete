@@ -1333,6 +1333,43 @@ test('Amazon Türkiye uses one bounded review request and separates a failed sou
   assert.equal(failed.report.sources[0].fields.find(field => field.field === 'price').status,'verified');
 });
 
+test('Quick Audit preserves Amazon Türkiye reviews from one listing when another listing times out', async t => {
+  const {findAuditMarket} = require('../src/lib/audit-markets.ts');
+  const {ReportBudget,QUICK_AUDIT_USD} = require('../src/lib/report-budget.ts');
+  const {collectChannelSources} = require('../src/lib/verified-channel-sources.ts');
+  const ids = ['B0CWVDJKH9','B012345678'];
+  const listing = id => `https://www.amazon.com.tr/dp/${id}`;
+  const products = ids.map((asin,index) => ({asin,url:listing(asin),title:'Karadut Özü 670 g',brand:`Pilot ${index}`,
+    price:540,currency:'TRY',inStock:true,rating:4.5,reviewCount:20,variantAsins:[]}));
+  const key = process.env.APIFY_API_TOKEN;
+  const original = global.fetch;
+  process.env.APIFY_API_TOKEN = 'fixture';
+  t.after(() => {global.fetch = original; if (key === undefined) delete process.env.APIFY_API_TOKEN; else process.env.APIFY_API_TOKEN = key;});
+  const reads = [];
+  global.fetch = async (address,init) => {
+    const request = new URL(address);
+    if (!request.pathname.includes('jaybird')) return Response.json(products);
+    const body = JSON.parse(init.body);
+    assert.equal(request.searchParams.get('maxTotalChargeUsd'),'0.009');
+    assert.equal(body.productUrls.length,1);
+    const [url] = body.productUrls;
+    reads.push(url);
+    if (url === listing(ids[1])) return new Response(null,{status:408});
+    return Response.json([{recordType:'review',asin:ids[0],url,verifiedPurchase:true,text:'The flavor and consistency are excellent',rating:5}]);
+  };
+  const budget = new ReportBudget(QUICK_AUDIT_USD);
+  const result = await collectChannelSources({selection:{market:'TR',channels:['amazon.com.tr'],locations:[]},market:findAuditMarket('TR'),
+    query:'karadut özü',terms:['karadut','ozu'],links:[listing(ids[0])],weekly:false,auditFocus:'reviews',observedAt:new Date(),budget,
+    signal:new AbortController().signal});
+  assert.deepEqual(reads,ids.map(listing));
+  assert.equal(result.offers.find(item=>item.url===listing(ids[0])).feedback.positive,1);
+  assert.equal(result.offers.find(item=>item.url===listing(ids[1])).feedback,undefined);
+  const coverage = result.report.sources[0].fields.find(field=>field.field==='positive-reviews');
+  assert.equal(coverage.status,'partial');
+  assert.ok(coverage.issues.includes('request-failed'));
+  assert.equal(budget.reserved,.122);
+});
+
 test('Walmart joins published sales, brand and both review samples by the exact variant within a weekly budget', async () => {
   const { findAuditMarket } = require('../src/lib/audit-markets.ts');
   const { ReportBudget } = require('../src/lib/report-budget.ts');

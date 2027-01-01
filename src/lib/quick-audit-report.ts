@@ -42,8 +42,12 @@ export function quickAuditDetails(selection: ChannelSelection, focus: QuickAudit
     const source = evidence?.sources.find(item => item.channel === channel);
     const channelOffers = [...observations.values()].filter(item => offerChannel(item) === channel && (!item.currency || item.currency === currency) &&
       (item.price !== null || item.rating !== null || !!item.availability || !!item.promotions?.length || !!item.feedback?.sampled || hasMarketEvidence(item)));
-    const offers = channelOffers.map(item => showOffer(item, ownUrls.has(canonicalUrl(item.url)) ? 'own' :
-      rivalFor(item) && hasMarketEvidence(item) ? 'rival' : 'context')).slice(0,12);
+    const offers = channelOffers.map(item => {
+      const isOwn = ownUrls.has(canonicalUrl(item.url));
+      const rival = rivalFor(item);
+      const verified = !!rival && hasMarketEvidence(item);
+      return {offer:showOffer(item,isOwn ? 'own' : verified ? 'rival' : 'context'),priority:isOwn ? 3 : verified ? 2 : rival ? 1 : 0};
+    }).sort((left,right) => right.priority-left.priority).slice(0,12).map(item => item.offer);
     return {channel,label:labels.get(channel) ?? channel,status:source?.status ?? 'unavailable' as const,fields:source?.fields,
       offers,places:(evidence?.locations ?? []).filter(place => place.sourceChannel === channel).slice(0,12),
       issues:profit ? [] : channelIssues(source),...(profit ? {profit:profitScenario(profit,channel)} : {})};
