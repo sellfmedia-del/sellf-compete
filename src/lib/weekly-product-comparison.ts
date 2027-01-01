@@ -7,6 +7,26 @@ function median(values: number[]) {
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
+function priceUnit(item: WeeklyObservation) {
+  const pack = item.netContent;
+  if (pack && Number.isFinite(pack.amount) && pack.amount > 0) return pack.unit === 'g' ? 'kg' : pack.unit === 'ml' ? 'L' : 'item';
+}
+
+export function unitPrice(item: WeeklyObservation) {
+  const unit = priceUnit(item);
+  if (!unit || !item.netContent || item.price === null || !item.currency ||
+    (isTrendyolPrice(item) && item.marketplacePricing?.standard !== item.price)) return;
+  return { unit, amount:item.price * (unit === 'item' ? 1 : 1000) / item.netContent.amount };
+}
+
+function reviewSample(offers: WeeklyObservation[]) {
+  return offers.reduce((total,item) => ({
+    sampled:total.sampled + (item.feedback?.sampled ?? 0),
+    positive:total.positive + (item.feedback?.positive ?? 0),
+    negative:total.negative + (item.feedback?.negative ?? 0),
+  }),{sampled:0,positive:0,negative:0});
+}
+
 export function compareWeeklyProduct(current: WeeklyReport, previous?: WeeklyReport) {
   const sameSku = !current.sku || !previous?.sku || current.sku === previous.sku;
   const comparable = previous?.market === current.market && current.previousAt === previous.observedAt &&
@@ -25,7 +45,16 @@ export function compareWeeklyProduct(current: WeeklyReport, previous?: WeeklyRep
   const pairs = rivals.flatMap(({ item, before }) => {
     if (!before || !currency || item.currency !== currency || item.price === null || before.price === null ||
       !priceComparable(item,before)) return [];
-    return [{ before: before.price, after: item.price }];
+    return [{ before: before.price, after: item.price, beforeUnit:unitPrice(before), afterUnit:unitPrice(item) }];
+  });
+  const unit = priceUnit(current.product);
+  const normalized = pairs.flatMap(pair => unit && pair.beforeUnit?.unit === unit && pair.afterUnit?.unit === unit ?
+    [{before:pair.beforeUnit.amount,after:pair.afterUnit.amount}] : []);
+  const reviewPairs = rivals.flatMap(({item,before}) => {
+    if (!before || !item.feedback?.sampled || !before.feedback?.sampled) return [];
+    if (item.gtin && before.gtin && item.gtin !== before.gtin) return [];
+    if (item.netContent && before.netContent && (item.netContent.unit !== before.netContent.unit || item.netContent.amount !== before.netContent.amount)) return [];
+    return [{item,before}];
   });
   const comparableStock = rivals.filter(({ item, before }) => item.availability && before?.availability &&
     (!isTrendyolPrice(item) || sameMarketplaceOffer(item,before)));
@@ -34,6 +63,14 @@ export function compareWeeklyProduct(current: WeeklyReport, previous?: WeeklyRep
     priced: pairs.length,
     price: currency && pairs.length >= 2 ? {
       before: median(pairs.map(pair => pair.before)), after: median(pairs.map(pair => pair.after)), currency,
+    } : null,
+    unitPrice: currency && unit && normalized.length >= 2 ? {
+      before:median(normalized.map(pair => pair.before)), after:median(normalized.map(pair => pair.after)),
+      currency, unit, count:normalized.length,
+    } : null,
+    reviews: reviewPairs.length >= 2 ? {
+      before:reviewSample(reviewPairs.map(pair => pair.before)), after:reviewSample(reviewPairs.map(pair => pair.item)),
+      count:reviewPairs.length,
     } : null,
     stock: comparableStock.length >= 2 ? {
       count: comparableStock.length,

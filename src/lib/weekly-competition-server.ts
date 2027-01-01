@@ -44,6 +44,11 @@ type WeeklySourceReads = {
   sharedWalmartReviews?: Promise<SharedWalmartRead>;
 };
 
+function sameChannelScope(left: ChannelSelection, right: ChannelSelection) {
+  return left.market === right.market && [...left.channels].sort().join(',') === [...right.channels].sort().join(',') &&
+    [...left.locations].sort().join(',') === [...right.locations].sort().join(',');
+}
+
 function weeklyError(error: { code: string; message: string }) {
   if (error.code === '42501') return new AccessError('Weekly reports require an active Pro brand.', 403, 'PRO_BRAND_REQUIRED');
   if (error.code === '23514') return new AccessError('Track up to 20 products per Pro brand.', 409, 'WEEKLY_TRACKING_LIMIT');
@@ -476,8 +481,7 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
   const selection = job.selection?.market === market.code ? job.selection : undefined;
   const channels = selection ? channelMarketplaces(selection) : job.marketplaces ?? [];
   const sameScope = !selection || !job.previous_report?.channelEvidence ||
-    [...selection.channels].sort().join(',') === [...job.previous_report.channelEvidence.selection.channels].sort().join(',') &&
-    [...selection.locations].sort().join(',') === [...job.previous_report.channelEvidence.selection.locations].sort().join(',');
+    sameChannelScope(selection,job.previous_report.channelEvidence.selection);
   const previous = sameScope && job.previous_report?.market === market.code &&
     (!job.previous_report.sku || job.previous_report.sku === job.product.sku) ? job.previous_report : null;
   if (onDemand && previous && !isPriorCompetitionPeriod(previous.observedAt, startedAt.getTime())) {
@@ -624,12 +628,13 @@ async function finishWeeklyJob(admin: SupabaseClient, job: WeeklyJob, sourceRead
   const eligibility = await admin.rpc('compete_weekly_run_allowed', claim);
   if (eligibility.error) throw new Error('Weekly eligibility could not be confirmed.');
   const report = eligibility.data === true ? await collectWeeklyReport(job,false,undefined,sourceReads).catch(cause => {
-    console.warn('Weekly competition evidence unavailable', { reason: cause instanceof CompetitionCoverageError ? cause.message : 'Source request failed' });
+    console.warn('Weekly competition evidence unavailable', { week:job.week_start,
+      market:findAuditMarket(job.market)?.code, reason:cause instanceof CompetitionCoverageError ? cause.message : 'Source request failed' });
     return null;
   }) : null;
   const { data, error } = await admin.rpc('compete_weekly_finish', { ...claim, p_report: report });
   if (error) throw new Error('Weekly report result could not be persisted.');
-  return data === 'ready' && report?.phase === 'report';
+  return data === 'ready' && report !== null;
 }
 
 type HepsiburadaTarget = {job: WeeklyJob; link: string};
@@ -767,6 +772,30 @@ async function loadWeeklyArenaReferences(admin: SupabaseClient, byOwner: Map<str
   }));
 }
 
+async function loadWeeklyManualHistory(admin: SupabaseClient, jobs: WeeklyJob[]) {
+  const now = Date.now();
+  const since = new Date(now - 32 * 86_400_000).toISOString();
+  await Promise.all(jobs.map(async job => {
+    const query = admin.from('compete_on_demand_product_reports').select('report')
+      .eq('brand_id',job.brand_id).eq('product_url',job.product_url).eq('status','ready')
+      .gte('saved_at',since).order('saved_at',{ascending:false}).limit(32);
+    const {data,error} = await (job.product.sku ? query.eq('sku',job.product.sku) : query.is('sku',null));
+    if (error) {
+      console.warn('Prior on-demand observations could not be loaded for a weekly report.',{week:job.week_start});
+      return;
+    }
+    const market = findAuditMarket(job.market)?.code;
+    const latest = (data ?? []).map(row => row.report as WeeklyReport | null).filter((candidate): candidate is WeeklyReport => {
+      const scope = candidate?.channelEvidence?.selection;
+      return !!candidate?.competition && candidate.market === market && (!candidate.sku || candidate.sku === job.product.sku) &&
+        (job.selection ? !!scope && sameChannelScope(job.selection,scope) : !scope) && isPriorCompetitionPeriod(candidate.observedAt,now);
+    }).sort((left,right) => Date.parse(right.observedAt) - Date.parse(left.observedAt))[0];
+    if (latest && (!job.previous_report || Date.parse(latest.observedAt) > Date.parse(job.previous_report.observedAt))) {
+      job.previous_report = latest;
+    }
+  }));
+}
+
 export async function refreshWeeklyReports(admin: SupabaseClient) {
   const { data, error } = await admin.rpc('compete_weekly_claim', { p_now: new Date().toISOString(), p_limit: 20 });
   if (error || !Array.isArray(data)) throw new Error('Weekly report jobs could not be reserved.');
@@ -784,10 +813,12 @@ export async function refreshWeeklyReports(admin: SupabaseClient) {
     entries: catalogItems(Array.isArray(brand.details?.products) ? brand.details.products : []),
   }]));
   const arenaJobsByOwner = new Map<string, WeeklyJob[]>();
+  const catalogJobs: WeeklyJob[] = [];
   const selectionsByProduct = new Map((preferences.data ?? []).map(row => [JSON.stringify([row.brand_id, row.product_key]), row.selection]));
   for (const job of jobs) {
     const catalog = catalogByBrand.get(job.brand_id);
     const entry = catalog?.entries.find(item => item.urls.includes(job.product_url));
+    if (entry && !entry.sharedListing) catalogJobs.push(job);
     const selection = entry ? readChannelSelection(selectionsByProduct.get(JSON.stringify([job.brand_id, entry.key])), catalog?.details) : null;
     const effective = selection ?? readChannelSelection(defaultChannelSelection(catalog?.details), catalog?.details);
     job.selection = effective?.market === findAuditMarket(job.market)?.code ? effective ?? undefined : undefined;
@@ -804,7 +835,7 @@ export async function refreshWeeklyReports(admin: SupabaseClient) {
       arenaJobsByOwner.set(catalog.owner, ownerJobs);
     }
   }
-  await loadWeeklyArenaReferences(admin, arenaJobsByOwner);
+  await Promise.all([loadWeeklyArenaReferences(admin,arenaJobsByOwner),loadWeeklyManualHistory(admin,catalogJobs)]);
   const hepsiburadaBatches = weeklyHepsiburadaSourceBatches(admin,jobs);
   const walmartBatches = weeklyWalmartSourceBatches(admin,jobs);
   const categoryReads: WeeklyCategoryReads = new Map();

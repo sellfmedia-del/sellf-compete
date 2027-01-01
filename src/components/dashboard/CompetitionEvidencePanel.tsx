@@ -5,7 +5,7 @@ import { channelOptions } from '@/src/lib/channel-selection';
 import type { WeeklyObservation } from '@/src/lib/weekly-competition';
 import { money, panel, ProductSource } from './competition-report-ui';
 import SourceFieldCoverage from './SourceFieldCoverage';
-import { isTrendyolPrice, priceComparable, sameMarketplaceOffer } from '@/src/lib/weekly-product-comparison';
+import { isTrendyolPrice, priceComparable, sameMarketplaceOffer, unitPrice } from '@/src/lib/weekly-product-comparison';
 
 function ReviewThemes({ feedback }: { feedback: Feedback }) {
   return <>
@@ -78,13 +78,21 @@ function sourceStatus(source: ChannelSourceResult) {
   return 'No matching observations returned';
 }
 
-export default function CompetitionEvidencePanel({ evidence, rivals, channels }: { evidence: CompetitionEvidence; rivals: WeeklyObservation[]; channels?: ChannelReportEvidence }) {
+export default function CompetitionEvidencePanel({ evidence, rivals, channels, categoryProduct }: {
+  evidence: CompetitionEvidence; rivals: WeeklyObservation[]; channels?: ChannelReportEvidence; categoryProduct?: WeeklyObservation;
+}) {
   const { coverage, ownOffers, previousOwnOffers } = evidence;
   const missing = coverage.selectedChannels.filter(channel => !coverage.channelsWithOffers.includes(channel));
   const options = channels && channelOptions(channels.selection.market);
   const label = (id: string) => (options ? [...options.online, ...options.offline].find(item => item.id === id)?.label : undefined) ?? id;
-  const currency = ownOffers[0]?.currency;
-  const prices = rivals.flatMap(item => item.currency === currency && item.price !== null ? [item.price] : []).sort((a, b) => a - b);
+  const currency = categoryProduct ? categoryProduct.currency : ownOffers[0]?.currency;
+  const unit = categoryProduct && unitPrice(categoryProduct)?.unit;
+  const prices = rivals.flatMap(item => {
+    if (item.currency !== currency || item.price === null) return [];
+    if (!categoryProduct) return [item.price];
+    const price = unitPrice(item);
+    return price && price.unit === unit ? [price.amount] : [];
+  }).sort((a,b) => a - b);
   const middle = Math.floor(prices.length / 2);
   const median = prices.length % 2 ? prices[middle] : (prices[middle - 1] + prices[middle]) / 2;
   return <>
@@ -121,7 +129,7 @@ export default function CompetitionEvidencePanel({ evidence, rivals, channels }:
     </section>
     {prices.length > 0 && currency && <section className={panel + ' space-y-2'}>
       <h3 className="font-bold">Category price and promotion snapshot</h3>
-      <p className="text-sm text-zinc-300">{prices.length} verified rival offers ranged from {money(prices[0], currency)} to {money(prices[prices.length - 1], currency)} per listing. The median was {money(median, currency)}.</p>
+      <p className="text-sm text-zinc-300">{prices.length} verified rival offers ranged from {money(prices[0], currency)} to {money(prices[prices.length - 1], currency)} per {unit ?? 'listing'}. The median was {money(median, currency)}.</p>
       <p className="text-sm text-zinc-400">{rivals.filter(item => item.promotions?.some(promotion => !promotion.startsWith('Published list price:'))).length} rivals showed a public campaign or coupon.</p>
     </section>}
     <section className={panel + ' space-y-3'}>

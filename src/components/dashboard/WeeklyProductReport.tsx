@@ -4,7 +4,7 @@ import { useState } from 'react';
 import CompetitionEvidencePanel, { DemandAndPromotion } from './CompetitionEvidencePanel';
 import { button, field, money, panel, ProductSource, shortDate } from './competition-report-ui';
 import { findAuditMarket } from '@/src/lib/audit-markets';
-import { compareWeeklyProduct, isTrendyolPrice, priceComparable, sameMarketplaceOffer } from '@/src/lib/weekly-product-comparison';
+import { compareWeeklyProduct, isTrendyolPrice, priceComparable, sameMarketplaceOffer, unitPrice } from '@/src/lib/weekly-product-comparison';
 import type { WeeklyObservation, WeeklyReport, WeeklyReportEntry } from '@/src/lib/weekly-competition';
 
 export { button, field, money, panel, ProductSource, shortDate } from './competition-report-ui';
@@ -29,7 +29,7 @@ function Offer({ item, before, showChanges, showOffer, showReviews, note }: {
   const trendyol = isTrendyolPrice(item);
   const sameOffer = !trendyol || !!old && sameMarketplaceOffer(item,old);
   const pack = item.netContent;
-  const unitPrice = pack && item.price !== null && item.currency ? money(item.price / pack.amount * (pack.unit === 'item' ? 1 : 100), item.currency) : null;
+  const normalizedPrice = unitPrice(item);
   return (
     <div className="space-y-3 py-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm font-semibold">
@@ -56,7 +56,7 @@ function Offer({ item, before, showChanges, showOffer, showReviews, note }: {
       </dl>
       {showOffer && pack && (
         <p className="text-xs text-zinc-400">Declared quantity {pack.amount} {pack.unit}
-          {unitPrice && <> · {unitPrice} / {pack.unit === 'item' ? 'item' : `100 ${pack.unit}`}</>}
+          {normalizedPrice && <> · {money(normalizedPrice.amount,item.currency)} / {normalizedPrice.unit}</>}
         </p>
       )}
       {showReviews && item.themes.length > 0 && <p className="text-xs text-zinc-400">Recurring feedback · {item.themes.join(', ')}</p>}
@@ -96,14 +96,14 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
             Report date
             <select className={field + ' mt-1'} value={selected ? reportKey(selected) : ''} onChange={event => setSelection(event.target.value)}>
               {observations.map(entry => <option key={reportKey(entry)} value={reportKey(entry)}>{entry.source === 'manual' ? `${timedDate(entry.report.observedAt)} · On demand` :
-                `${shortDate(entry.week_start)} · Weekly`} · {entry.report.market} · {new URL(entry.product_url).hostname}{entry.report.phase === 'observation' ? ' · First observation' : ''}</option>)}
+                `${shortDate(entry.week_start)} · Weekly`} · {entry.report.market} · {new URL(entry.product_url).hostname}{entry.report.phase === 'observation' ? ' · Observation' : ''}</option>)}
             </select>
           </label>
         )}
       </div>
       {latestAttempt?.status === 'running' && <p role="status" className="text-sm text-amber-200">Update in progress for the week of {shortDate(latestAttempt.week_start)}.</p>}
       {latestAttempt?.status === 'failed' && <p role="status" className="text-sm text-amber-200">A complete set of product and competitor evidence could not be verified for the week of {shortDate(latestAttempt.week_start)}.{report && ' The latest saved report is available below.'}</p>}
-      {report?.phase === 'observation' && <p role="status" className="text-sm text-amber-200">Verified observation saved. Run a comparison on a later day to see what changed.</p>}
+      {report?.phase === 'observation' && <p role="status" className="text-sm text-amber-200">Verified observation saved. A change report requires comparable data from another day.</p>}
       {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
       {isLoading && <p role="status" className="text-sm text-zinc-400">Loading weekly reports…</p>}
       {!report && !isLoading && !error && <p className={panel + ' text-sm text-zinc-400'}>{tracked ? 'Run a report to capture the first observation, or wait for the next weekly update.' : 'Turn on weekly tracking to start building this product’s history.'}</p>}
@@ -145,7 +145,7 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
                   if (showReviews && item.rating !== null && before.rating !== null && item.rating !== before.rating) signals.push(
                     `Rating ${before.rating} → ${item.rating}`);
                   if (showReviews && item.reviewCountKind === before.reviewCountKind && item.reviewCount !== null && before.reviewCount !== null && item.reviewCount !== before.reviewCount) signals.push(
-                    `Published reviews or ratings ${before.reviewCount} → ${item.reviewCount}`);
+                    `${item.reviewCountKind === 'ratings' ? 'Published ratings' : item.reviewCountKind === 'reviews' ? 'Published written reviews' : 'Published reviews or ratings'} ${before.reviewCount} → ${item.reviewCount}`);
                   return signals.length ? [{ item, signals }] : [];
                 });
                 return <>
@@ -185,17 +185,23 @@ export default function WeeklyProductReport({ entries, next, loadMore, isLoading
           {showChanges && (
             <section className={panel + ' space-y-3'}>
               <h3 className="font-bold">Category signals{categoryLabel ? ` · ${categoryLabel}` : ''}</h3>
-              <p className="text-sm text-zinc-400">Based on comparable rival offers for this product in {market?.label ?? report.market}.</p>
-              {comparison.category.price && <p className="text-sm">
-                Median price · <strong>{money(comparison.category.price.before, comparison.category.price.currency)} → {money(comparison.category.price.after, comparison.category.price.currency)}</strong> · {comparison.category.priced} matched listings
+              <p className="text-sm text-zinc-400">Only rival listings verified on both dates contribute to changes in {market?.label ?? report.market}.</p>
+              {comparison.category.unitPrice && <p className="text-sm">
+                Median price per {comparison.category.unitPrice.unit} · <strong>{money(comparison.category.unitPrice.before, comparison.category.unitPrice.currency)} → {money(comparison.category.unitPrice.after, comparison.category.unitPrice.currency)}</strong> · {comparison.category.unitPrice.count} matched listings
               </p>}
+              {comparison.category.unitPrice && <p className="text-xs text-zinc-400">Prices are normalized by declared quantity so different pack sizes can be compared.</p>}
               {comparison.category.stock && <p className="text-sm">
                 In stock · <strong>{comparison.category.stock.before} → {comparison.category.stock.after}</strong> out of {comparison.category.stock.count} matched listings
               </p>}
-              {!comparison.category.price && !comparison.category.stock && <p className="text-sm text-zinc-400">A category comparison needs at least two rival listings with the same metric verified in both reports.</p>}
+              {showReviews && comparison.category.reviews && <div className="space-y-1 text-sm">
+                <p>Written review samples from the same {comparison.category.reviews.count} rivals · {comparison.category.reviews.before.sampled} → {comparison.category.reviews.after.sampled}.</p>
+                <p>Positive reviews sampled · {comparison.category.reviews.before.positive} → {comparison.category.reviews.after.positive}. Low-rated reviews sampled · {comparison.category.reviews.before.negative} → {comparison.category.reviews.after.negative}.</p>
+                <p className="text-xs text-zinc-400">Each date shows the published reviews the scan sampled. The number collected can vary by date.</p>
+              </div>}
+              {!comparison.category.unitPrice && !comparison.category.stock && !comparison.category.reviews && <p className="text-sm text-zinc-400">A category comparison needs at least two rival listings with the same metric verified in both reports.</p>}
             </section>
           )}
-          {report.competition && <CompetitionEvidencePanel evidence={report.competition} rivals={report.competitors} channels={report.channelEvidence} />}
+          {report.competition && <CompetitionEvidencePanel evidence={report.competition} rivals={report.competitors} channels={report.channelEvidence} categoryProduct={report.product} />}
           {showActions && (
             <section className={panel + ' space-y-2'}>
               <h3 className="font-bold">Priority actions</h3>

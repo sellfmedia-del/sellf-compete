@@ -239,10 +239,61 @@ test('a weekly batch skips stopped watches and makes at most one basic search fo
     reports.push(args.p_report);
     return {data:args.p_report ? 'ready' : 'failed'};
   }};
-  assert.deepEqual(await refreshWeeklyReports(admin),{attempted:2,ready:0,incomplete:2,persistErrors:0});
+  assert.deepEqual(await refreshWeeklyReports(admin),{attempted:2,ready:1,incomplete:1,persistErrors:0});
   assert.equal(calls,1);
   assert.equal(reports.find(Boolean).competitors.length,5);
   assert.equal(reports.find(Boolean).phase,'observation');
+});
+
+test('the weekly job uses a prior-day manual observation for the same brand and SKU and saves without charging', async t => {
+  const {own,rivals} = verifiedFixture();
+  const {buildCompetitionEvidence,selectCompetition} = require('../src/lib/competition-evidence.ts');
+  const {ReportBudget,WEEKLY_ATTEMPT_USD} = require('../src/lib/report-budget.ts');
+  const {refreshWeeklyReports} = withMocks('../src/lib/weekly-competition-server.ts',{
+    './weekly-product-source':{observeWeeklyProduct:async url => url === listing ? own : rivals.find(item => item.url === url)},
+  });
+  const priorTime = new Date(Date.now() - 26 * 3_600_000);
+  const competition = buildCompetitionEvidence(selectCompetition(own,rivals,'Example',['linen','cover'],[]));
+  const prior = {...buildWeeklyReport('GB',own,rivals,null,priorTime),competition,sku:'LC-1'};
+  const product = {name:'Linen cover',sku:'LC-1',url:listing};
+  const job = {brand_id:'brand',claim_id:'weekly',week_start:'2026-12-28',product_url:listing,brand_name:'Example',market:'GB',categories:[],product,previous_report:null};
+  let report;
+  const methods = [];
+  const historyFilters = [];
+  const history = {
+    select: () => history,eq: (column,value) => {historyFilters.push([column,value]);return history;},
+    gte: () => history,order: () => history,limit: () => history,
+    then: resolve => resolve({data:[{report:{...prior,observedAt:new Date().toISOString()}},{report:{...prior,sku:'other'}},{report:prior}]}),
+  };
+  const admin = {from: table => {
+    if (table === 'compete_on_demand_product_reports') return history;
+    if (table === 'compete_channel_preferences') return {select: () => ({eq: () => ({in:async () => ({data:[]})})})};
+    assert.equal(table,'compete_brands');
+    return {select: () => ({in:async () => ({data:[{id:'brand',details:{products:[product]}}]})})};
+  },rpc:async (name,args) => {
+    methods.push(name);
+    if (name === 'compete_weekly_claim') return {data:[job]};
+    if (name === 'compete_weekly_run_allowed') return {data:true};
+    assert.equal(name,'compete_weekly_finish');
+    report = args.p_report;
+    return {data:report ? 'ready' : 'failed'};
+  }};
+  const fetch = global.fetch;
+  const tavily = process.env.TAVILY_API_KEY;
+  process.env.TAVILY_API_KEY = 'isolated-test';
+  global.fetch = async url => {
+    assert.equal(url,'https://api.tavily.com/search');
+    return Response.json({results:rivals.map(({url}) => ({url}))});
+  };
+  t.after(() => {global.fetch = fetch; if (tavily === undefined) delete process.env.TAVILY_API_KEY; else process.env.TAVILY_API_KEY = tavily;});
+  assert.deepEqual(await refreshWeeklyReports(admin),{attempted:1,ready:1,incomplete:0,persistErrors:0});
+  assert.deepEqual(historyFilters,[['brand_id','brand'],['product_url',listing],['status','ready'],['sku','LC-1']]);
+  assert.deepEqual(methods,['compete_weekly_claim','compete_weekly_run_allowed','compete_weekly_finish']);
+  assert.equal(report.previousAt,prior.observedAt);
+  assert.equal(report.competitors.length,5);
+  const budget = new ReportBudget(WEEKLY_ATTEMPT_USD);
+  assert.equal(budget.reserve(0.02) && budget.reserve(0.01),true);
+  assert.equal(budget.reserve(0.001),false);
 });
 
 test('the scheduled worker cannot start in Preview, without its secret or before activation', async t => {
@@ -291,6 +342,27 @@ test('category movement compares the same rival URLs, market, currency and decla
   assert.equal(compareWeeklyProduct({ ...current, sku: 'LC-2' }, prior).category.price, null);
   assert.equal(compareWeeklyProduct({ ...current, competitors: [rival('a', 18), rival('b', 28, { currency: 'USD' })] }, prior).category.price, null);
   assert.equal(compareWeeklyProduct({ ...current, competitors: [rival('a', 18), rival('b', 28, { netContent: { amount: 200, unit: 'g' } })] }, prior).category.price, null);
+});
+
+test('category price and written review changes use the same verified listings', () => {
+  const item = readWeeklyProduct(html(),new URL(listing));
+  const product = {...item,netContent:{amount:500,unit:'g'}};
+  const offer = (name,price,amount,sampled,positive,negative,unit='g') => ({
+    ...item,url:`https://store.example.test/${name}`,name,price,netContent:{amount,unit},reviewCount:3000,
+    feedback:{sampled,positive,negative,topics:[]},
+  });
+  const before = buildWeeklyReport('GB',product,[
+    offer('a',12,250,5,4,1),offer('b',16,500,4,2,2),offer('filtered',20,500,40,30,10),
+    offer('by-volume',6,500,0,0,0,'ml'),
+  ]);
+  const after = buildWeeklyReport('GB',product,[
+    offer('a',11,250,3,2,1),offer('b',18,500,4,3,1),offer('new',5,100,30,25,5),
+    offer('by-volume',2,500,0,0,0,'ml'),
+  ],before);
+  const { compareWeeklyProduct } = require('../src/lib/weekly-product-comparison.ts');
+  const { category } = compareWeeklyProduct(after,before);
+  assert.deepEqual(category.unitPrice,{before:40,after:40,currency:'GBP',unit:'kg',count:2});
+  assert.deepEqual(category.reviews,{before:{sampled:9,positive:6,negative:3},after:{sampled:7,positive:5,negative:2},count:2});
 });
 
 test('Trendyol compares the same offer at its standard price and keeps discounts separate', () => {
@@ -905,6 +977,11 @@ test('the product gets low-rated reviews separately from rivals within both repo
         id:brandId, user_id:'owner',details:{market:'TR',marketplaces:['Trendyol'],products:[trackedJob.product]},
       }]}) })};
       if (table === 'compete_channel_preferences') return {select:()=>({ eq:()=>({ in:async()=>({data:[]}) }) })};
+      if (table === 'compete_on_demand_product_reports') {
+        const history = {select:()=>history,eq:()=>history,gte:()=>history,order:()=>history,limit:()=>history,
+          then:resolve=>resolve({data:[]})};
+        return history;
+      }
       assert.equal(table,'user_products');
       const filters = [];
       const chain = {
@@ -934,7 +1011,7 @@ test('the product gets low-rated reviews separately from rivals within both repo
       return {data:saved ? 'ready' : 'failed'};
     },
   };
-  assert.deepEqual(await refreshWeeklyReports(admin),{attempted:1,ready:0,incomplete:1,persistErrors:0});
+  assert.deepEqual(await refreshWeeklyReports(admin),{attempted:1,ready:1,incomplete:0,persistErrors:0});
   assert.ok(authorizedArenaRead);
   assert.equal(saved.product.url,own);
   assert.equal(saved.competitors.length,5);
@@ -1199,6 +1276,61 @@ test('Amazon reviews must come from the selected marketplace and verified produc
     if (key === undefined) delete process.env.APIFY_API_TOKEN;
     else process.env.APIFY_API_TOKEN = key;
   }
+});
+
+test('Amazon Türkiye uses one bounded review request and separates a failed source from a verified sample', async t => {
+  const {findAuditMarket} = require('../src/lib/audit-markets.ts');
+  const {ReportBudget} = require('../src/lib/report-budget.ts');
+  const {collectChannelSources} = require('../src/lib/verified-channel-sources.ts');
+  const {measureChannelFields} = require('../src/lib/channel-report-evidence.ts');
+  const asin = 'B0CWVDJKH9';
+  const url = `https://www.amazon.com.tr/dp/${asin}`;
+  const product = {asin,url,title:'Karadut Özü 670 g',brand:'Pilot',price:540,currency:'TRY',
+    inStock:true,rating:4.5,reviewCount:20,variantAsins:[],monthlyPurchaseVolume:'Geçen ay 1 B adetten fazla satın alındı'};
+  const review = {recordType:'review',asin,url,verifiedPurchase:true};
+  const original = global.fetch;
+  const key = process.env.APIFY_API_TOKEN;
+  process.env.APIFY_API_TOKEN = 'fixture';
+  t.after(() => {global.fetch = original; if (key === undefined) delete process.env.APIFY_API_TOKEN; else process.env.APIFY_API_TOKEN = key;});
+  let reads = 0;
+  let timeOut = false;
+  global.fetch = async (address,init) => {
+    const request = new URL(address);
+    if (!request.pathname.includes('jaybird')) {
+      assert.match(request.pathname,/junglee/);
+      assert.equal(request.searchParams.get('maxTotalChargeUsd'),'0.01');
+      assert.deepEqual(JSON.parse(init.body).categoryOrProductUrls,[{url}]);
+      return Response.json([product]);
+    }
+    reads++;
+    assert.equal(request.searchParams.get('maxTotalChargeUsd'),'0.009');
+    assert.equal(request.searchParams.get('timeout'),'13');
+    const body = JSON.parse(init.body);
+    assert.deepEqual(body.productUrls,[url]);
+    assert.equal(body.domain,'amazon.com.tr');
+    if (timeOut) return new Response(null,{status:408});
+    return Response.json([
+      {...review,rating:5,text:'The taste and consistency are excellent'},
+      {...review,rating:1,text:'The packaging was damaged on delivery'},
+      {...review,variantAsin:'B012345678',rating:1,text:'Wrong variant must never enter the sample'},
+      {...review,url:url.replace('.com.tr','.de'),rating:1,text:'Wrong market must never enter the sample'},
+    ]);
+  };
+  const run = async () => {
+    const budget = new ReportBudget(.03);
+    const result = await collectChannelSources({selection:{market:'TR',channels:['amazon.com.tr'],locations:[]},market:findAuditMarket('TR'),
+      query:'karadut özü',terms:['karadut','ozu'],links:[url],weekly:true,observedAt:new Date(),budget,signal:new AbortController().signal});
+    assert.equal(budget.reserved,.019);
+    measureChannelFields(result.report,result.offers);
+    return result;
+  };
+  const result = await run();
+  assert.equal(reads,1);
+  assert.deepEqual([result.offers[0].feedback.positive,result.offers[0].feedback.negative],[1,1]);
+  timeOut = true;
+  const failed = await run();
+  assert.equal(failed.report.sources[0].fields.find(field => field.field === 'critical-reviews').status,'request-failed');
+  assert.equal(failed.report.sources[0].fields.find(field => field.field === 'price').status,'verified');
 });
 
 test('Walmart joins published sales, brand and both review samples by the exact variant within a weekly budget', async () => {
@@ -1505,6 +1637,38 @@ test('Hepsiburada shares two exact product review samples, caches only aggregate
     if (originalToken === undefined) delete process.env.APIFY_API_TOKEN;
     else process.env.APIFY_API_TOKEN = originalToken;
   }
+});
+
+test('weekly Hepsiburada fallback returns offer context without treating search positions as sales rank', async t => {
+  const {findAuditMarket} = require('../src/lib/audit-markets.ts');
+  const {ReportBudget} = require('../src/lib/report-budget.ts');
+  const {collectChannelSources} = require('../src/lib/verified-channel-sources.ts');
+  const {measureChannelFields} = require('../src/lib/channel-report-evidence.ts');
+  const original = global.fetch;
+  const key = process.env.APIFY_API_TOKEN;
+  process.env.APIFY_API_TOKEN = 'fixture';
+  t.after(() => {global.fetch = original; if (key === undefined) delete process.env.APIFY_API_TOKEN; else process.env.APIFY_API_TOKEN = key;});
+  let called = 0;
+  global.fetch = async (address,init) => {
+    const request = new URL(address);
+    assert.match(request.pathname,/scrapewise~hepsiburada/);
+    assert.equal(request.searchParams.get('maxTotalChargeUsd'),'0.01');
+    assert.equal(JSON.parse(init.body).maxItems,3);
+    called++;
+    return Response.json([{name:'Karadut Özü 670 g',url:'https://www.hepsiburada.com/karadut-ozu-p-HBCV00004QLXSI',
+      brand:'Pilot',price:600,currency:'TRY',rating:4.3,reviewCount:1837,inStock:true,position:1}]);
+  };
+  const budget = new ReportBudget(.03);
+  budget.reserve(.02);
+  const result = await collectChannelSources({selection:{market:'TR',channels:['hepsiburada'],locations:[]},market:findAuditMarket('TR'),
+    query:'karadut özü',terms:['karadut','ozu'],links:[],weekly:true,observedAt:new Date(),budget,signal:new AbortController().signal});
+  measureChannelFields(result.report,result.offers);
+  const source = result.report.sources[0];
+  assert.equal(called,1);
+  assert.equal(budget.reserved,.03);
+  assert.equal(source.fields.find(field => field.field === 'price').status,'verified');
+  assert.equal(source.fields.find(field => field.field === 'rank').status,'unverified');
+  assert.equal(source.verified,0);
 });
 
 test('Hepsiburada category positions require the active publisher sort and exact listing identities', () => {
