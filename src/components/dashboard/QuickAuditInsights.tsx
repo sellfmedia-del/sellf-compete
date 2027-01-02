@@ -12,6 +12,7 @@ import SourceFieldCoverage, { auditFieldLine } from './SourceFieldCoverage';
 
 const cell = 'px-3 py-3 align-top';
 const subdued = 'text-sm text-zinc-400';
+const unitMoney = (amount: number, currency: string | null) => money(Math.round(amount * 100) / 100,currency);
 const unitLabel = (unit: 'kg' | 'L' | 'item') => unit === 'item' ? 'piece' : unit;
 const number = (amount: number) => Intl.NumberFormat('en-US').format(amount);
 const date = (value: string) => value.slice(0,10);
@@ -22,7 +23,7 @@ export function auditPriceLines(offer: AuditChannelOffer) {
   const price = offer.marketplacePricing;
   return [
     ...(offer.price !== null ? [`${price?.standard !== undefined ? 'Standard' : 'Observed'} ${money(price?.standard ?? offer.price,offer.currency)}`] : []),
-    ...(offer.unitPrice ? [`${money(offer.unitPrice.amount,offer.currency)} / ${unitLabel(offer.unitPrice.unit)}`] : []),
+    ...(offer.unitPrice ? [`${unitMoney(offer.unitPrice.amount,offer.currency)} / ${unitLabel(offer.unitPrice.unit)}`] : []),
     ...(price?.displayed !== undefined && price.displayed !== (price.standard ?? offer.price) ? [`Displayed ${money(price.displayed,offer.currency)}`] : []),
     ...(price?.membership !== undefined ? [`Member ${money(price.membership,offer.currency)}`] : []),
     ...(price?.app !== undefined ? [`App ${money(price.app,offer.currency)}${price.appCode ? ` with ${price.appCode}` : ''}`] : []),
@@ -48,7 +49,7 @@ function reviewLines(group: AuditReviewGroup) {
   const themes = (kind: 'positive' | 'negative') => [...sample.topics].filter(topic => topic[kind] > 0)
     .sort((left,right) => right[kind]-left[kind]).slice(0,5).map(topic => `${topic.topic} (${topic[kind]})`).join(', ');
   return [
-    `${sample.sampled} unique written reviews within listing samples · ${group.listings} listings · ${sample.positive} positive · ${sample.negative} low-rated`,
+    `${sample.sampled} unique written reviews within listing samples · ${group.listings} ${group.listings === 1 ? 'listing' : 'listings'} · ${sample.positive} positive · ${sample.negative} low-rated`,
     ...(themes('positive') ? [`Themes in high-rated reviews · ${themes('positive')}`] : []),
     ...(themes('negative') ? [`Themes in low-rated reviews · ${themes('negative')}`] : []),
   ];
@@ -103,7 +104,7 @@ export function competitiveAuditWordSections(details: QuickAuditDetails) {
     {title:'Priority findings',lines:auditFindings(details).flatMap(finding =>
       [finding.title,finding.observation,finding.action,...(finding.url ? [finding.url] : [])])},
     {title:'Comparable unit prices',lines:unitBenchmarks(details).map(({channel,own,rivals,min,max,median}) =>
-      `${channel.label} · ${rivals.length} rivals · ${money(min,own.currency)} – ${money(max,own.currency)} / ${unitLabel(own.unitPrice!.unit)} · median ${money(median,own.currency)}`)},
+      `${channel.label} · ${rivals.length} rivals · ${unitMoney(min,own.currency)} – ${unitMoney(max,own.currency)} / ${unitLabel(own.unitPrice!.unit)} · median ${unitMoney(median,own.currency)}`)},
     ...Object.entries(details.insights.reviews).map(([key,group]) => ({title:reviewTitles[key as keyof typeof reviewTitles],
       lines:[...(key === 'category' ? [categoryBasis] : []),...reviewLines(group),
         ...group.examples.flatMap(example => [`“${example.text}” · ${example.rating}/5 · ${example.topic}`,example.url])]})),
@@ -264,8 +265,8 @@ export default function QuickAuditInsights({ details }: { details: QuickAuditDet
         </label>
       </header>
       {benchmarks.map(({channel,own,rivals,min,max,median}) => <p className="mb-3 text-sm text-zinc-300" key={own.url}>
-        {channel.label} · {rivals.length} comparable {rivals.length === 1 ? 'offer' : 'offers'} · {money(min,own.currency)}–{money(max,own.currency)} / {unitLabel(own.unitPrice!.unit)}
-        {' · '}median {money(median,own.currency)} ({own.unitPrice!.basis} price)
+        {channel.label} · {rivals.length} comparable {rivals.length === 1 ? 'offer' : 'offers'} · {unitMoney(min,own.currency)}–{unitMoney(max,own.currency)} / {unitLabel(own.unitPrice!.unit)}
+        {' · '}median {unitMoney(median,own.currency)} ({own.unitPrice!.basis} price)
       </p>)}
       <OfferTable channels={channels} details={details} />
     </section>
