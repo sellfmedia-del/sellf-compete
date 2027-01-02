@@ -186,7 +186,7 @@ function AuditDashboard({ brand }: { brand?: Brand }) {
 
         {step >= 2 && (
           <div className={`animate-in fade-in slide-in-from-bottom-4 duration-700 ${step === 3 ? 'opacity-50 pointer-events-none grayscale' : ''}`}>
-            <AuditInputForm 
+            <AuditInputForm locale={language === 'Turkish' ? 'tr' : 'en'}
               type={targetKind!}
               primaryMarket={brand?.details.market}
               brand={brand}

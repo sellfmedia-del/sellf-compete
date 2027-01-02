@@ -1,3 +1,4 @@
+import AuditDecisionPanel, { auditDecisionWordSections } from './AuditDecisionPanel';
 import QuickAuditInsights, { competitiveAuditWordSections } from './QuickAuditInsights';
 import { sourceFieldLabels } from '@/src/lib/channel-report-evidence';
 import { PROFIT_FIELDS, QUICK_AUDIT_FOCUSES } from '@/src/lib/quick-audit';
@@ -7,7 +8,7 @@ import SourceFieldCoverage from './SourceFieldCoverage';
 
 const issueLabels = {
   'request-failed':'A source request failed', budget:'Some requests were skipped to stay within the budget',
-  'no-match':'No matching data returned by the source', unverified:'Public evidence could not be verified',
+  'no-match':'No matching data returned by the source', 'identity-unverified':'Product variant could not be matched', unverified:'Public evidence could not be verified',
 };
 const roles = { own:'Your product', rival:'Verified rival', context:'Supplementary offer' };
 const trProfitFields = {price:'Satış fiyatı',commission:'Komisyon (%)',shipping:'Gönderim',packaging:'Ambalaj',productCost:'Ürün maliyeti'};
@@ -113,7 +114,7 @@ export function quickAuditWordSections(details: QuickAuditDetails) {
     ...(details.focus === 'profitability' ? [tr ? trProfitBasis : profitBasis] : []),
     ...(details.focus !== 'profitability' && details.targetBasis === 'saved-name' ? [savedNameBasis] : []),
     ...details.channels.map(channel => `${channel.label} · ${channelSummary(details,channel)}`)];
-  return [{title:tr ? 'Kanal karşılaştırması' : 'Channel comparison',lines:summary},...details.channels.map(channel => ({title:channel.label,lines:[
+  return [...auditDecisionWordSections(details),{title:tr ? 'Kanal karşılaştırması' : 'Channel comparison',lines:summary},...details.channels.map(channel => ({title:channel.label,lines:[
     ...(channel.profit ? profitRows(details,channel).map(([label,value]) => `${label} · ${value}`) : [
       ...channel.issues.map(issue => issueLabels[issue]),
       ...(details.focus === 'reviews' ? samples({feedback:channelReviews(channel)}) : []),
@@ -131,6 +132,7 @@ export default function QuickAuditResults({details}: {details:QuickAuditDetails}
   if (details.insights) return <QuickAuditInsights details={details} />;
   const tr = details.locale === 'tr' && details.focus === 'profitability';
   return <div className="space-y-5">
+    <AuditDecisionPanel details={details} />
     <section className={panel} aria-labelledby="audit-channel-comparison">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <h3 id="audit-channel-comparison" className="text-lg font-bold">{tr ? 'Kârlılık' : QUICK_AUDIT_FOCUSES[details.focus]}</h3>

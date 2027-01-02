@@ -101,8 +101,8 @@ export function unitBenchmarks(details: QuickAuditDetails): Benchmark[] {
   });
 }
 
-export function standalonePriceBands(details: QuickAuditDetails, benchmarks = unitBenchmarks(details)): PriceBand[] {
-  if (details.focus !== 'pricing') return [];
+export function standalonePriceBands(details: QuickAuditDetails, benchmarks = unitBenchmarks(details), includeCompetition = false): PriceBand[] {
+  if (details.focus !== 'pricing' && !(includeCompetition && details.focus === 'competition')) return [];
   const compared = new Set(benchmarks.flatMap(({band}) => band.offers.map(offer => offer.url)));
   return details.channels.flatMap(channel => {
     const groups = new Map<string,PricedOffer[]>();

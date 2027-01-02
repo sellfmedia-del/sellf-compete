@@ -1,3 +1,4 @@
+import { auditPriorityOrder, type AuditObjectiveSelection } from './audit-objectives';
 import { auditListingTraffic, auditProductContent } from './audit-product-content';
 import { reportCurrency, type AuditMarket } from './audit-markets';
 import type { AuditMarketFocus } from './quick-audit';
@@ -604,6 +605,7 @@ type ChannelRequest = {
   sharedWalmartReviews?: Promise<SharedWalmartRead>;
   categoryReads?: WeeklyCategoryReads;
   auditFocus?: AuditMarketFocus;
+  objectiveSelection?: AuditObjectiveSelection;
 };
 
 function sharedCategoryRead(request: ChannelRequest, channel: string, url: string, read: () => Promise<ActorRead>) {
@@ -858,7 +860,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
   const actor = 'kaix~google-maps-places-scraper';
   const mapsCap = 0.01;
   const areas = [...new Set(selection.locations.map(location => location.split(' · ')[0]))];
-  const maps = () => rotate(offline).map(async channel => {
+  const maps = () => auditPriorityOrder(rotate(offline),input.objectiveSelection).map(async channel => {
     const found = await Promise.all(rotate(areas).slice(0, weekly ? 1 : 3).map(async area => {
       const term = offlineTerms[channel][market.code === 'TR' ? 1 : 0];
       const localQuery = `${query} ${term}`;
@@ -889,13 +891,16 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
       ? 'budget' as const : 'unavailable' as const;
     return { channel, status, places, attempts };
   });
-  const primary = demandChannels.map(fetchChannel);
+  const preferred = input.objectiveSelection?.priorityChannel;
+  const priorityRead = preferred && channels.includes(preferred) ? [fetchChannel(preferred)] : [];
+  const priorityMaps = preferred && offline.includes(preferred) ? maps() : null;
+  const primary = demandChannels.filter(channel => channel !== preferred).map(fetchChannel);
   const directoryRead = lookupPublisherDirectory(input.publisher, offline, selection.locations, observedAt, budget, signal, weekly,
     input.priorDirectoryUrls);
   // When both kinds are selected and the weekly budget only admits one extra source,
   // alternate local lookups and offer lookups across weeks.
-  const earlyMaps = offline.length && weekly && week % 2 === 0 ? maps() : null;
-  const online = [...primary, ...otherChannels.map(fetchChannel)];
+  const earlyMaps = priorityMaps ?? (offline.length && weekly && week % 2 === 0 ? maps() : null);
+  const online = [...priorityRead,...primary,...otherChannels.filter(channel => channel !== preferred).map(fetchChannel)];
   const mapReads = earlyMaps ?? maps();
   const [results, localResults, directory] = await Promise.all([Promise.all(online), Promise.all(mapReads), directoryRead]);
   const locations = linkLocationReviews(directory.places,localResults.flatMap(result => result.places))

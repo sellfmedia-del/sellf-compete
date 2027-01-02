@@ -30,7 +30,8 @@ function channelIssues(source: ChannelSourceResult | undefined): AuditChannelSec
   const issues: AuditChannelSection['issues'] = [];
   if (attempts.some(a => ['request-failed','invalid-response','cancelled','unconfigured'].includes(a.status))) issues.push('request-failed');
   if (source?.status === 'budget' || attempts.some(a => a.status === 'budget')) issues.push('budget');
-  if (!source?.offers && attempts.some(a => ['no-comparable-offers','empty'].includes(a.status))) issues.push('no-match');
+  if (attempts.some(a => a.status === 'identity-unverified')) issues.push('identity-unverified');
+  if (!source?.offers && attempts.some(a => a.status === 'no-comparable-offers')) issues.push('no-match');
   if (!issues.length && (!source || source.status === 'unavailable')) issues.push('unverified');
   return issues;
 }

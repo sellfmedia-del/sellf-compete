@@ -1,3 +1,4 @@
+import type { AuditDecisionPlan } from '../lib/audit-decisions';
 import type { AuditFit, AuditReason, AuditReviewGroup, TrafficCheck, UnitPrice } from '../lib/audit-insights';
 import type { ChannelSourceResult, LocalCompetitor } from '../lib/channel-report-evidence';
 import type { ChannelSelection } from '../lib/channel-selection';
@@ -19,7 +20,7 @@ export type AuditChannelSection = Pick<ChannelSourceResult,'channel' | 'fields' 
   label: string;
   offers: AuditChannelOffer[];
   places: LocalCompetitor[];
-  issues: ('request-failed' | 'budget' | 'no-match' | 'unverified')[];
+  issues: ('request-failed' | 'budget' | 'no-match' | 'identity-unverified' | 'unverified')[];
   profit?: ProfitScenario;
   traffic?: TrafficCheck[];
   contentCoverage?: { checked: number; verified: number; budget?: boolean; requestFailed?: boolean };
@@ -36,6 +37,7 @@ export type QuickAuditDetails = {
   comparisons: { name:string; offers: {channel:string; offer:AuditChannelOffer}[] }[];
   productCost?: number | null;
   reservedUsd: number;
+  decisionPlan?: AuditDecisionPlan;
   insights?: {
     terms: string[];
     reviews: { product: AuditReviewGroup; rivals: AuditReviewGroup; category: AuditReviewGroup };

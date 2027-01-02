@@ -2,9 +2,10 @@
 import { useState, useRef, useEffect } from 'react';
 import { FileUp, ArrowLeft, Zap, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
 import { AUDIT_MARKETS, auditChannels, auditTargetError, findAuditMarket, type AuditChannel, type AuditFormData, type AuditTargetKind } from '@/src/lib/audit-markets';
-import { CHANNEL_MARKETS, defaultChannelSelection, hasOfflineChannel, readChannelSelection, savedChannelLocations, type ChannelSelection } from '@/src/lib/channel-selection';
+import { CHANNEL_MARKETS, channelOptions, defaultChannelSelection, hasOfflineChannel, readChannelSelection, savedChannelLocations, type ChannelSelection } from '@/src/lib/channel-selection';
 import type { Brand } from '@/src/lib/brand-workspace';
 import { canVerifyCompetition, profitScenario, QUICK_AUDIT_FOCUSES, readProfitInput, readQuickAuditFocus, type ProfitInput, type QuickAuditFocus } from '@/src/lib/quick-audit';
+import { AUDIT_OBJECTIVES, readAuditObjective, type AuditObjective, type AuditLocale } from '@/src/lib/audit-objectives';
 import { publicUrl } from '@/src/lib/input-validation';
 import ChannelSelectionFields from './ChannelSelectionFields';
 import AuditProductPicker, { type AuditProductOption } from './AuditProductPicker';
@@ -15,6 +16,7 @@ interface Props {
   primaryMarket?: string;
   brand?: Brand;
   demo?: boolean;
+  locale?: AuditLocale;
   onBack: () => void;
   onStart: (formData: AuditFormData) => void;
   isLoading: boolean;
@@ -22,12 +24,14 @@ interface Props {
 
 const selectClass = 'mt-2 w-full rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-3 text-sm text-white focus:border-orange-500 focus:outline-none disabled:opacity-50';
 
-export default function AuditInputForm({ type, primaryMarket, brand, demo, onBack, onStart, isLoading }: Props) {
+export default function AuditInputForm({ type, primaryMarket, brand, demo, locale = 'en', onBack, onStart, isLoading }: Props) {
   const [url, setUrl] = useState('');
   const defaultMarket = findAuditMarket(primaryMarket);
   const [marketCode, setMarketCode] = useState(defaultMarket?.code ?? '');
   const [platform, setPlatform] = useState<AuditChannel | ''>(() => defaultMarket ? auditChannels(defaultMarket)[0].id : '');
   const [targetError, setTargetError] = useState('');
+  const [objective, setObjective] = useState<AuditObjective | ''>('');
+  const [priorities, setPriorities] = useState<Record<string,string>>({});
   const [savedChannels, setSavedChannels] = useState<ChannelSelection | null>(null);
   const [drafts,setDrafts] = useState<Record<string,ChannelSelection>>({});
   const [focus,setFocus] = useState<QuickAuditFocus>('competition');
@@ -42,6 +46,11 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
   const offlineOnly = selection.channels.length > 0 && selection.channels.every(id => hasOfflineChannel([id]));
   const marketplaceNeeded = scoped && focus === 'competition' && selection.channels.length > 0 && !canVerifyCompetition(selection);
   const brandId = brand?.id;
+  const local = channelOptions(marketCode);
+  const options = [...local.online,...local.offline];
+  const priority = priorities[marketCode];
+  const priorityChannel = selection.channels.includes(priority) ? priority : undefined;
+  const tr = locale === 'tr';
   const target = type === 'saved' ? picked?.url ?? '' : url.trim();
 
   useEffect(() => {
@@ -74,6 +83,7 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
     if (scoped) {
       const selected = readChannelSelection(selection,brand?.details);
       if (!selected) { setTargetError('Choose at least one channel and a location for any offline channel.'); return; }
+      if (!objective) { setTargetError(tr ? 'Bir analiz amacı seçin.' : 'Choose an audit objective.'); return; }
       if (marketplaceNeeded) { setTargetError('Select a marketplace to verify published sales or best-seller ranks.'); return; }
       if (type === 'product' && !offlineOnly && !publicUrl(target)) { setTargetError('Enter a valid public product link.'); return; }
       const profitInput = focus === 'profitability' ? readProfitInput({...profit,channels:Object.fromEntries(
@@ -84,7 +94,7 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
       }
       setTargetError('');
       onStart({url:type === 'saved' ? '' : target, market:market.code, documentContent:profitInput ? '' : documentContent,
-        brandId, selection:selected,focus,productRef:picked?.ref,...(profitInput ? {profit:profitInput} : {})});
+        brandId, selection:selected,focus, objectiveSelection:{objective,priorityChannel},productRef:picked?.ref,...(profitInput ? {profit:profitInput} : {})});
       return;
     }
     if (!platform || !target) {setTargetError('Choose a channel and provide a product link or a description.'); return;}
@@ -221,6 +231,24 @@ export default function AuditInputForm({ type, primaryMarket, brand, demo, onBac
               />
             )}
           </div>
+        </div>}
+        {scoped && <div className="grid gap-4 sm:grid-cols-2">
+          <label className="text-sm font-medium text-zinc-200">{tr ? 'Analiz amacı' : 'Audit objective'}
+            <select className={selectClass} value={objective} required disabled={isLoading} onChange={event => {
+              const next = readAuditObjective(event.target.value);
+              setObjective(next ?? '');setTargetError('');
+            }}>
+              <option value="">{tr ? 'Bir amaç seçin' : 'Choose an objective'}</option>
+              {Object.entries(AUDIT_OBJECTIVES).map(([id,item]) => <option key={id} value={id}>{item[locale]}</option>)}
+            </select>
+          </label>
+          <label className="text-sm font-medium text-zinc-200">{tr ? 'Öncelikli kanal (isteğe bağlı)' : 'Priority channel (optional)'}
+            <select className={selectClass} value={priorityChannel ?? ''} disabled={isLoading || selection.channels.length < 2}
+              onChange={event => setPriorities({...priorities,[marketCode]:event.target.value})}>
+              <option value="">{tr ? 'Tüm seçili kanallar' : 'All selected channels'}</option>
+              {selection.channels.map(id => <option key={id} value={id}>{options.find(option => option.id === id)?.label ?? id}</option>)}
+            </select>
+          </label>
         </div>}
         {scoped && <label className="block text-sm font-medium text-zinc-200">Audit focus
           <select className={selectClass} value={focus} onChange={event => {

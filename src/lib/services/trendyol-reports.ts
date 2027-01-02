@@ -1,3 +1,4 @@
+import type { AuditObjectiveSelection } from '../audit-objectives';
 import { enrichQuickAudit } from '../quick-audit-sources';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { GoogleGenerativeAI } from '@google/generative-ai';
@@ -53,7 +54,7 @@ export async function resolveReportChannels(admin: SupabaseClient, userId: strin
 }
 
 async function collectReportProduct(url: string, target: TrendyolCatalogTarget | undefined, selection: ChannelSelection | undefined,
-  budget: ReportBudget, relatedUrls: string[] = [], publisher?: ReportPublisher, auditFocus?: AuditMarketFocus) {
+  budget: ReportBudget, relatedUrls: string[] = [], publisher?: ReportPublisher, auditFocus?: AuditMarketFocus, objectiveSelection?: AuditObjectiveSelection) {
   const market = findAuditMarket(selection?.market ?? 'TR');
   if (!market || !marketAcceptsListing(url, market.code, market.amazonHost)) {
     throw new CompetitionCoverageError('Use a product link from the selected market.');
@@ -73,7 +74,7 @@ async function collectReportProduct(url: string, target: TrendyolCatalogTarget |
   const report = await collectWeeklyReport({
     product_url: url, product, brand_name: brand, market:market.code, categories:[],
     publisher, marketplaces:selection ? undefined : ['Trendyol'], alternateUrls:target?.urls, relatedUrls,
-    trendyolEnabled:selection ? selection.channels.includes('trendyol') : true, selection, previous_report:null, auditFocus,
+    trendyolEnabled:selection ? selection.channels.includes('trendyol') : true, selection, previous_report:null, auditFocus, objectiveSelection,
   }, true, budget);
   const offer = selection ? report.product : report.competition?.ownOffers.find(item => isTrendyolProduct(item.url));
   if (!offer || !report.competition) throw new CompetitionCoverageError('An offer could not be verified for this product and variant.');
@@ -205,11 +206,11 @@ Document: ${document}`;
 }
 
 export async function runTrendyolAudit(url: string, type: AuditType, document: string, language: string,
-  target?: TrendyolCatalogTarget, selection?: ChannelSelection, publisher?: ReportPublisher, focus?: AuditMarketFocus): Promise<AuditReportData> {
+  target?: TrendyolCatalogTarget, selection?: ChannelSelection, publisher?: ReportPublisher, focus?: AuditMarketFocus, objectiveSelection?: AuditObjectiveSelection): Promise<AuditReportData> {
   const budget = new ReportBudget(QUICK_AUDIT_USD);
   if (document) budget.reserve(0.034);
-  const product = type === 'product' && (publicUrl(url) || !selection) ? await collectReportProduct(url, target, selection, budget, [], publisher, focus) : null;
-  const result = product ?? (selection ? await collectSelectedIdea(url, selection, budget, publisher, focus, target?.brand) : await collectTrendyolIdea(url, budget));
+  const product = type === 'product' && (publicUrl(url) || !selection) ? await collectReportProduct(url, target, selection, budget, [], publisher, focus, objectiveSelection) : null;
+  const result = product ?? (selection ? await collectSelectedIdea(url, selection, budget, publisher, focus, target?.brand, objectiveSelection) : await collectTrendyolIdea(url, budget));
   const { competitors, evidence } = result;
   const turkish = language === 'Turkish';
   const unavailable = turkish ? 'Kamuya açık veri bulunamadı' : 'No public data verified';
@@ -227,7 +228,7 @@ export async function runTrendyolAudit(url: string, type: AuditType, document: s
     };
   });
   const enriched = focus && selection ? await enrichQuickAudit(evidence.ownOffers,competitors,
-    result.channelEvidence?.auditOffers ?? [],budget,new Date(),focus,selection) : undefined;
+    result.channelEvidence?.auditOffers ?? [],budget,new Date(),focus,selection,objectiveSelection) : undefined;
   const details = focus && selection && enriched ? quickAuditDetails(selection,focus,reportCurrency(selection.market),budget.reserved,
     result.channelEvidence ? {...result.channelEvidence,auditOffers:enriched.offers} : undefined,enriched.rivals,enriched.own,target?.product.sku,
     undefined,{ ...enriched,terms:product?.terms ?? productTerms(url,target?.brand).slice(0,5) }) : undefined;

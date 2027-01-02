@@ -1,3 +1,4 @@
+import type { AuditObjectiveSelection } from './audit-objectives';
 import type { ChannelSelection } from './channel-selection';
 import type { AuditProductRef, ProfitInput, QuickAuditFocus } from './quick-audit';
 import { BRAND_MARKETS, findBrandMarket } from './brand-market-options';
@@ -8,7 +9,7 @@ export type AuditType = 'product' | 'idea';
 export type AuditTargetKind = AuditType | 'saved';
 export type AuditChannel = 'Trendyol' | 'Amazon' | 'My Website' | 'N11' | 'Physical Store' | 'General';
 export type AuditFormData = { url: string; platform?: AuditChannel; market: string; documentContent: string; brandId?: string;
-  selection?: ChannelSelection; focus?: QuickAuditFocus; productRef?: AuditProductRef; profit?: ProfitInput };
+  selection?: ChannelSelection; focus?: QuickAuditFocus; productRef?: AuditProductRef; profit?: ProfitInput; objectiveSelection?: AuditObjectiveSelection };
 
 const countryNames = new Intl.DisplayNames('en', { type: 'region' });
 const marketCodes = [...new Set([...BRAND_MARKETS.map(market => market.code), ...Object.keys(AMAZON_MARKETPLACES)])];

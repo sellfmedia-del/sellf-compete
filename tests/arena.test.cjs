@@ -411,6 +411,12 @@ test('Arena and Quick Audit use verified Trendyol rows from the same capped coll
   assert.equal(scoped.quickAudit.channels[1].offers[0].role,'context');
   assert.deepEqual(scoped.quickAudit.comparisons[0].offers.map(entry => entry.offer.price),[101,115]);
   assert.ok(scoped.quickAudit.reservedUsd <= 0.90);
+  const choice = {objective:'visibility',priorityChannel:'hepsiburada'};
+  const targeted = await runAuditEngine(listing,'product','My Website',market,'','Turkish',undefined,selection,undefined,'competition',choice);
+  assert.equal(targeted.quickAudit.distinctRivals,scoped.quickAudit.distinctRivals);
+  assert.deepEqual(targeted.quickAudit.channels.map(channel => channel.channel),selection.channels);
+  assert.deepEqual(targeted.quickAudit.comparisons[0].offers.map(entry => entry.offer.price),[101,115]);
+  assert.ok(targeted.quickAudit.reservedUsd <= 0.90);
   truncated = true;
   await assert.rejects(runAuditEngine(listing,'product','Trendyol',market), /Only 3 of 5/);
   const pricing = await runAuditEngine(listing,'product','My Website',market,'','Turkish',undefined,selection,undefined,'pricing');
@@ -445,7 +451,12 @@ test('a saved Quick Audit SKU resolves within its brand and calculates a two-cha
     selection:{market:'TR',channels:['website','trendyol'],locations:[]},
     profit:{productCost:100,channels:{website:{price:300,commission:10,shipping:20,packaging:10},trendyol:{price:350,commission:20,shipping:25,packaging:5}}}};
   const request = input => route.POST(new Request('http://localhost/api/audit',{method:'POST',body:JSON.stringify(input)}));
-  const result = await request(body);
+  const choice = {objective:'margin',priorityChannel:'trendyol'};
+  const invalidObjective = await request({...body,objectiveSelection:{objective:'margin',priorityChannel:'n11'}});
+  assert.equal(invalidObjective.status,422);
+  assert.equal((await invalidObjective.json()).code,'INVALID_AUDIT_OBJECTIVE');
+  assert.equal(db.profile.credits,3);
+  const result = await request({...body,objectiveSelection:choice});
   assert.equal(result.status,200);
   const resultBody = JSON.parse(JSON.stringify(await result.json()));
   const {readAuditReport} = require('../src/types/audit.ts');
@@ -455,6 +466,9 @@ test('a saved Quick Audit SKU resolves within its brand and calculates a two-cha
   assert.equal(report.quickAudit.targetBasis,'listing');
   assert.equal(report.quickAudit.locale,'tr');
   assert.equal(report.quickAudit.reservedUsd,0);
+  assert.equal(report.quickAudit.decisionPlan.objective,'margin');
+  assert.equal(report.quickAudit.decisionPlan.findings[0].channel,'trendyol');
+  assert.match(report.quickAudit.decisionPlan.roadmap.firstMonth[0].metric,/Gerçekleşen/);
   assert.deepEqual(report.quickAudit.channels.map(channel=>channel.profit.contribution),[140,150]);
   assert.equal(report.quickAudit.channels[0].profit.breakEven,144.45);
   assert.equal(report.quickAudit.channels[1].profit.breakEven,162.5);
@@ -484,6 +498,8 @@ test('the Quick Audit history endpoint stores all channel and focus data under t
   const selection = {market:'TR',channels:['trendyol','hepsiburada'],locations:[]};
   const quickAudit = quickAuditDetails(selection,'profitability','TRY',0,undefined,[],[],'K-670',
     {productCost:100,channels:{trendyol:{price:300,commission:10,shipping:20,packaging:10},hepsiburada:{}}});
+  const {buildAuditDecisionPlan} = require('../src/lib/audit-decisions.ts');
+  quickAudit.decisionPlan = buildAuditDecisionPlan(quickAudit,{objective:'margin'},'Karadut Özü');
   const request = new Request('http://localhost/api/save-audit',{method:'POST',body:JSON.stringify({user_id:'other',
     input_type:'product',platform:'My Website',raw_data:{product_name:'Karadut Özü',quickAudit}})});
   assert.equal((await POST(request)).status,200);
@@ -492,6 +508,7 @@ test('the Quick Audit history endpoint stores all channel and focus data under t
   const restored = readAuditReport(saved.raw_data);
   assert.equal(restored.quickAudit.focus,'profitability');
   assert.equal(restored.quickAudit.sku,'K-670');
+  assert.deepEqual(restored.quickAudit.decisionPlan,quickAudit.decisionPlan);
   assert.equal(restored.quickAudit.channels[0].profit.breakEven,144.45);
   assert.ok(restored.quickAudit.channels[1].profit.missing.includes('commission'));
 });
@@ -679,4 +696,50 @@ test('an eligible Quick Audit rival counts only if it is shown with qualifying d
   assert.equal(result.distinctRivals,1);
   assert.equal(result.channels[0].offers[1].url,rival.url);
   assert.equal(result.channels[0].offers[1].role,'rival');
+});
+
+test('Quick Audit ranks objective-led evidence, separates assumptions and builds a measurable two-stage plan', () => {
+  const {buildAuditDecisionPlan} = require('../src/lib/audit-decisions.ts');
+  const {auditPriorityOrder} = require('../src/lib/audit-objectives.ts');
+  const selection = {market:'TR',channels:['trendyol','hepsiburada'],locations:[]};
+  const offer = (id,role,unitPrice,rank) => ({
+    name:`Mulberry extract ${id}`,url:`https://www.trendyol.com/x/product-p-${id}`,role,fit:role === 'rival' ? 'direct' : undefined,
+    currency:'TRY',price:unitPrice,rating:4.2,reviewCount:10,availability:'in stock',collectedAt:'2027-01-02T10:00:00Z',
+    unitPrice:{unit:'kg',basis:'standard',amount:unitPrice,packCount:1},
+    verifiedDemand:[{kind:'rank',metric:'bestselling',scope:'Mulberry extracts',position:rank,url:'https://www.trendyol.com/mulberry/bestsellers'}],
+    feedback:{sampled:10,positive:6,negative:3,topics:[{topic:'Packaging',negative:2,positive:1}]},
+    auditContent:{title:`Extract ${id}`,observedAt:'2027-01-02T10:00:00Z',url:`https://www.trendyol.com/x/product-p-${id}`,photos:role === 'own' ? 2 : 5},
+  });
+  const channels=[
+    {channel:'trendyol',label:'Trendyol',offers:[offer(100,'own',180,25),...[1,2,3,4,5].map(id=>offer(id,'rival',130+id,id))],places:[]},
+    {channel:'hepsiburada',label:'Hepsiburada',offers:[],places:[]},
+  ];
+  const details={selection,channels,locale:'tr',focus:'competition',currency:'TRY',reservedUsd:.286,distinctRivals:5,comparisons:[]};
+  const before=JSON.stringify(details);
+  const revenue=buildAuditDecisionPlan(details,{objective:'revenue'},'Karadut Özü');
+  const visibility=buildAuditDecisionPlan(details,{objective:'visibility'},'Karadut Özü');
+  const reviews=buildAuditDecisionPlan(details,{objective:'reviews'},'Karadut Özü');
+  const margin=buildAuditDecisionPlan(details,{objective:'margin'},'Karadut Özü');
+  assert.equal(revenue.findings.length,3);
+  assert.match(revenue.findings[0].id,/^price/);
+  assert.match(visibility.findings[0].id,/^demand/);
+  assert.match(reviews.findings[0].id,/^reviews/);
+  assert.match(margin.roadmap.firstWeek[0].metric,/Sipariş başına katkı/);
+  assert.match(revenue.roadmap.firstWeek[0].metric,/Net satış/);
+  assert.equal(visibility.findings[0].evidence[0].observedAt,'2027-01-02T10:00:00Z');
+  assert.match(visibility.findings[0].evidence[0].value,/#25/);
+  assert.ok(revenue.findings.every(item=>item.observation && item.interpretation && item.hypothesis && item.evidence.length));
+  assert.ok([...reviews.roadmap.firstWeek,...reviews.roadmap.firstMonth].every(step=>step.channel && step.action && step.metric && step.baseline && step.decision));
+  assert.equal(JSON.stringify(details),before);
+  assert.deepEqual(auditPriorityOrder(selection.channels,{objective:'reviews',priorityChannel:'hepsiburada'}),['hepsiburada','trendyol']);
+  assert.deepEqual(selection.channels,['trendyol','hepsiburada']);
+  const idea=buildAuditDecisionPlan({...details,channels:[{...channels[0],offers:channels[0].offers.slice(1)}]},
+    {objective:'market-entry'},'Karadut Özü');
+  assert.ok(idea.findings.some(item=>item.title==='Karşılaştırılabilir fiyat aralığı'));
+
+  const sparse=buildAuditDecisionPlan({...details,channels:[channels[1]]},{objective:'margin',priorityChannel:'hepsiburada'},'Karadut Özü');
+  assert.equal(sparse.findings.length,0);
+  assert.equal(sparse.roadmap.firstWeek[0].channel,'hepsiburada');
+  assert.match(sparse.roadmap.firstWeek[0].baseline,/doğrulanamadı/);
+  assert.match(sparse.roadmap.firstMonth[0].decision,/önceden/);
 });

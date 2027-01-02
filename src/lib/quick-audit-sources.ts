@@ -1,3 +1,4 @@
+import { auditPriorityOrder, type AuditObjectiveSelection } from './audit-objectives';
 import { canonicalUrl } from './arena-data';
 import { auditRecord } from './audit-product-content';
 import type { TrafficCheck } from './audit-insights';
@@ -44,8 +45,8 @@ async function collectAuditTraffic(domains: string[], budget: ReportBudget, sign
   return domains.map(domain => ({domain,status:read.status === 'budget' ? 'budget' : 'request-failed'}));
 }
 
-function trafficDomains(items: WeeklyObservation[], selection: ChannelSelection) {
-  const byChannel = selection.channels.map(channel => {
+function trafficDomains(items: WeeklyObservation[], channels: string[]) {
+  const byChannel = channels.map(channel => {
     const domains = items.filter(item => productChannel(item.url).toLowerCase().replaceAll(' ','-') === channel)
       .map(item => auditDomain(item.url));
     return [...new Set(domains)];
@@ -54,19 +55,25 @@ function trafficDomains(items: WeeklyObservation[], selection: ChannelSelection)
 }
 
 export async function enrichQuickAudit(own: WeeklyObservation[], rivals: WeeklyObservation[], offers: WeeklyObservation[],
-  budget: ReportBudget, observedAt: Date, focus: AuditMarketFocus, selection: ChannelSelection) {
+  budget: ReportBudget, observedAt: Date, focus: AuditMarketFocus, selection: ChannelSelection, objectiveSelection?: AuditObjectiveSelection) {
   if (focus !== 'competition') return {own,rivals,offers,traffic:[],contentBudget:false,contentReadFailed:false};
+  const channels = auditPriorityOrder(selection.channels,objectiveSelection);
+  const key = (offer: WeeklyObservation) => productChannel(offer.url).toLowerCase().replaceAll(' ','-');
   const selected = [...new Map([...own,...rivals].map(offer => [canonicalUrl(offer.url),offer])).values()]
-    .filter(offer => selection.channels.includes(productChannel(offer.url).toLowerCase().replaceAll(' ','-')));
-  const domains = trafficDomains([...selected,...offers],selection);
+    .filter(offer => channels.includes(key(offer)))
+    .sort((left,right) => objectiveSelection ? channels.indexOf(key(left))-channels.indexOf(key(right)) : 0);
+  const domains = trafficDomains([...selected,...offers],channels);
   const skippedTraffic = domains.slice(MAX_AUDIT_TRAFFIC_DOMAINS).map(domain => ({domain,status:'not-checked' as const}));
   const signal = AbortSignal.timeout(46_000);
-  const traffic = collectAuditTraffic(domains.slice(0,MAX_AUDIT_TRAFFIC_DOMAINS),budget,signal,observedAt);
+  const lookupTraffic = () => collectAuditTraffic(domains.slice(0,MAX_AUDIT_TRAFFIC_DOMAINS),budget,signal,observedAt);
+  const trafficFirst = !objectiveSelection || ['visibility','market-entry'].includes(objectiveSelection.objective);
+  const earlyTraffic = trafficFirst ? lookupTraffic() : undefined;
   const trend = selected.filter(offer => !offer.auditContent?.description && trendyolCompetitionProductId(offer.url)).slice(0,12);
   const trendRead = trend.length ? readCappedActor('scrapersdelight~trendyol-scraper',{
     productIds:trend.flatMap(offer => trendyolCompetitionProductId(offer.url) ?? []),
     includeDetails:true,includeReviews:false,maxResults:trend.length,
   },AUDIT_TRENDYOL_CONTENT_USD,budget,signal,26) : undefined;
+  const traffic = earlyTraffic ?? lookupTraffic();
   const direct = selected.filter(offer => !offer.auditContent?.description && !trendyolCompetitionProductId(offer.url)).slice(0,12);
   const reads = Promise.all(direct.map(async offer => {
     const page = await observeWeeklyProduct(offer.url,AbortSignal.timeout(9_000),undefined,undefined,true);

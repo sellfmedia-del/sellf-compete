@@ -1,3 +1,4 @@
+import type { AuditObjectiveSelection } from './audit-objectives';
 import { auditDemand, auditTarget, isAuditCandidate } from './audit-insights';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { findAuditMarket, type AuditMarket } from './audit-markets';
@@ -38,6 +39,7 @@ export type CompetitionTarget = {
   product: BrandProduct;
   previous_report: WeeklyReport | null;
   auditFocus?: AuditMarketFocus;
+  objectiveSelection?: AuditObjectiveSelection;
 };
 
 type WeeklyJob = CompetitionTarget & { brand_id: string; week_start: string; claim_id: string };
@@ -393,7 +395,7 @@ function recordTrendyolSource(report: ChannelReportEvidence, listings: WeeklyObs
 }
 
 export async function collectSelectedIdea(target: string, selection: ChannelSelection, budget: ReportBudget, publisher?: ReportPublisher,
-  auditFocus?: AuditMarketFocus, brand = '') {
+  auditFocus?: AuditMarketFocus, brand = '', objectiveSelection?: AuditObjectiveSelection) {
   const market = findAuditMarket(selection.market);
   const terms = productTerms(target,brand).slice(0, 5);
   if (!market || !terms.length) throw new CompetitionCoverageError('Enter a specific product name and market.');
@@ -401,7 +403,7 @@ export async function collectSelectedIdea(target: string, selection: ChannelSele
   const observedAt = new Date();
   const hasTrendyol = selection.channels.includes('trendyol') && market.code === 'TR' && budget.reserve(0.11);
   const query = terms.join(' ');
-  const additional = collectChannelSources({ selection, market, query, terms, links:[], weekly:false, budget, signal, observedAt, publisher, auditFocus });
+  const additional = collectChannelSources({ selection, market, query, terms, links:[], weekly:false, budget, signal, observedAt, publisher, auditFocus, objectiveSelection });
   const web = selection.channels.includes('website') || selection.channels.includes('boyner');
   const generalSearch: SourceAttempt[] = [];
   const boynerSearch: SourceAttempt[] = [];
@@ -538,7 +540,7 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
     ? trendyolDataset(productId ? { productIds:[productId], maxResults:1 } : { searchQueries:[query], maxResults:1 }, '0.0004', signal,
       knownCategory ? '12' : '9') : Promise.resolve([]) } : undefined;
   const extra = selection ? collectChannelSources({ selection, market, query, terms:initialTerms,
-    links:ownedLinks, weekly:!onDemand, observedAt:startedAt, budget, signal, publisher:job.publisher, auditFocus:job.auditFocus,
+    links:ownedLinks, weekly:!onDemand, observedAt:startedAt, budget, signal, publisher:job.publisher, auditFocus:job.auditFocus, objectiveSelection:job.objectiveSelection,
     priorRankUrls:previous?.competitors.flatMap(item => item.demand?.flatMap(evidence => evidence.kind === 'rank' && evidence.metric === 'bestselling' ? [evidence.url] : []) ?? []),
     priorRivalUrls:previous?.competitors.map(item => item.url),
     priorDirectoryUrls:previous?.channelEvidence?.locations?.filter(place => place.relationshipVerified).map(place => place.url),

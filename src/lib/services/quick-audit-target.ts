@@ -1,3 +1,4 @@
+import { readAuditObjective, type AuditObjectiveSelection } from '../audit-objectives';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { findAuditMarket, type AuditMarket, type AuditType } from '../audit-markets';
 import { ownedBrand } from '../brand-workspace-server';
@@ -20,6 +21,17 @@ export async function prepareQuickAudit(admin: SupabaseClient, userId: string, b
   const selection = readChannelSelection(body.selection,brand?.details);
   if (!selection || selection.market !== market.code) {
     throw new AccessError('Choose valid channels and locations for the target market.',422,'INVALID_CHANNEL_SELECTION');
+  }
+  const requested = body.objectiveSelection;
+  let objectiveSelection: AuditObjectiveSelection | undefined;
+  if (requested !== undefined) {
+    const choice = requested && typeof requested === 'object' && !Array.isArray(requested) ? requested as Record<string,unknown> : {};
+    const objective = readAuditObjective(choice.objective);
+    const priority = choice.priorityChannel;
+    if (!objective || (priority !== undefined && (typeof priority !== 'string' || !selection.channels.includes(priority)))) {
+      throw new AccessError('Choose a valid objective and a priority channel from your selected channels.',422,'INVALID_AUDIT_OBJECTIVE');
+    }
+    objectiveSelection = {objective,...(typeof priority === 'string' ? {priorityChannel:priority} : {})};
   }
   if (focus === 'competition' && !canVerifyCompetition(selection)) {
     throw new AccessError('Select a marketplace to verify published sales or best-seller ranks for the competition audit.',422,'COMPETITION_SOURCE_REQUIRED');
@@ -76,5 +88,5 @@ export async function prepareQuickAudit(admin: SupabaseClient, userId: string, b
   }
   const publisher = brand ? { name:brand.details.name,website:brand.details.website } : undefined;
   const targetBasis: AuditTargetBasis = productRef && !listing ? 'saved-name' : listing ? 'listing' : 'description';
-  return {focus,selection,target,name,url,profit,publisher,targetBasis};
+  return {focus,selection,target,name,url,profit,publisher,targetBasis,objectiveSelection};
 }

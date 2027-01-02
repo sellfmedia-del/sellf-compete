@@ -1,3 +1,4 @@
+import type { AuditObjectiveSelection } from '../audit-objectives';
 // Dosya Yolu: src/lib/services/auditService.ts (Projene göre yolu teyit et)
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import type { ReportPublisher } from '../publisher-retail-directory';
@@ -15,10 +16,10 @@ const genAI = new GoogleGenerativeAI(process.env.GOOGLE_GENERATIVE_AI_API_KEY!);
 export class AuditSourceError extends Error {}
 
 // YENİ ÖZELLİK: documentContent ve language (TR/EN) parametreleri eklendi
-export async function runAuditEngine(url: string, type: AuditType, platform: AuditChannel, market: AuditMarket, documentContent: string = "", language: string = "English", target?: TrendyolCatalogTarget, selection?: ChannelSelection, publisher?: ReportPublisher, focus?: AuditMarketFocus) {
+export async function runAuditEngine(url: string, type: AuditType, platform: AuditChannel, market: AuditMarket, documentContent: string = "", language: string = "English", target?: TrendyolCatalogTarget, selection?: ChannelSelection, publisher?: ReportPublisher, focus?: AuditMarketFocus, objectiveSelection?: AuditObjectiveSelection) {
   if (selection || platform === 'Trendyol') {
     if (!selection && market.code !== 'TR') throw new AuditSourceError('Trendyol is available for Türkiye.');
-    try { return await runTrendyolAudit(url, type, documentContent, language, target, selection, publisher, focus); }
+    try { return await runTrendyolAudit(url, type, documentContent, language, target, selection, publisher, focus, objectiveSelection); }
     catch (error) {
       if (error instanceof CompetitionCoverageError) throw new AuditSourceError(error.message);
       throw error;

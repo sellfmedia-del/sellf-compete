@@ -1,3 +1,4 @@
+import { buildAuditDecisionPlan } from '../../../lib/audit-decisions';
 import { NextResponse } from 'next/server';
 import { resolveReportChannels, trendyolCatalogTarget } from '@/src/lib/services/trendyol-reports';
 import { AuditSourceError, runAuditEngine } from '@/src/lib/services/auditService';
@@ -33,7 +34,7 @@ export async function POST(request: Request) {
         const data: AuditReportData = input.focus === 'profitability' && input.profit ? {
           quickAudit:quickAuditDetails(input.selection,input.focus,reportCurrency(market.code),0,undefined,[],[],input.target?.product.sku,input.profit),
         } : await runAuditEngine(input.url,type,'My Website',market,documentContent,language,input.target,input.selection,input.publisher,
-          input.focus === 'profitability' ? undefined : input.focus);
+          input.focus === 'profitability' ? undefined : input.focus,input.objectiveSelection);
         const details = data.quickAudit;
         if (!details || !Number.isFinite(details.reservedUsd) || details.reservedUsd < 0 || details.reservedUsd > QUICK_AUDIT_USD ||
           details.focus !== input.focus || details.selection.market !== input.selection.market ||
@@ -41,7 +42,10 @@ export async function POST(request: Request) {
           (input.focus === 'competition' && details.distinctRivals < MIN_VERIFIED_RIVALS)) {
           throw new AuditSourceError('The requested audit could not be verified.');
         }
-        return {...data,quickAudit:{...details,targetBasis:input.targetBasis,locale:language === 'Turkish' ? 'tr' : 'en'},product_name:input.name || data.product_name || input.url,market_code:market.code,
+        const product = input.name || data.product_name || input.url;
+        const quickAudit = {...details,targetBasis:input.targetBasis,locale:language === 'Turkish' ? 'tr' as const : 'en' as const};
+        const decisionPlan = input.objectiveSelection ? buildAuditDecisionPlan(quickAudit,input.objectiveSelection,product) : undefined;
+        return {...data,quickAudit:{...quickAudit,...(decisionPlan ? {decisionPlan} : {})},product_name:product,market_code:market.code,
           report_id:crypto.randomUUID(),created_at:new Date().toISOString()};
       });
       return NextResponse.json(report);

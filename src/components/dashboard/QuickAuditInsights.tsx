@@ -9,6 +9,7 @@ import { QUICK_AUDIT_FOCUSES } from '@/src/lib/quick-audit';
 import type { AuditChannelOffer, AuditChannelSection, QuickAuditDetails } from '@/src/types/audit';
 import { money, panel, ProductSource } from './competition-report-ui';
 import type { LocalCompetitor } from '@/src/lib/channel-report-evidence';
+import AuditDecisionPanel, { auditDecisionWordSections } from './AuditDecisionPanel';
 import SourceFieldCoverage, { auditFieldLabel, auditFieldLine } from './SourceFieldCoverage';
 
 const cell = 'px-3 py-3 align-top';
@@ -24,7 +25,8 @@ const focusLabel = (focus: QuickAuditDetails['focus'], tr: boolean) => tr ?
   QUICK_AUDIT_FOCUSES[focus];
 const topicLabel = (topic: string, tr: boolean) => tr ? auditTopicLabels[topic] ?? topic : topic;
 const trIssues = {'request-failed':'Bir kaynak isteği başarısız oldu',budget:'Bütçe sınırında kalmak için bazı sorgular çalıştırılmadı',
-  'no-match':'Kaynak, incelenen sonuçlarda eşleşen ilan döndürmedi',unverified:'Bu kanalda herkese açık kanıt doğrulanamadı'};
+  'no-match':'Kaynak, incelenen sonuçlarda eşleşen ilan döndürmedi',
+  'identity-unverified':'Kaynak sonucu ürün veya doğru varyantla eşleştirilemedi',unverified:'Bu kanalda herkese açık kanıt doğrulanamadı'};
 const trTraffic = {estimated:'Tahmini aylık site ziyaretleri',unverified:'Kaynak kullanılabilir site trafiği tahmini döndürmedi',
   'request-failed':'Trafik kaynağı okunamadı',budget:'Bütçe sınırı nedeniyle trafik sorgulanmadı',
   'not-checked':'Raporun alan adı sınırı nedeniyle trafik sorgulanmadı'};
@@ -32,6 +34,7 @@ const channelIssueLabels = {
   'request-failed':'A source request failed',
   budget:'Some requests were skipped to stay within the report budget',
   'no-match':'The source returned no matching listings in the checked results',
+  'identity-unverified':'A source result could not be matched to the product or variant',
   unverified:'Public evidence could not be verified for this channel',
 };
 
@@ -153,11 +156,12 @@ export function competitiveAuditWordSections(details: QuickAuditDetails) {
   if (!details.insights) return [];
   const tr = details.locale === 'tr';
   return [
+    ...auditDecisionWordSections(details),
     {title:pick(tr,'Channel comparison','Kanal karşılaştırması'),lines: [focusLabel(details.focus,tr),...(details.sku ? [`SKU ${details.sku}`] : []),
       ...(details.focus === 'competition' ? [`${details.distinctRivals} ${pick(tr,'distinct direct rivals','ayrı doğrudan rakip')}`] : []),
       ...details.channels.map(channel => `${channel.label} · ${channel.offers.length} ${pick(tr,'offers','teklif')} · ${channel.places.length} ${pick(tr,'locations','konum')}`)]},
-    {title:pick(tr,'Priority findings','Öncelikli bulgular'),lines:auditFindings(details).flatMap(finding =>
-      [finding.title,finding.observation,finding.action,...(finding.url ? [finding.url] : [])])},
+    ...(!details.decisionPlan ? [{title:pick(tr,'Priority findings','Öncelikli bulgular'),lines:auditFindings(details).flatMap(finding =>
+      [finding.title,finding.observation,finding.action,...(finding.url ? [finding.url] : [])])}] : []),
     {title:pick(tr,'Comparable unit prices','Karşılaştırılabilir birim fiyatlar'),lines:[...unitBenchmarks(details).map(({band}) => band),...standalonePriceBands(details)].map(band => priceBandText(band,tr))},
     ...Object.entries(details.insights.reviews).map(([key,group]) => ({title:(tr ? trReviewTitles : reviewTitles)[key as keyof typeof reviewTitles],
       lines:[...(key === 'category' ? [pick(tr,categoryBasis,'Seçilen kanallardaki eşleşen ilanların örneklemidir. Doğrudan rakipleri içerebilir ve kategorinin tamamını temsil etmez.')] : []),...reviewLines(group,tr),
@@ -316,12 +320,13 @@ export default function QuickAuditInsights({ details }: { details: QuickAuditDet
   const tr = details.locale === 'tr';
   const [scope,setScope] = useState('all');
   const channels = details.channels.filter(channel => scope === 'all' || channel.channel === scope);
-  const findings = auditFindings(details);
+  const findings = details.decisionPlan ? [] : auditFindings(details);
   const benchmarks = unitBenchmarks(details);
   const priceBands = [...benchmarks.map(({band}) => band),...standalonePriceBands(details,benchmarks)]
     .filter(band => scope === 'all' || band.channel.channel === scope);
   return <div lang={tr ? 'tr' : 'en'} className="space-y-5">
-    {!!findings.length && <section className={panel}>
+    <AuditDecisionPanel details={details} />
+    {!details.decisionPlan && !!findings.length && <section className={panel}>
       <h3 className="mb-4 flex items-center gap-2 text-lg font-semibold"><ChartNoAxesCombined aria-hidden size={19} /> {pick(tr,'Priority findings','Öncelikli bulgular')}</h3>
       <div className="grid gap-3 md:grid-cols-3">{findings.map(item => <article key={item.title} className="space-y-2 rounded-xl border border-zinc-800 p-4">
         <h4 className="font-semibold text-orange-200">{item.title}</h4>
