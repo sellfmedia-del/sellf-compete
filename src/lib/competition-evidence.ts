@@ -12,6 +12,7 @@ export type DemandEvidence =
 export type Feedback = {
   sampled: number; positive: number; negative: number;
   focusedLowRatings?: boolean;
+  examples?: { text: string; rating: number; topic: string }[];
   topics: { topic: string; positive: number; negative: number }[];
 };
 export type ReportCoverage = {
@@ -216,16 +217,38 @@ const topics = [
   ['Ingredients', /ingredient|i[çc]erik|şeker|seker|katk[ıi]/iu],
 ] as const;
 
-export function feedbackFromReviews(reviews: { text: string; rating: number }[]): Feedback {
+const auditReviewTopics = [
+  ['Leakage', /siz(dir|inti)|ak(mis|iyor|mis)|dokul|leak|spil/],
+  ['Damaged packaging', /kirik|kirilmis|catlak|ezik|parcalan|broken|damaged|cracked/],
+  ['Seals and freshness', /(?:kapa[kgi]|muhur|seal).{0,20}(?:acik|open|gevsek|loose)|bayat|stale/],
+] as const;
+
+export function feedbackFromReviews(reviews: { text: string; rating: number }[], audit = false): Feedback {
   const valid = [...new Map(reviews.filter(row => row.text.trim().length >= 6 && Number.isFinite(row.rating) && row.rating >= 1 && row.rating <= 5)
     .map(row => [normalizedText(row.text).trim(), row])).values()].slice(0, 40);
   const positive = valid.filter(row => row.rating >= 4);
   const negative = valid.filter(row => row.rating <= 2);
+  const extraTopics = audit ? [...auditReviewTopics, ...topics] : topics;
+  const matches = (pattern: RegExp, value: string) => pattern.test(value) || pattern.test(normalizedText(value));
+  const examples = audit ? [positive,negative].flatMap(group => group.flatMap(review => {
+    const match = extraTopics.find(([,pattern]) => matches(pattern,review.text));
+    if (!match) return [];
+    const [topic,pattern] = match;
+    const clean = review.text.replace(/<[^>]*>/g,' ').replace(/https?:\/\/\S+|[\w.+-]+@[\w.-]+|(?:\+?\d[\d ().-]{7,}\d)|@\w+/g,' ').trim();
+    const words = clean.split(/\s+/);
+    const start = words.findIndex((word,index) => matches(pattern,[word,...words.slice(index+1,index+3)].join(' ')));
+    if (start === -1) return [];
+    const from = Math.max(start-3,0);
+    const snippet = words.slice(from,from+12).join(' ').slice(0,110).trim();
+    return snippet.length >= 6 ? [{text:(from ? '…' : '') + snippet + (words.length-from > 12 || snippet.length === 110 ? '…' : ''),
+      rating:review.rating,topic}] : [];
+  }).slice(0,2)) : [];
   return {
+    ...(examples.length ? {examples} : {}),
     sampled: valid.length, positive: positive.length, negative: negative.length,
-    topics: topics.map(([topic, pattern]) => ({
-      topic, positive: positive.filter(review => pattern.test(review.text)).length,
-      negative: negative.filter(review => pattern.test(review.text)).length,
+    topics: extraTopics.map(([topic, pattern]) => ({
+      topic, positive: positive.filter(review => (audit ? matches(pattern,review.text) : pattern.test(review.text))).length,
+      negative: negative.filter(review => (audit ? matches(pattern,review.text) : pattern.test(review.text))).length,
     })).filter(topic => topic.positive || topic.negative),
   };
 }
@@ -237,7 +260,7 @@ export function combineFeedback(list: WeeklyObservation[]): Feedback {
     positive: sampled.reduce((n, item) => n + item.positive, 0),
     negative: sampled.reduce((n, item) => n + item.negative, 0),
     ...(sampled.some(item => item.focusedLowRatings) ? { focusedLowRatings:true } : {}),
-    topics: topics.flatMap(([topic]) => {
+    topics: [...auditReviewTopics,...topics].flatMap(([topic]) => {
       const counts = sampled.flatMap(item => item.topics.filter(value => value.topic === topic));
       const positive = counts.reduce((n, value) => n + value.positive, 0);
       const negative = counts.reduce((n, value) => n + value.negative, 0);
@@ -266,7 +289,8 @@ export function sameVariant(main: Pick<WeeklyObservation,'name'|'gtin'|'netConte
     hasComparableProductName(item.name, terms);
 }
 
-export function selectCompetition(main: WeeklyObservation | null, list: WeeklyObservation[], brand: string, terms: string[], channels: string[], ideaCurrency = 'TRY') {
+export function selectCompetition(main: WeeklyObservation | null, list: WeeklyObservation[], brand: string, terms: string[], channels: string[], ideaCurrency = 'TRY',
+  qualifies: (item: WeeklyObservation) => boolean = hasMarketEvidence) {
   const owned = new Map<string, WeeklyObservation>(main ? [[productChannel(main.url), main]] : []);
   const currency = main ? main.currency : ideaCurrency;
   const selected = new Map<string, WeeklyObservation>();
@@ -285,7 +309,7 @@ export function selectCompetition(main: WeeklyObservation | null, list: WeeklyOb
     if (main?.netContent && item.netContent && main.netContent.unit !== item.netContent.unit &&
       [main.netContent.unit, item.netContent.unit].includes('item')) continue;
     relevant++;
-    if (!fullOffer(item, currency) || !hasMarketEvidence(item)) continue;
+    if (!fullOffer(item, currency) || !qualifies(item)) continue;
     const identity = [itemBrand, productTerms(item.name, item.brand).sort().join(' ')].join('|');
     if (!selected.has(identity) && ![...selected.values()].some(old => old.gtin && item.gtin === old.gtin)) selected.set(identity, item);
   }

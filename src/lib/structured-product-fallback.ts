@@ -14,7 +14,7 @@ type ProductRow = {
 };
 const actor = 'rocketyard~product-schema-scraper';
 
-export function observePublisherProduct(link: string, row: ProductRow, sku?: string, now = Date.now()): WeeklyObservation | null {
+export function observePublisherProduct(link: string, row: ProductRow, sku?: string, now = Date.now(), audit = false): WeeklyObservation | null {
   const url = publicUrl(link);
   if (!url?.startsWith('https:') || !row || row.type !== 'Product' || row.error ||
     canonicalUrl(row.url) !== canonicalUrl(url) ||
@@ -26,12 +26,12 @@ export function observePublisherProduct(link: string, row: ProductRow, sku?: str
       availability:row.availability ? `https://schema.org/${row.availability}` : undefined},
     aggregateRating:{ ratingValue:row.ratingValue, reviewCount:row.reviewCount, bestRating:5 },
   };
-  const product = readWeeklyProduct(`<script type="application/ld+json">${JSON.stringify(payload).replaceAll('<','\\u003c')}</script>`, new URL(url), sku);
+  const product = readWeeklyProduct(`<script type="application/ld+json">${JSON.stringify(payload).replaceAll('<','\\u003c')}</script>`, new URL(url), sku,audit);
   return product && row.scrapedAt ? { ...product, collectedAt:row.scrapedAt } : product;
 }
 
 export async function recoverPublisherProduct(link: string, budget: ReportBudget, signal: AbortSignal, sku?: string,
-  note?: (attempt: SourceAttempt) => void) {
+  note?: (attempt: SourceAttempt) => void, audit = false) {
   const safe = publicUrl(link);
   if (!safe?.startsWith('https:') || !['Website','Boyner'].includes(productChannel(safe)) || signal.aborted) return null;
   try {
@@ -42,7 +42,7 @@ export async function recoverPublisherProduct(link: string, budget: ReportBudget
   const read = await readCappedActor(actor, { startUrls:[{url:safe}], crawl:false, maxItems:1,maxConcurrency:1 },
     0.007,budget,signal,13);
   const rows = read.rows.filter((item): item is ProductRow => !!item && typeof item === 'object');
-  const product = rows.map(row => observePublisherProduct(safe,row,sku)).find(offer => !!offer) ?? null;
+  const product = rows.map(row => observePublisherProduct(safe,row,sku,Date.now(),audit)).find(offer => !!offer) ?? null;
   const httpStatus = rows.find(row => typeof row.error?.status === 'number')?.error?.status;
   const status = product ? 'demand-unverified' : httpStatus ? 'request-failed' : read.status === 'rows' ? 'unparsed' : read.status;
   note?.({source:actor,status,rows:rows.length,offers:product ? 1 : 0,...(httpStatus ? {httpStatus} : {})});

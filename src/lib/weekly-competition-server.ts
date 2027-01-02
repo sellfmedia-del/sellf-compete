@@ -1,3 +1,4 @@
+import { auditDemand, auditTarget, isAuditCandidate } from './audit-insights';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { findAuditMarket, type AuditMarket } from './audit-markets';
 import { catalogItems } from './product-hub';
@@ -205,7 +206,7 @@ export function rankTrendyolCategories(discovered: Discovery[], terms: string[],
 
 async function observeTrendyol(query: string, brand: string, known: string[], category: string | undefined, signal: AbortSignal,
   onDemand: boolean, scheduled?: { productId?: string; seed: Promise<unknown[]>; compact?: boolean }, attempts?: SourceAttempt[],
-  previousOffers: WeeklyObservation[] = [], pricingOnly = false) {
+  previousOffers: WeeklyObservation[] = [], pricingOnly = false, audit = false) {
   const reviewInput = { reviewsOnly:true, includeReviews:true, reviewSort:'newest' };
   const lowRatingInput = { ...reviewInput, reviewRatings:['1', '2'] };
   function ownLowReviews(productId: string) {
@@ -247,10 +248,10 @@ async function observeTrendyol(query: string, brand: string, known: string[], ca
     includeReviews:!pricingOnly, ...(!pricingOnly ? {maxReviewsPerProduct:onDemand ? 5 : 2, reviewSort:'newest'} : {}),
   }, onDemand ? '0.062' : scheduled?.compact ? trackedRead ? '0.005' : '0.008' : trackedRead ? '0.0166' : '0.0196',
   signal, onDemand ? '24' : '16',attempts);
-  const ranked = readTrendyolListings(data, category);
+  const ranked = readTrendyolListings(data, category, audit);
   const trackedRows = trackedRead ? await trackedRead : [];
   const exact = readTrendyolListings(trackedRows.filter(row => row && typeof row === 'object' &&
-    (!('requestedOfferMatched' in row) || row.requestedOfferMatched !== false)));
+    (!('requestedOfferMatched' in row) || row.requestedOfferMatched !== false)),undefined,audit);
   const listings = preferTrackedTrendyolOffers(ranked,exact,tracked);
   if (trackedRead) {
     const matched = exact.filter(item => tracked.some(prior => sameMarketplaceOffer(item,prior)));
@@ -293,7 +294,7 @@ async function observeTrendyol(query: string, brand: string, known: string[], ca
   ]);
   const lowRated = [...ownLowRated, ...rivalLowRated];
   const lowRatings = trendyolCompetitionReviews(lowRated);
-  const reviews = trendyolCompetitionReviews([...data, ...recent, ...productRecent, ...lowRated]);
+  const reviews = trendyolCompetitionReviews([...data, ...recent, ...productRecent, ...lowRated],audit);
   return listings.map(item => {
     const id = trendyolCompetitionProductId(item.url) ?? '';
     const feedback = reviews.get(id);
@@ -413,14 +414,14 @@ export async function collectSelectedIdea(target: string, selection: ChannelSele
   const trendyolAttempts: SourceAttempt[] = hasTrendyol || !selection.channels.includes('trendyol') ? [] :
     [{source:'Trendyol',status:'budget',rows:0,offers:0}];
   const trendyol = hasTrendyol ? findTrendyolCategory(query, terms, [], market, signal)
-    .then(({category}) => observeTrendyol(query, brand, [], category, signal, true,undefined,trendyolAttempts,[],auditFocus === 'pricing')) : [];
+    .then(({category}) => observeTrendyol(query, brand, [], category, signal, true,undefined,trendyolAttempts,[],auditFocus === 'pricing',!!auditFocus)) : [];
   const [extra, listings, discovered] = await Promise.all([additional, trendyol, discovery]);
   const boyner = await publisherBoyner;
   if (boyner) boynerSearch.push(boyner.attempt);
   const publicPages = [...(boyner?.urls ?? []).map(url => ({url,raw:''})),...discovered]
     .filter(item => ['Website', 'Boyner'].includes(productChannel(item.url))).slice(0, 8);
   const publicOffers = (await Promise.all(publicPages.map(async item => {
-    const offer = await observeWeeklyProduct(item.url, signal, undefined, publicPageNote(webFetch, item.url));
+    const offer = await observeWeeklyProduct(item.url, signal, undefined, publicPageNote(webFetch, item.url),!!auditFocus);
     return offer ? readPublishedMarketplaceBlock(item.raw, offer) : null;
   }))).filter((item): item is WeeklyObservation => item !== null);
   if (selection.channels.includes('boyner') && !publicOffers.some(item => productChannel(item.url) === 'Boyner')) {
@@ -428,9 +429,12 @@ export async function collectSelectedIdea(target: string, selection: ChannelSele
       attempt => (webFetch.boyner ??= []).push(attempt)));
   }
   const current = listings.filter(item => item.collectedAt && competitionDay(Date.parse(item.collectedAt)) === competitionDay(observedAt.getTime()));
-  const observations = [...current,...extra.offers,...publicOffers].filter(item => hasComparableProductName(item.name,terms));
+  const observations = [...current,...extra.offers,...publicOffers].filter(item =>
+    (auditFocus ? isAuditCandidate : hasComparableProductName)(item.name,terms));
+  const targetScope = auditTarget(terms);
   const found = keepReviewedRivals(selectCompetition(null, observations.filter(item => item.feedback?.sampled),
-    brand, terms, channelMarketplaces(selection), reportCurrency(market.code)));
+    brand, terms, channelMarketplaces(selection), reportCurrency(market.code),
+    auditFocus ? item => auditDemand(item,targetScope).length > 0 : undefined));
   const evidence = buildCompetitionEvidence(found);
   recordPageSources(extra.report, publicOffers, webFetch, generalSearch, boynerSearch);
   recordTrendyolSource(extra.report,current.filter(item => hasComparableProductName(item.name,terms)),trendyolAttempts);
@@ -506,9 +510,9 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
   const webFetch: WebDiagnostics = {};
   const generalSearch: SourceAttempt[] = [];
   const boynerSearch: SourceAttempt[] = [];
-  const target = observeWeeklyProduct(job.product_url, signal, job.product.sku, publicPageNote(webFetch, job.product_url))
+  const target = observeWeeklyProduct(job.product_url, signal, job.product.sku, publicPageNote(webFetch, job.product_url),!!job.auditFocus)
     .then(offer => offer ?? (selection ? recoverPublisherProduct(job.product_url, budget, signal, job.product.sku,
-      publicPageNote(webFetch, job.product_url)) : null));
+      publicPageNote(webFetch, job.product_url),!!job.auditFocus) : null));
 
   const compact = !onDemand && !!selection?.channels.some(id => id !== 'trendyol' && id !== 'website');
   const reservedTrendyol = !hasTrendyol || budget.reserve(onDemand ? 0.11 : compact ? 0.02 : WEEKLY_ATTEMPT_USD);
@@ -546,7 +550,7 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
   const trendyolAttempts: SourceAttempt[] = [];
   const previousOffers = previous ? [...(previous.competition?.ownOffers ?? [previous.product]),...previous.competitors] : [];
   const actor = hasTrendyol ? observeTrendyol(query, job.brand_name, actorLinks, category, signal, onDemand, scheduled,
-    trendyolAttempts,previousOffers,job.auditFocus === 'pricing') : Promise.resolve([]);
+    trendyolAttempts,previousOffers,job.auditFocus === 'pricing',!!job.auditFocus) : Promise.resolve([]);
   const boyner = await publisherBoyner;
   if (boyner) boynerSearch.push(boyner.attempt);
   const discovered = [...(boyner?.urls ?? []).map(url => ({url,raw:''})),...(await categorySearch ?? onDemandCategory?.categorySearch ?? []),
@@ -558,7 +562,7 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
     (job.trendyolEnabled !== false || productChannel(url) !== 'Trendyol') &&
     (!selection || ownedLinks.includes(url) || (productChannel(url) === 'Website' ? selection.channels.includes('website') :
       channels.includes(productChannel(url))))).slice(0, 16);
-  const publicOffers = Promise.all(candidates.map(url => observeWeeklyProduct(url, signal, undefined, publicPageNote(webFetch, url))));
+  const publicOffers = Promise.all(candidates.map(url => observeWeeklyProduct(url, signal, undefined, publicPageNote(webFetch, url),!!job.auditFocus)));
   const [own, direct, trendyol, additional] = await Promise.all([target, publicOffers, actor, extra]);
   if (onDemand && selection?.channels.includes('boyner') && !direct.some(item => item && productChannel(item.url) === 'Boyner')) {
     const preferred = productChannel(job.product_url) === 'Boyner' && !own ? [job.product_url, ...candidates] : candidates;
@@ -598,8 +602,10 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
     throw new CompetitionCoverageError('The product price, availability, customer ratings and public promotions could not all be verified.' + sourceCoverageNote(additional?.report.sources));
   }
   const eligible = selection ? merged.filter(item => item.feedback?.sampled || normalizedText(item.brand ?? '') === normalizedText(job.brand_name)) : merged;
+  const targetScope = job.auditFocus ? auditTarget(initialTerms,
+    [product,...merged.filter(item => sameVariant(reference,item,initialTerms,job.brand_name))]) : undefined;
   const offers = selectCompetition(product, eligible.filter(item => marketAcceptsListing(item.url, market.code, market.amazonHost)),
-    job.brand_name, initialTerms, channels);
+    job.brand_name, initialTerms, channels,'TRY',targetScope ? item => auditDemand(item,targetScope).length > 0 : undefined);
   if (!focused && offers.competitors.length < MIN_VERIFIED_RIVALS) {
     throw new CompetitionCoverageError(`Only ${offers.competitors.length} of ${MIN_VERIFIED_RIVALS} required rivals had verifiable sales or a published sales rank and complete offer data.` + sourceCoverageNote(additional?.report.sources));
   }
@@ -628,7 +634,7 @@ export async function collectWeeklyReport(job: CompetitionTarget, onDemand = fal
   }
   if (additional) {
     linkRivalOffers(additional.report,found.competitors,merged);
-    const observations = [...merged.filter(item => hasComparableProductName(item.name,initialTerms)),product];
+    const observations = [...merged.filter(item => (job.auditFocus ? isAuditCandidate : hasComparableProductName)(item.name,initialTerms)),product];
     measureChannelFields(additional.report,observations);
     if (job.auditFocus) additional.report.auditOffers = mergeMarketplaceObservations([product,...observations]);
     additional.report.reservedUsd = budget.reserved;

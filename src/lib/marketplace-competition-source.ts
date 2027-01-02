@@ -1,3 +1,4 @@
+import { auditListingTraffic, auditProductContent } from './audit-product-content';
 import { canonicalUrl } from './arena-data';
 import { demandFromText, feedbackFromReviews, hasComparableProductName, normalizedText, packFromLabel, productChannel, samePackageCount, type DemandEvidence } from './competition-evidence';
 import { publicUrl } from './input-validation';
@@ -75,7 +76,7 @@ export function trendyolCompetitionProductId(url: string) {
   return isTrendyolProduct(url) ? new URL(url).pathname.match(/-p-(\d+)\/?$/)?.[1] : undefined;
 }
 
-export function trendyolCompetitionReviews(input: unknown) {
+export function trendyolCompetitionReviews(input: unknown, audit = false) {
   const reviews = new Map<string, { text: string; rating: number }[]>();
   for (const row of rows(input, 200)) {
     if (row.recordType !== 'review' || row.storefront !== 'TR') continue;
@@ -87,11 +88,11 @@ export function trendyolCompetitionReviews(input: unknown) {
     samples.push({ text: row.comment.slice(0, 600), rating });
     reviews.set(id, samples);
   }
-  return new Map([...reviews].map(([id, samples]) => [id, feedbackFromReviews(samples)]));
+  return new Map([...reviews].map(([id, samples]) => [id, feedbackFromReviews(samples,audit)]));
 }
 
-export function readTrendyolListings(input: unknown, bestsellerCategory?: string): WeeklyObservation[] {
-  const reviews = trendyolCompetitionReviews(input);
+export function readTrendyolListings(input: unknown, bestsellerCategory?: string, audit = false): WeeklyObservation[] {
+  const reviews = trendyolCompetitionReviews(input,audit);
   return rows(input, 200).flatMap(row => {
     if (row.recordType !== 'product' || row.storefront !== 'TR' || row.currency !== 'TRY' || row.isSponsored === true) return [];
     const url = publicUrl(row.url);
@@ -132,7 +133,9 @@ export function readTrendyolListings(input: unknown, bestsellerCategory?: string
     const written = countOf(row.reviewCount);
     const collectedAt = typeof row.scrapedAt === 'string' && Number.isFinite(Date.parse(row.scrapedAt))
       ? new Date(row.scrapedAt).toISOString() : undefined;
-    return [{ url:link, name, brand, gtin:codes(row.barcode), price, currency:'TRY', marketplacePricing,
+    const auditContent = audit && collectedAt ? auditProductContent(row,name,link,collectedAt) : undefined;
+    const listingTraffic = audit && collectedAt ? auditListingTraffic(row,link,collectedAt) : undefined;
+    return [{ ...(auditContent ? {auditContent} : {}), ...(listingTraffic ? {listingTraffic} : {}), url:link, name, brand, gtin:codes(row.barcode), price, currency:'TRY', marketplacePricing,
       ...(collectedAt ? { collectedAt } : {}),
       availability:row.inStock === true ? 'in stock' as const : row.inStock === false ? 'out of stock' as const : null,
       rating:ratingOf(row.rating), reviewCount:written ?? countOf(row.ratingCount), reviewCountKind:written !== null ? 'reviews' as const : 'ratings' as const,
@@ -229,6 +232,8 @@ export function mergeMarketplaceObservations(list: WeeklyObservation[]): WeeklyO
       reviewCount: currentReviews ? current.reviewCount : item.reviewCount,
       reviewCountKind: currentReviews ? current.reviewCountKind : item.reviewCountKind, netContent: current.netContent ?? item.netContent,
       feedback,
+      ...(current.auditContent || item.auditContent ? {auditContent:current.auditContent ?? item.auditContent} : {}),
+      ...(current.listingTraffic || item.listingTraffic ? {listingTraffic:current.listingTraffic ?? item.listingTraffic} : {}),
       ...(!feedback?.negative && (noPublishedLowRatings || item.noPublishedLowRatings) ? {noPublishedLowRatings:true as const} : {}),
       demand: uniqueDemand([...(current.demand ?? []), ...(item.demand ?? [])]),
       ...(current.promotions || item.promotions ? { promotions: [...new Set([...(current.promotions ?? []), ...(item.promotions ?? [])])].slice(0, 6) } : {}),

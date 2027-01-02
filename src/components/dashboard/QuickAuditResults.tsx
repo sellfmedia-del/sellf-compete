@@ -1,3 +1,4 @@
+import QuickAuditInsights, { competitiveAuditWordSections } from './QuickAuditInsights';
 import { sourceFieldLabels } from '@/src/lib/channel-report-evidence';
 import { PROFIT_FIELDS, QUICK_AUDIT_FOCUSES } from '@/src/lib/quick-audit';
 import type { AuditChannelOffer, AuditChannelSection, QuickAuditDetails } from '@/src/types/audit';
@@ -89,7 +90,7 @@ function channelSummary(details: QuickAuditDetails, channel: AuditChannelSection
   const verified = channel.offers.filter(offer => offer.role === 'rival').length;
   return [
     ...(details.focus === 'competition' ? [`${verified} verified rival offers`] : []),
-    ...(details.focus !== 'reviews' && amounts.length ? [`${money(Math.min(...amounts),details.currency)} – ${money(Math.max(...amounts),details.currency)}`] : []),
+    ...(!details.insights && details.focus !== 'reviews' && amounts.length ? [`${money(Math.min(...amounts),details.currency)} – ${money(Math.max(...amounts),details.currency)}`] : []),
     ...(details.focus !== 'pricing' && reviews ? [`${reviews} written reviews sampled`] : []),
     ...(channel.places.length ? [`${channel.places.length} locations`] : []),
   ].join(' · ') || 'No comparable evidence';
@@ -99,6 +100,7 @@ export const profitBasis = 'Per-unit calculation before tax, based on the entere
 const savedNameBasis = 'The report used the saved product name. No saved listing was available for this market.';
 
 export function quickAuditWordSections(details: QuickAuditDetails) {
+  if (details.insights) return competitiveAuditWordSections(details);
   const summary = [QUICK_AUDIT_FOCUSES[details.focus],...(details.sku ? [`SKU ${details.sku}`] : []),
     ...(details.focus === 'competition' ? [`${details.distinctRivals} distinct verified rivals`] : []),
     ...(details.focus === 'profitability' ? [profitBasis] : []),
@@ -119,6 +121,7 @@ export function quickAuditWordSections(details: QuickAuditDetails) {
 }
 
 export default function QuickAuditResults({details}: {details:QuickAuditDetails}) {
+  if (details.insights) return <QuickAuditInsights details={details} />;
   return <div className="space-y-5">
     <section className={panel} aria-labelledby="audit-channel-comparison">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">

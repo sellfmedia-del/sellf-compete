@@ -1,3 +1,4 @@
+import { auditProductContent } from './audit-product-content';
 import { lookup } from 'node:dns/promises';
 import { request } from 'node:https';
 import { BlockList, isIPv4 } from 'node:net';
@@ -128,7 +129,7 @@ function ikasVariantEvidence(html: string, url: URL, product: Record<string, unk
   return { listPrice, netContent };
 }
 
-export function readWeeklyProduct(html: string, url: URL, sku?: string): WeeklyObservation | null {
+export function readWeeklyProduct(html: string, url: URL, sku?: string, audit = false): WeeklyObservation | null {
   const scripts = html.matchAll(/<script\b[^>]*\btype\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script\s*>/gi);
   const products: Record<string, unknown>[] = [];
   for (const match of scripts) {
@@ -159,7 +160,7 @@ export function readWeeklyProduct(html: string, url: URL, sku?: string): WeeklyO
     const rating = fields(review.reviewRating);
     return typeof review.reviewBody === 'string' && Number(rating.bestRating ?? 5) === 5
       ? [{ text: review.reviewBody, rating: Number(rating.ratingValue) }] : [];
-  }));
+  }),audit);
   const themes = reviewTopics.filter(([, pattern]) => texts.filter(text => pattern.test(text)).length >= 2).map(([label]) => label);
 
   if (amount === null && availability === null && reviewCount === null && !(rating > 0 && rating <= 5 && bestRating === 5)) return null;
@@ -184,7 +185,10 @@ export function readWeeklyProduct(html: string, url: URL, sku?: string): WeeklyO
     ? ikasVariantEvidence(html, url, selected, offers, amount, currency) : undefined;
   const netContent = structuredNetContent ?? ikas?.netContent;
   if (!promotions.length && ikas?.listPrice !== undefined) promotions.push(`Published list price: ${ikas.listPrice} ${currency}`);
+  const auditContent = audit ? auditProductContent(selected,selected.name,url.href,new Date().toISOString()) : undefined;
   return {
+    ...(audit ? {collectedAt:new Date().toISOString()} : {}),
+    ...(auditContent ? {auditContent} : {}),
     ...(netContent ? { netContent } : {}),
     ...(typeof brand === 'string' && brand.trim() ? { brand: brand.trim().slice(0, 120) } : {}),
     ...(/^(?:\d{8}|\d{12,14})$/.test(gtin) ? { gtin } : {}),
@@ -237,7 +241,7 @@ function getDocument(url: URL, address: string, signal: AbortSignal): Promise<Do
 }
 
 export async function observeWeeklyProduct(link: string, signal: AbortSignal, sku?: string,
-  diagnostic?: (attempt: SourceAttempt) => void): Promise<WeeklyObservation | null> {
+  diagnostic?: (attempt: SourceAttempt) => void, audit = false): Promise<WeeklyObservation | null> {
   try {
     let next = link;
     for (let redirects = 0; redirects <= 2; redirects++) {
@@ -251,7 +255,7 @@ export async function observeWeeklyProduct(link: string, signal: AbortSignal, sk
       if (!response) break;
       if ('body' in response) {
         const blocked = /^[\s\S]{0,5000}<title[^>]*>\s*(?:robot or human\?|access denied|attention required)/i.test(response.body);
-        const offer = !blocked ? readWeeklyProduct(response.body, url, sku) : null;
+        const offer = !blocked ? readWeeklyProduct(response.body, url, sku,audit) : null;
         diagnostic?.({ source:'Public product page', status:offer ? 'demand-unverified' : blocked ? 'request-failed' : 'unparsed',
           rows:blocked ? 0 : 1, offers:offer ? 1 : 0 });
         return offer;

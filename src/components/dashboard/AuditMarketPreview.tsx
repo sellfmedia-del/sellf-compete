@@ -17,30 +17,57 @@ function previewReport(sample: AuditFormData): QuickAuditDetails | null {
   if (sample.focus === 'profitability') return report;
   const merchant = report.channels.find(channel => channel.channel === 'trendyol') ?? report.channels[0];
   const margin = report.channels.find(channel => channel.channel === 'hepsiburada');
+  const sampled = {sampled:6,positive:4,negative:2,topics:[{topic:'Packaging',positive:3,negative:2}]};
+  const sampleReviews = {sample:sampled,listings:1,examples:[
+    {text:'It arrived sealed and well packed.',rating:5,topic:'Packaging',url:'https://mulberry.example/offer-1'},
+    {text:'The bottle leaked in the box.',rating:2,topic:'Packaging',url:'https://mulberry.example/offer-2'},
+  ]};
+  report.insights = {terms:['mulberry','extract'],reviews:{product:sampleReviews,rivals:sampleReviews,category:sampleReviews}};
   const demoOffer = (number: number, role: AuditChannelOffer['role']): AuditChannelOffer => ({
     name:`Sample mulberry extract ${number}`,url:`https://mulberry.example/offer-${number}`,price:300 + number * 20,currency,
     availability:'in stock',rating:4.5,reviewCount:20,reviewCountKind:'ratings',role,
+    fit:role === 'rival' ? 'direct' : undefined,reason:role === 'rival' ? 'relevant-category' : undefined,
+    unitPrice:{amount:(300 + number * 20) / .67,unit:'kg',packSize:670,basis:'observed'},
+    auditContent:{url:`https://mulberry.example/offer-${number}`,title:`Sample extract ${number}`,observedAt:'2027-01-02T09:00:00Z',
+      description:'A mulberry extract in a 670 g bottle.',photos:number === 2 ? 5 : 3},
+    verifiedDemand:role === 'rival' ? [{kind:'rank',position:number + 8,metric:'bestselling',scope:'Mulberry extracts',
+      url:`https://mulberry.example/category`}] : [],
     promotions:number === 2 ? ['Sample coupon'] : [],feedback:{sampled:3,positive:2,negative:1,topics:[{topic:'Packaging',positive:2,negative:1}]},
   });
   if (merchant) {
-    merchant.offers = [1,2,3,4,5].map(i => demoOffer(i,'rival'));
+    merchant.offers = [{...demoOffer(0,'own'),name:'Your saved mulberry extract'},...([1,2,3,4,5].map(i => demoOffer(i,'rival')))];
+    merchant.contentCoverage = {checked:6,verified:6};
     merchant.issues = [];
     merchant.status = 'observed';
     report.distinctRivals = 5;
   }
   if (merchant && margin && margin !== merchant) {
-    const alternate = {...demoOffer(1,'context'),url:'https://mulberry.example/alternate-offer-1',price:335};
+    const alternate = {...demoOffer(1,'context'),url:'https://mulberry.example/alternate-offer-1',price:335,fit:'repeat' as const,reason:'same-offer' as const};
     margin.offers = [alternate];
     margin.status = 'incomplete';
     margin.issues = [];
-    report.comparisons.push({name:alternate.name,offers:[{channel:merchant.label,offer:merchant.offers[0]},{channel:margin.label,offer:alternate}]});
+    report.comparisons.push({name:alternate.name,offers:[{channel:merchant.label,offer:merchant.offers[1]},{channel:margin.label,offer:alternate}]});
   }
   return report;
 }
 
-export default function AuditMarketPreview() {
+const sampleAudit: AuditFormData = {
+  url:'https://mulberry.example/karadut-ozu',market:'TR',documentContent:'',focus:'competition',
+  selection:{market:'TR',channels:['trendyol','amazon.com.tr','hepsiburada','physical-store'],locations:['İstanbul']},
+  productRef:{source:'catalog',id:'["sku","PILOT-670"]'},
+};
+
+export default function AuditMarketPreview({showReport = false}: {showReport?: boolean}) {
   const workspace = useBrandWorkspace()?.state;
   const brand = workspace?.brands.find(item => item.id === workspace.selectedId);
+  if (showReport) {
+    const report = previewReport(sampleAudit);
+    return report && <section className="space-y-5">
+      <h2 className="text-3xl font-bold">Quick Audit report</h2>
+      <p className="text-sm text-zinc-400">Preview with sample market data and no credit charge.</p>
+      <QuickAuditResults details={report} />
+    </section>;
+  }
   return <PreviewForm key={`${brand?.id ?? ''}:${brand?.details.market ?? ''}`} brand={brand} />;
 }
 

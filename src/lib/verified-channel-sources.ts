@@ -1,3 +1,4 @@
+import { auditListingTraffic, auditProductContent } from './audit-product-content';
 import { reportCurrency, type AuditMarket } from './audit-markets';
 import type { AuditMarketFocus } from './quick-audit';
 import { canonicalUrl } from './arena-data';
@@ -191,15 +192,15 @@ function marketplaceProductSignal(row: RecordRow, url: string, market: AuditMark
   return demand;
 }
 
-function classifyReviews(rows: RecordRow[]) {
+function classifyReviews(rows: RecordRow[], audit = false) {
   return feedbackFromReviews(rows.flatMap(row => {
     const text = value(row.text ?? row.body ?? row.reviewText ?? row.review_text ?? row.reviewDescription ?? row.content ?? row.comment);
     const rating = ratingValue(row.rating ?? row.stars ?? row.starsRating ?? row.ratingScore);
     return text && rating !== null ? [{ text, rating }] : [];
-  }));
+  }),audit);
 }
 
-export function marketplaceSourceOffers(channel: string, market: AuditMarket, rows: unknown[], observedAt: Date): WeeklyObservation[] {
+export function marketplaceSourceOffers(channel: string, market: AuditMarket, rows: unknown[], observedAt: Date, audit = false): WeeklyObservation[] {
   const expectedChannel = channel.replaceAll('-', ' ');
   const today = competitionDay(observedAt.getTime());
   const expectedCurrency = reportCurrency(market.code);
@@ -243,12 +244,16 @@ export function marketplaceSourceOffers(channel: string, market: AuditMarket, ro
       ...reviews.filter(review =>
         (channel === 'walmart-marketplace' && row.usItemId && review.usItemId === row.usItemId && review.reviewedItemId === row.usItemId) ||
         (channel === 'hepsiburada' && row.productId && review.productId === row.productId)),
-    ]);
+    ],audit);
     const reviewCount = count(row.reviewCount ?? row.reviewsCount ?? row.numberOfReviews ?? row.ratingCount ?? reviewInfo.count ?? row.reviews);
     const brand = value(row.brand ?? record(row.attributes).brand ?? details.brand);
     const contextLabel = channel === 'allegro' && count(row.recentBuyers) && value(row.popularityLabel) ? value(row.popularityLabel) : undefined;
+    const collectedAt = timestamp || observedAt.toISOString();
+    const auditContent = audit ? auditProductContent({...details,...row},name,url,collectedAt) : undefined;
+    const listingTraffic = audit ? auditListingTraffic(row,url,collectedAt) : undefined;
     return [{
-      name, url, collectedAt:timestamp || observedAt.toISOString(), brand:brand || undefined,
+      ...(auditContent ? {auditContent} : {}), ...(listingTraffic ? {listingTraffic} : {}),
+      name, url, collectedAt, brand:brand || undefined,
       price, currency, availability, gtin:/^\d{8,14}$/.test(value(row.gtin)) ? value(row.gtin) : undefined,
       rating:ratingValue(row.rating ?? row.averageRating ?? row.stars ?? reviewInfo.rating),
       reviewCount, reviewCountKind:row.reviewCountKind === 'ratings' || channel.startsWith('amazon.') || channel === 'allegro' || channel === 'hepsiburada' ? 'ratings' : 'reviews',
@@ -427,7 +432,7 @@ async function allegroWithReviews(offers: WeeklyObservation[], request: ChannelR
     const id = allegroListingId(offer.url);
     const samples = id ? reviews.get(id) : undefined;
     if (!samples?.length) return [];
-    const feedback = classifyReviews(samples);
+    const feedback = classifyReviews(samples,!!request.auditFocus);
     return [{...offer,feedback:{...feedback,...(feedback.negative ? {focusedLowRatings:true} : {})},
       themes:feedback.topics.map(topic => topic.topic)}];
   }));
@@ -617,6 +622,7 @@ function sharedCategoryRead(request: ChannelRequest, channel: string, url: strin
 
 export async function collectChannelSources(input: ChannelRequest): Promise<ChannelCollection> {
   const { selection, market, query, terms, links, weekly, observedAt, budget, signal } = input;
+  const {auditFocus} = input;
   const pricingOnly = input.auditFocus === 'pricing';
   const needsRanks = !input.auditFocus || input.auditFocus === 'competition';
   const offline = selection.channels.filter(id => id in offlineTerms);
@@ -645,7 +651,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
       if (!step) continue;
       const read = await (step === alternate && earlyHepsiburada ? earlyHepsiburada :
         readCappedActor(step.actor, step.input, step.cap, budget, signal, step.seconds ?? (weekly ? 21 : 30)));
-      const normalized = marketplaceSourceOffers(channel, market, read.rows, observedAt);
+      const normalized = marketplaceSourceOffers(channel, market, read.rows, observedAt, !!auditFocus);
       const comparable = normalized.filter(item => hasComparableProductName(item.name, terms));
       const fields = channel === 'hepsiburada' ? ['price','stock','rating','review-count','promotions'] as const : undefined;
       const status = attemptStatus(step.actor, read, normalized, comparable, fields && [...fields]);
@@ -687,7 +693,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
           const id = walmartListingId(row.url);
           return !!id && ids.has(id) && id === row.usItemId && id === walmartListingId(row.sourceUrl);
         });
-        const selected = marketplaceSourceOffers(channel,market,exact,observedAt).filter(item => hasComparableProductName(item.name,terms));
+        const selected = marketplaceSourceOffers(channel,market,exact,observedAt, !!auditFocus).filter(item => hasComparableProductName(item.name,terms));
         attempts.push(attemptStatus(`${provider} · product details`,read,selected,selected));
         walmartDetailRows = exact;
         reviewableRows.push(...walmartDetailRows);
@@ -698,11 +704,11 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
       const hydrated = prefetchedWalmart ? [...await prefetchedWalmart,...walmartDetailRows] :
         channel === 'walmart-marketplace' ? await walmartWithReviews(reviewableRows,input,attempts) :
           await amazonWithReviews(reviewableRows,input,attempts);
-      offers = reportOffers(offers,marketplaceSourceOffers(channel,market,hydrated,observedAt)
+      offers = reportOffers(offers,marketplaceSourceOffers(channel,market,hydrated,observedAt, !!auditFocus)
         .filter(item => hasComparableProductName(item.name,terms)));
     }
     if (channel === 'hepsiburada' && offers.length && !signal.aborted) {
-      const reviews = pricingOnly ? offers : enrichHepsiburadaReviews(offers,links,budget,signal,attempts,weekly,input.sharedHepsiburadaReviews);
+      const reviews = pricingOnly ? offers : enrichHepsiburadaReviews(offers,links,budget,signal,attempts,weekly,input.sharedHepsiburadaReviews,!!auditFocus);
       const rank = needsRanks && !weekly && !offers.some(hasMarketEvidence) ? (async () => {
         if (budget.remaining < 0.079) {
           attempts.push({source:'Hepsiburada · best sellers',fields:['rank'],status:'budget',rows:0,offers:0});
@@ -746,7 +752,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
         const prefetched = prior.length && cap <= budget.remaining && !signal.aborted ? readDetails(prior) : undefined;
         const read = await ranking;
         const positions = n11CategoryPositions(category.url, read.rows);
-        const retrieved = marketplaceSourceOffers(channel, market, read.rows, observedAt).map(item => {
+        const retrieved = marketplaceSourceOffers(channel, market, read.rows, observedAt, !!auditFocus).map(item => {
           const id = new URL(item.url).pathname.match(/-(\d+)\/?$/)?.[1];
           const demand = id && positions.get(id);
           return demand ? { ...item, demand:[...(item.demand ?? []), demand] } : item;
@@ -765,7 +771,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
             const url = canonicalUrl(row.url);
             return requested.has(url) && url === canonicalUrl(row.source);
           });
-          const details = marketplaceSourceOffers(channel,market,confirmed,observedAt);
+          const details = marketplaceSourceOffers(channel,market,confirmed,observedAt, !!auditFocus);
           const enriched = reportOffers(candidates,details).filter(item => details.some(detail => canonicalUrl(detail.url) === canonicalUrl(item.url)));
           attempts.push(attemptStatus(`${detailProvider} · product details`,detailRead,details,enriched));
           offers = reportOffers(offers,enriched);
@@ -783,7 +789,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
           startUrls:[{url:category.url}],sort:'cok-satanlar',scrapeDetails:false,maxItems:categoryItems,maxItemsPerSource:categoryItems,maxConcurrency:1,
         },weekly ? 0.009 : 0.012,budget,signal,18));
         const positions = pazaramaCategoryPositions(category.url,read.rows);
-        const ranked = marketplaceSourceOffers(channel,market,read.rows,observedAt).map(item => {
+        const ranked = marketplaceSourceOffers(channel,market,read.rows,observedAt, !!auditFocus).map(item => {
           const id = new URL(item.url).pathname.match(/-p-([\w-]+)\/?$/)?.[1]?.toLowerCase();
           const demand = id && positions.get(id);
           return demand ? { ...item, demand:[...(item.demand ?? []),demand] } : item;
@@ -803,7 +809,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
             maxItemsPerSource:1,maxConcurrency:3,
           },cap,budget,signal,weekly ? 14 : 24);
           const proven = records(detailRead.rows).filter(row => row.source === 'product' && row.sourceQuery === row.url && requested.has(value(row.url)));
-          const details = marketplaceSourceOffers(channel,market,proven,observedAt);
+          const details = marketplaceSourceOffers(channel,market,proven,observedAt, !!auditFocus);
           const enriched = reportOffers(candidates,details).filter(item => details.some(detail => detail.url === item.url));
           attempts.push(attemptStatus(`${provider} · product details`,detailRead,details,enriched));
           offers = reportOffers(offers,enriched);
@@ -820,7 +826,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
           dataType:'products',market:'pl',maxItems:8,maxItemsPerQuery:2,maxPagesPerUrl:1,scrapeProductDetails:true,
           maxDetailAgeHours:0,excludeSponsored:true,scrapeSellerContact:false,enrichEmails:false,
         }, 0.033, budget, signal, 26);
-        const direct = marketplaceSourceOffers(channel, market, read.rows, observedAt);
+        const direct = marketplaceSourceOffers(channel, market, read.rows, observedAt, !!auditFocus);
         const comparable = reportOffers(offers, direct).filter(item => hasComparableProductName(item.name,terms)).map(item => {
           const id = allegroListingId(item.url);
           const match = id && ranked.listings.find(row => allegroListingId(row.productUrl) === id);
@@ -837,7 +843,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
     if (n11Reviews && n11ReviewUrl) {
       const read = await n11Reviews;
       const index = offers.findIndex(offer => n11ReviewPage(offer.url) === n11ReviewUrl);
-      if (index !== -1) offers[index] = attachN11ReviewPage(offers[index],read.rows,read.status === 'rows' ? 'verified' : read.status,attempts);
+      if (index !== -1) offers[index] = attachN11ReviewPage(offers[index],read.rows,read.status === 'rows' ? 'verified' : read.status,attempts,!!auditFocus);
     }
     const status = offers.length ? 'observed' as const : attempts.length && attempts.every(item => item.status === 'budget') ? 'budget' as const : 'unavailable' as const;
     return { channel, status, offers, source:source ?? attempts[0]?.source, attempts };

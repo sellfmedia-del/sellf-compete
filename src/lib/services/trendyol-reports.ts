@@ -1,3 +1,4 @@
+import { enrichQuickAudit } from '../quick-audit-sources';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { canonicalUrl, compareObservation, emptyObservation, type ArenaSnapshot, type ProductObservation } from '../arena-data';
@@ -18,7 +19,7 @@ import { publicUrl } from '../input-validation';
 import { QUICK_AUDIT_USD, ReportBudget, SINGLE_REPORT_USD } from '../report-budget';
 import { findAuditMarket, reportCurrency } from '../audit-markets';
 import { identifyMarketplaceProduct } from '../verified-channel-sources';
-import { marketAcceptsListing, productChannel } from '../competition-evidence';
+import { marketAcceptsListing, productChannel, productTerms } from '../competition-evidence';
 import { competitionDay, type WeeklyObservation } from '../weekly-competition';
 import type { ChannelReportEvidence, LocalCompetitor } from '../channel-report-evidence';
 import type { AuditReportData } from '../../types/audit';
@@ -225,15 +226,18 @@ export async function runTrendyolAudit(url: string, type: AuditType, document: s
       source_url:item.url, demand:signals.map(signal => ({ url:signal.url, label:demandText(signal, turkish) })),
     };
   });
-  const details = focus && selection ? quickAuditDetails(selection,focus,reportCurrency(selection.market),budget.reserved,
-    result.channelEvidence,competitors,evidence.ownOffers,target?.product.sku) : undefined;
+  const enriched = focus && selection ? await enrichQuickAudit(evidence.ownOffers,competitors,
+    result.channelEvidence?.auditOffers ?? [],budget,new Date(),focus) : undefined;
+  const details = focus && selection && enriched ? quickAuditDetails(selection,focus,reportCurrency(selection.market),budget.reserved,
+    result.channelEvidence ? {...result.channelEvidence,auditOffers:enriched.offers} : undefined,enriched.rivals,enriched.own,target?.product.sku,
+    undefined,{ ...enriched,terms:productTerms(target?.product.name ?? product?.offer.name ?? url,target?.brand ?? product?.offer.brand).slice(0,5) }) : undefined;
   if (details && (focus === 'pricing' || focus === 'reviews')) {
     const applicable = focus === 'pricing' ? details.channels.some(channel => channel.offers.some(offer => offer.price !== null || !!offer.promotions?.length)) :
       details.channels.some(channel => channel.offers.some(offer => offer.feedback?.sampled) || channel.places.some(place => place.feedback?.sampled));
     if (!applicable) throw new CompetitionCoverageError(focus === 'pricing' ? 'No public prices or promotions were verified for the selected channels.' :
       'No written review samples could be verified for the selected channels.');
   }
-  const strategicGaps = document ? await analyzeReference(document, { topSellers, praise, pain, channelEvidence:details?.channels }, language) : focus && focus !== 'competition' ? undefined : {
+  const strategicGaps = document ? await analyzeReference(document, { topSellers, praise, pain, channelEvidence:details?.channels }, language) : focus ? undefined : {
     pricing_opportunity: turkish ? `Rakip fiyat aralığı ${range}. Birim fiyatı ve kuponları karşılaştırın.` :
       `Comparable offers span ${range}. Benchmark the unit price and published coupons.`,
     product_improvement: turkish ? `Önce şu şikayetleri inceleyin: ${pain.join(', ')}.` : `Prioritize these review complaints: ${pain.join(', ')}.`,

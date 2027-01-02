@@ -1,3 +1,4 @@
+import type { AuditContent, ListingTraffic } from './audit-insights';
 import type { ChannelReportEvidence } from './channel-report-evidence';
 import type { CompetitionEvidence, DemandEvidence, Feedback } from './competition-evidence';
 import { canonicalUrl } from './arena-data';
@@ -46,6 +47,8 @@ export type WeeklyObservation = {
   reviewCount: number | null;
   reviewCountKind?: 'reviews' | 'ratings';
   themes: string[];
+  auditContent?: AuditContent;
+  listingTraffic?: ListingTraffic;
   netContent?: { amount: number; unit: 'g' | 'ml' | 'item' };
 };
 export type WeeklyChange = {

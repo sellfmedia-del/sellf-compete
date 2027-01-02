@@ -29,9 +29,9 @@ const exampleBrands: Brand[] = [
   },
 ];
 
-export default async function WorkspacePreview({ searchParams }: { searchParams: Promise<{ setup?: string; view?: string }> }) {
+export default async function WorkspacePreview({ searchParams }: { searchParams: Promise<{ setup?: string; view?: string; report?: string }> }) {
   if (!previewIsReadOnly()) notFound();
-  const { setup, view } = await searchParams;
+  const { setup, view, report } = await searchParams;
   const weekly = view === 'weekly' || view === 'products';
   const audit = view === 'audit';
   const brands = setup === 'first' ? [] : exampleBrands.map(brand => audit && brand.tier === 'pro' ? {
@@ -58,7 +58,7 @@ export default async function WorkspacePreview({ searchParams }: { searchParams:
             {weekly ? 'Preview with an example brand and simulated weekly reports.' : 'Preview with example brand data and simulated payments.'}
           </p>
           {weekly ? <ProductHubPage /> : <BrandWorkspacePanel>
-            {view === 'audit' && <div className="mx-auto max-w-5xl px-4 py-8 sm:px-8"><AuditMarketPreview /></div>}
+            {view === 'audit' && <div className="mx-auto max-w-5xl px-4 py-8 sm:px-8"><AuditMarketPreview showReport={report === 'sample'} /></div>}
           </BrandWorkspacePanel>}
         </main>
       </div>

@@ -1,11 +1,18 @@
+import type { AuditFit, AuditReason, AuditReviewGroup, TrafficCheck, UnitPrice } from '../lib/audit-insights';
 import type { ChannelSourceResult, LocalCompetitor } from '../lib/channel-report-evidence';
 import type { ChannelSelection } from '../lib/channel-selection';
 import type { AuditTargetBasis, ProfitScenario, QuickAuditFocus } from '../lib/quick-audit';
 import type { WeeklyObservation } from '../lib/weekly-competition';
 
 export type AuditChannelOffer = Pick<WeeklyObservation,'name' | 'url' | 'price' | 'currency' | 'availability' | 'rating' |
-  'reviewCount' | 'reviewCountKind' | 'feedback' | 'demand' | 'promotions' | 'marketplacePricing' | 'netContent'> & {
+  'reviewCount' | 'reviewCountKind' | 'feedback' | 'demand' | 'promotions' | 'marketplacePricing' | 'netContent' | 'collectedAt' | 'auditContent' | 'listingTraffic' | 'brand'> & {
     role: 'own' | 'rival' | 'context';
+    fit?: AuditFit;
+    reason?: AuditReason;
+    relatedTo?: string;
+    unitPrice?: UnitPrice;
+    verifiedDemand?: NonNullable<WeeklyObservation['demand']>;
+
   };
 export type AuditChannelSection = Pick<ChannelSourceResult,'channel' | 'fields' | 'status'> & {
   label: string;
@@ -13,6 +20,8 @@ export type AuditChannelSection = Pick<ChannelSourceResult,'channel' | 'fields' 
   places: LocalCompetitor[];
   issues: ('request-failed' | 'budget' | 'no-match' | 'unverified')[];
   profit?: ProfitScenario;
+  traffic?: TrafficCheck[];
+  contentCoverage?: { checked: number; verified: number; budget?: boolean; requestFailed?: boolean };
 };
 export type QuickAuditDetails = {
   focus: QuickAuditFocus;
@@ -25,6 +34,10 @@ export type QuickAuditDetails = {
   comparisons: { name:string; offers: {channel:string; offer:AuditChannelOffer}[] }[];
   productCost?: number | null;
   reservedUsd: number;
+  insights?: {
+    terms: string[];
+    reviews: { product: AuditReviewGroup; rivals: AuditReviewGroup; category: AuditReviewGroup };
+  };
 };
 
 export interface AuditReportData {

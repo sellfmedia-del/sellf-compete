@@ -150,10 +150,10 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
       <div className="flex flex-col md:flex-row justify-between items-end gap-4 mb-10">
         <div>
           {/* MÜDAHALE: Ürün ismi varsa gösterir yoksa fallback metne düşer */}
-          <p className="text-orange-500 text-[10px] font-black uppercase tracking-[0.4em] mb-2 truncate max-w-xl">
-            {data.product_name ? `ASSET: ${data.product_name}` : 'Audit Analysis Complete'}
+          <p className="text-orange-400 text-xs font-semibold mb-2">
+            {data.product_name ? data.product_name : 'Audit Analysis Complete'}
           </p>
-          <h2 className="text-4xl font-black tracking-tighter uppercase italic">Market <span className="text-white/20">Intelligence</span> Report</h2>
+          <h2 className="text-3xl font-bold tracking-tight">{data.quickAudit ? 'Quick Audit report' : 'Market Intelligence Report'}</h2>
           {market && <p className="mt-2 text-sm text-zinc-300">Target market: {market.label}</p>}
         </div>
         <div className="text-right text-[10px] font-bold uppercase tracking-widest text-zinc-600">

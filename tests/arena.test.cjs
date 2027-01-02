@@ -562,3 +562,61 @@ test('Quick Audit rejects an overspend or an incomplete competition report and r
   assert.equal((await request()).status,200);
   assert.equal(db.profile.credits,1);
 });
+
+test('Quick Audit uses a relevant rank and counts marketplace duplicates only once', () => {
+  const { auditDemand, auditTarget } = require('../src/lib/audit-insights.ts');
+  const { quickAuditDetails } = require('../src/lib/quick-audit-report.ts');
+  const marketUrl = 'https://www.amazon.com.tr/dp/B000000001';
+  const broadRank = {kind:'rank',metric:'bestselling',scope:'Gıda Ürünleri',position:82,
+    url:'https://www.amazon.com.tr/gp/bestsellers/grocery/ref=pd_test'};
+  const wrongRank = {kind:'rank',metric:'bestselling',scope:'Sirkeler',position:2,url:marketUrl};
+  const direct = {url:'https://www.trendyol.com/another/extract-p-123',name:'Karadut Özü 500 g',brand:'Another',currency:'TRY',
+    price:410,netContent:{amount:500,unit:'g'},rating:4.5,reviewCount:8,promotions:[],availability:'in stock',themes:[],
+    demand:[{kind:'rank',metric:'bestselling',scope:'gurme ve organik urunler · Best-selling sort',position:12,
+      url:'https://www.trendyol.com/gurme-ve-organik-urunler-x-c103996?sst=BEST_SELLER'}]};
+  const wrong = {...direct,url:marketUrl,brand:'Different',demand:[broadRank,wrongRank]};
+  const own = {...wrong,brand:'Owner',url:'https://www.amazon.com.tr/dp/B000000002',demand:[broadRank]};
+  assert.equal(auditDemand(wrong,auditTarget(['karadut','ozu'],[own])).length,0);
+  assert.equal(auditDemand(direct,auditTarget(['karadut','ozu'])).length,1);
+  const repeat = {...wrong,brand:'Another',url:'https://www.amazon.com.tr/dp/B000000003'};
+  const selection={market:'TR',channels:['trendyol','amazon.com.tr'],locations:[]};
+  const report=quickAuditDetails(selection,'competition','TRY',.05,{selection,locations:[],sources:[],auditOffers:[wrong,repeat]},
+    [direct],[own],undefined,undefined,{terms:['karadut','ozu'],traffic:[],contentBudget:false,contentReadFailed:false});
+  assert.equal(report.distinctRivals,1);
+  assert.equal(report.channels[1].offers.find(item=>item.url===wrong.url).reason,'category-mismatch');
+  assert.equal(report.channels[1].offers.find(item=>item.url===repeat.url).fit,'repeat');
+});
+
+test('Quick Audit calculates a standard unit price only from known comparable package quantities', () => {
+  const { auditUnitPrice } = require('../src/lib/audit-insights.ts');
+  assert.deepEqual(auditUnitPrice({name:'Karadut Özü 500 g',price:100,marketplacePricing:{standard:120,app:100}}),
+    {amount:240,unit:'kg',basis:'standard',packSize:500});
+  assert.equal(auditUnitPrice({name:'Karadut Özü 2 × 500 ml',price:100}).amount,100);
+  assert.equal(auditUnitPrice({name:'Karadut Özü 500 g + 300 ml',price:100}),undefined);
+  assert.equal(auditUnitPrice({name:'Karadut Özü 2 paket 500 g',price:100}),undefined);
+});
+
+test('Quick Audit reports dated domain estimates separately from exact product-page traffic', () => {
+  const { readAuditTraffic } = require('../src/lib/quick-audit-sources.ts');
+  const { auditListingTraffic } = require('../src/lib/audit-product-content.ts');
+  const now=new Date('2027-01-02T09:07:00Z');
+  const row={domain:'example.com',status:'ok',dataCapturedAt:now.toISOString(),monthlyVisits:[
+    {date:'2026-10-01',visits:300}, {date:'2026-11-01',visits:200}, {date:'2027-01-01',visits:90},
+  ]};
+  const checks=readAuditTraffic(['example.com','other.com'],[row,{domain:'other.com',status:'no_data'}],now);
+  assert.equal(checks[0].estimate.month,'2026-11');
+  assert.equal(checks[0].estimate.visits,200);
+  assert.equal(checks[1].status,'unverified');
+  assert.equal(auditListingTraffic({favoriteCountText:'3.000'},'https://example.com/p',now.toISOString()),undefined);
+  assert.equal(auditListingTraffic({viewCountText:'Son 7 günde 1.000 kez görüntülendi'},'https://example.com/p',now.toISOString()).views,1000);
+});
+
+test('Quick Audit review excerpts are sourced, deduplicated and omit account contact details', () => {
+  const { feedbackFromReviews } = require('../src/lib/competition-evidence.ts');
+  const review={text:'Şişe kargo kutusuna sızdırmış, ambalaj ıslaktı. email@example.com',rating:2};
+  const feedback=feedbackFromReviews([review,review,{text:'Lezzetini ve kıvamını beğendim.',rating:5}],true);
+  assert.equal(feedback.sampled,2);
+  assert.equal(feedback.examples.find(item=>item.rating===2).topic,'Leakage');
+  assert.ok(feedback.examples.every(item=>!item.text.includes('@')));
+  assert.equal(feedbackFromReviews([review]).examples,undefined);
+});

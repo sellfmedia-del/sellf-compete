@@ -44,7 +44,7 @@ type ReviewSample = { text?: unknown; stars?: unknown };
 type ReviewPage = { url?: string; finalUrl?: string; title?: string; sort?: string; favorable?: ReviewSample[];
   critical?: ReviewSample[]; '#error'?: boolean; '#debug'?: { statusCode?: number } };
 
-export function parseN11ReviewSamples(rows: unknown[], product: Pick<WeeklyObservation,'name'|'url'>) {
+export function parseN11ReviewSamples(rows: unknown[], product: Pick<WeeklyObservation,'name'|'url'>, audit = false) {
   const expected = n11ReviewPage(product.url);
   const titleKey = (title: string) => normalizedText(title).replace(/[^a-z0-9]/g,'');
   const pages = rows.filter((row): row is ReviewPage => !!row && typeof row === 'object');
@@ -58,7 +58,7 @@ export function parseN11ReviewSamples(rows: unknown[], product: Pick<WeeklyObser
       Number.isInteger(item.stars) && (low ? item.stars >= 1 && item.stars <= 2 : item.stars >= 4 && item.stars <= 5)
       ? [{ text:item.text.slice(0,600),rating:item.stars }] : []);
   const critical = normalizedText(page.sort ?? '').trim() === 'olumsuz yorumlar' ? polarity(page.critical,true) : [];
-  const feedback = feedbackFromReviews([...polarity(page.favorable,false),...critical]);
+  const feedback = feedbackFromReviews([...polarity(page.favorable,false),...critical],audit);
   return { result:'read' as const, feedback:{...feedback,...(feedback.negative ? {focusedLowRatings:true} : {})} };
 }
 
@@ -72,8 +72,8 @@ export async function sampleN11ReviewPage(url: string, budget: ReportBudget, sig
   },reviewSampleReservation,budget,signal,22,1024);
 }
 
-export function attachN11ReviewPage(offer: WeeklyObservation, rows: unknown[], status: SourceAttempt['status'], attempts: SourceAttempt[]) {
-  const parsed = status === 'verified' ? parseN11ReviewSamples(rows,offer) : undefined;
+export function attachN11ReviewPage(offer: WeeklyObservation, rows: unknown[], status: SourceAttempt['status'], attempts: SourceAttempt[], audit = false) {
+  const parsed = status === 'verified' ? parseN11ReviewSamples(rows,offer,audit) : undefined;
   for (const [field,count] of [['positive-reviews',parsed?.feedback?.positive],['critical-reviews',parsed?.feedback?.negative]] as const) {
     attempts.push({source:'n11 · exact publisher review page',fields:[field],rows:rows.length,offers:count ? 1 : 0,
       status:count ? 'verified' : parsed?.result === 'read' ? 'empty' : parsed?.result ?? status});

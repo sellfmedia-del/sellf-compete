@@ -1,7 +1,8 @@
+import { auditDemand, auditFit, auditReviewGroup, auditTarget, auditUnitPrice, type TrafficCheck } from './audit-insights';
 import { canonicalUrl } from './arena-data';
 import { channelOptions, type ChannelSelection } from './channel-selection';
 import { sameRivalOffer, type ChannelReportEvidence, type ChannelSourceResult } from './channel-report-evidence';
-import { hasMarketEvidence, productChannel } from './competition-evidence';
+import { combineFeedback, hasComparableProductName, hasMarketEvidence, normalizedText, productChannel, sameVariant } from './competition-evidence';
 import { profitScenario, type ProfitInput, type QuickAuditFocus } from './quick-audit';
 import type { WeeklyObservation } from './weekly-competition';
 import type { AuditChannelOffer, AuditChannelSection, QuickAuditDetails } from '../types/audit';
@@ -11,9 +12,18 @@ function offerChannel(item: WeeklyObservation) {
 }
 
 function showOffer(item: WeeklyObservation, role: AuditChannelOffer['role']): AuditChannelOffer {
-  const {name,url,price,currency,availability,rating,reviewCount,reviewCountKind,feedback,demand,promotions,marketplacePricing,netContent} = item;
-  return {name,url,price,currency,availability,rating,reviewCount,reviewCountKind,feedback,demand,promotions,marketplacePricing,netContent,role};
+  const {name,url,price,currency,availability,rating,reviewCount,reviewCountKind,feedback,demand,promotions,marketplacePricing,
+    netContent,collectedAt,auditContent,listingTraffic,brand} = item;
+  return {name,url,price,currency,availability,rating,reviewCount,reviewCountKind,feedback,demand,promotions,marketplacePricing,netContent,
+    collectedAt,auditContent,listingTraffic,brand,role};
 }
+
+type AuditEvidence = {
+  terms: string[];
+  traffic: TrafficCheck[];
+  contentBudget: boolean;
+  contentReadFailed: boolean;
+};
 
 function channelIssues(source: ChannelSourceResult | undefined): AuditChannelSection['issues'] {
   const attempts = source?.attempts ?? [];
@@ -27,7 +37,7 @@ function channelIssues(source: ChannelSourceResult | undefined): AuditChannelSec
 
 export function quickAuditDetails(selection: ChannelSelection, focus: QuickAuditFocus, currency: string, reservedUsd: number,
   evidence?: ChannelReportEvidence, rivals: WeeklyObservation[] = [], own: WeeklyObservation[] = [], sku?: string,
-  profit?: ProfitInput): QuickAuditDetails {
+  profit?: ProfitInput, analysis?: AuditEvidence): QuickAuditDetails {
   const options = channelOptions(selection.market);
   const labels = new Map([...options.online,...options.offline].map(item => [item.id,item.label]));
   const ownUrls = new Set(own.map(item => canonicalUrl(item.url)));
@@ -38,17 +48,53 @@ export function quickAuditDetails(selection: ChannelSelection, focus: QuickAudit
   }
   const rivalFor = (item: WeeklyObservation) => rivals.find(rival => canonicalUrl(rival.url) === canonicalUrl(item.url) ||
     (offerChannel(rival) !== offerChannel(item) && sameRivalOffer(rival,item)));
+  const ownReference = own.find(item => item.brand);
+  const ownBrand = ownReference?.brand;
+  const verifiedOwn = [...own];
+  if (analysis && ownReference && ownBrand) {
+    for (const [key,item] of observations) {
+      if (!ownUrls.has(key) && sameVariant(ownReference,item,analysis.terms,ownBrand)) {
+        ownUrls.add(key);
+        verifiedOwn.push(item);
+      }
+    }
+  }
+  const scope = analysis ? auditTarget(analysis.terms,verifiedOwn) : undefined;
+  const primary = new Set(rivals.map(item => canonicalUrl(item.url)));
   const channels = selection.channels.map(channel => {
     const source = evidence?.sources.find(item => item.channel === channel);
     const channelOffers = [...observations.values()].filter(item => offerChannel(item) === channel && (!item.currency || item.currency === currency) &&
       (item.price !== null || item.rating !== null || !!item.availability || !!item.promotions?.length || !!item.feedback?.sampled || hasMarketEvidence(item)));
     const offers = channelOffers.map(item => {
-      const isOwn = ownUrls.has(canonicalUrl(item.url));
+      const key = canonicalUrl(item.url);
+      const isOwn = ownUrls.has(key);
       const rival = rivalFor(item);
-      const verified = !!rival && hasMarketEvidence(item);
-      return {offer:showOffer(item,isOwn ? 'own' : verified ? 'rival' : 'context'),priority:isOwn ? 3 : verified ? 2 : rival ? 1 : 0};
+      const verified = scope ? primary.has(key) : !!rival && hasMarketEvidence(item);
+      const offer = showOffer(item,isOwn ? 'own' : verified ? 'rival' : 'context');
+      if (scope) {
+        offer.unitPrice = auditUnitPrice(item);
+        offer.verifiedDemand = auditDemand(item,scope);
+        if (!isOwn) {
+          const assessment = auditFit(item,scope);
+          const duplicate = !verified && !!rival;
+          const sameBrand = ownBrand && normalizedText(item.brand ?? '') === normalizedText(ownBrand);
+          offer.fit = verified ? 'direct' : duplicate ? 'repeat' : sameBrand || assessment.fit === 'direct' ? 'related' : assessment.fit;
+          offer.reason = verified ? assessment.reason : duplicate ? 'same-offer' : sameBrand ? 'identity-unverified' :
+            assessment.fit === 'direct' ? (!item.feedback?.sampled || item.price === null || !item.availability ||
+              item.rating === null || item.reviewCount === null || !item.promotions ? 'incomplete' : 'selection-limit') : assessment.reason;
+          if (duplicate) offer.relatedTo = rival.name;
+        }
+      }
+      return {offer,priority:isOwn ? 5 : verified ? 4 : rival ? 3 : offer.fit === 'near' ? 2 : 1};
     }).sort((left,right) => right.priority-left.priority).slice(0,12).map(item => item.offer);
+    const contentOffers = offers.filter(item => item.role !== 'context');
+    const channelDomains = new Set(offers.map(item => new URL(item.url).hostname.toLowerCase().replace(/^www\./,'')));
+    const traffic = analysis?.traffic.filter(item => channelDomains.has(item.domain));
     return {channel,label:labels.get(channel) ?? channel,status:source?.status ?? 'unavailable' as const,fields:source?.fields,
+      ...(analysis ? {traffic,contentCoverage:{checked:contentOffers.length,
+        verified:contentOffers.filter(offer => !!offer.auditContent).length,
+        ...(channel === 'trendyol' && analysis.contentBudget ? {budget:true} : {}),
+        ...(channel === 'trendyol' && analysis.contentReadFailed ? {requestFailed:true} : {})}} : {}),
       offers,places:(evidence?.locations ?? []).filter(place => place.sourceChannel === channel).slice(0,12),
       issues:profit ? [] : channelIssues(source),...(profit ? {profit:profitScenario(profit,channel)} : {})};
   });
@@ -70,5 +116,17 @@ export function quickAuditDetails(selection: ChannelSelection, focus: QuickAudit
     return offer ? [{channel:channel.label,offer}] : [];
   });
   if (ownOnChannels.length > 1) comparisons.unshift({name:ownOnChannels[0].offer.name,offers:ownOnChannels});
-  return {selection,focus,currency,sku,distinctRivals:rivals.length,channels,comparisons,reservedUsd,...(profit ? {productCost:profit.productCost} : {})};
+  const productReviews = [...verifiedOwn].filter(item => item.feedback?.sampled).sort((a,b) => (b.feedback?.sampled ?? 0)-(a.feedback?.sampled ?? 0)).slice(0,1);
+  const categoryPool = new Map<string,WeeklyObservation>();
+  if (scope) for (const item of [...rivals,...observations.values()]) {
+    const key = canonicalUrl(item.url);
+    if (ownUrls.has(key) || (ownBrand && normalizedText(item.brand ?? '') === normalizedText(ownBrand)) ||
+      !item.feedback?.sampled || !hasComparableProductName(item.name,scope.terms)) continue;
+    const duplicate = [...categoryPool.values()].find(other => canonicalUrl(other.url) === key || sameRivalOffer(other,item));
+    if (!duplicate) categoryPool.set(key,item);
+  }
+  const category = [...categoryPool.values()];
+  const insights = analysis ? {terms:analysis.terms,reviews:{product:auditReviewGroup(productReviews,combineFeedback(productReviews)),
+    rivals:auditReviewGroup(rivals,combineFeedback(rivals)),category:auditReviewGroup(category,combineFeedback(category))}} : undefined;
+  return {selection,focus,currency,sku,insights,distinctRivals:rivals.length,channels,comparisons,reservedUsd,...(profit ? {productCost:profit.productCost} : {})};
 }

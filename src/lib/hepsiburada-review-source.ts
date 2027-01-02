@@ -267,7 +267,7 @@ function uniqueListings(links: string[]) {
 
 export async function collectHepsiburadaReviewBatch(links: string[], budget: ReportBudget,
   signal: AbortSignal, db: SupabaseClient | undefined = reviewDb(), authorizeBatch?: (cents: number) => Promise<SourceAttempt['status'] | null>,
-  rankUrl?: string):
+  rankUrl?: string, audit = false):
   Promise<SharedHepsiburadaRead> {
   const weekly = !!authorizeBatch;
   const observedAt = new Date();
@@ -325,7 +325,7 @@ export async function collectHepsiburadaReviewBatch(links: string[], budget: Rep
       const requested = ranked.find(target => canonicalUrl(target.url) === canonicalUrl(row?.url));
       return requested ? readHepsiburadaReviews(row,requested.url) : [];
     });
-    const sample = feedbackFromReviews(reviews);
+    const sample = feedbackFromReviews(reviews,audit);
     if (sample.sampled) freshlyRead.set(canonicalUrl(link),{
       reviewUrl:url.href,observedAt:observedAt.toISOString(),
       feedback:{ ...sample, ...(sample.negative ? { focusedLowRatings:true } : {}) },
@@ -333,20 +333,27 @@ export async function collectHepsiburadaReviewBatch(links: string[], budget: Rep
   }
   if (targets.length) attempts.push({ source:actor + ' · Hepsiburada publisher reviews',fields:['positive-reviews','critical-reviews'],status:resultStatus(read,freshlyRead.size),
     rows:read.rows.length,offers:freshlyRead.size,...(read.httpStatus ? {httpStatus:read.httpStatus} : {}) });
-  await recordReviews(freshlyRead,db);
+  if (audit) {
+    const aggregate = new Map([...freshlyRead].map(([key,item]) => {
+      const feedback = {...item.feedback};
+      delete feedback.examples;
+      return [key,{...item,feedback}] as const;
+    }));
+    await recordReviews(aggregate,db);
+  } else await recordReviews(freshlyRead,db);
   for (const [key,item] of freshlyRead) evidence.set(key,item);
   return { evidence,attempts,category:rankResult };
 }
 
 export async function enrichHepsiburadaReviews(offers: WeeklyObservation[], links: string[], budget: ReportBudget,
-  signal: AbortSignal, attempts: SourceAttempt[], weekly = false, shared?: Promise<SharedHepsiburadaRead>) {
+  signal: AbortSignal, attempts: SourceAttempt[], weekly = false, shared?: Promise<SharedHepsiburadaRead>, audit = false) {
   const selected = uniqueListings([...links,...offers.filter(item => !item.feedback?.positive || !item.feedback.negative).map(item => item.url)]);
   if (!selected.length) return offers;
   const allowed = new Set(selected.map(canonicalUrl));
   const db = reviewDb();
   const now = new Date();
   const result = weekly ? { evidence:await loadReviews(selected,now,db),attempts:[] } :
-    await collectHepsiburadaReviewBatch(selected,budget,signal,db);
+    await collectHepsiburadaReviewBatch(selected,budget,signal,db,undefined,undefined,audit);
   attempts.push(...result.attempts);
   const pooled = await shared;
   let sharedMatches = 0;
