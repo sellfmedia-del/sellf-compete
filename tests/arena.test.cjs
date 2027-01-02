@@ -678,6 +678,41 @@ test('pricing-focused Quick Audit benchmarks verified like-for-like pricing with
   });
 });
 
+test('Quick Audit spends a limited enrichment budget in the order set by the objective', async t => {
+  const { enrichQuickAudit } = require('../src/lib/quick-audit-sources.ts');
+  const { ReportBudget } = require('../src/lib/report-budget.ts');
+  const previousToken = process.env.APIFY_API_TOKEN;
+  process.env.APIFY_API_TOKEN = 'test-token';
+  t.after(() => {
+    if (previousToken === undefined) delete process.env.APIFY_API_TOKEN;
+    else process.env.APIFY_API_TOKEN = previousToken;
+  });
+  const calls = [];
+  t.mock.method(global, 'fetch', async source => {
+    const url = new URL(source);
+    calls.push({actor:url.pathname.split('/')[3],cap:Number(url.searchParams.get('maxTotalChargeUsd'))});
+    return Response.json([]);
+  });
+  const selection = {market:'TR',channels:['trendyol'],locations:[]};
+  const own = {name:'Karadut Özü 500 ml',url:'https://trendyol.com/p-p-123',brand:'Owner',price:120,currency:'TRY',
+    availability:'in stock',rating:null,reviewCount:null,themes:[]};
+  const observedAt = new Date('2027-01-02T10:00:00Z');
+
+  const visibilityBudget = new ReportBudget(.025);
+  const visibility = await enrichQuickAudit([own],[],[],visibilityBudget,observedAt,'competition',selection,{objective:'visibility'});
+  assert.equal(visibility.contentBudget,true);
+  assert.equal(visibilityBudget.reserved,.025);
+
+  const revenueBudget = new ReportBudget(.025);
+  const revenue = await enrichQuickAudit([own],[],[],revenueBudget,observedAt,'competition',selection,{objective:'revenue'});
+  assert.equal(revenue.traffic[0].status,'budget');
+  assert.equal(revenueBudget.reserved,.009);
+  assert.deepEqual(calls,[
+    {actor:'fetch_cat~similarweb-traffic-scraper',cap:.025},
+    {actor:'scrapersdelight~trendyol-scraper',cap:.009},
+  ]);
+});
+
 test('an eligible Quick Audit rival counts only if it is shown with qualifying demand in a chosen channel', () => {
   const { quickAuditDetails } = require('../src/lib/quick-audit-report.ts');
   const ownUrl='https://trendyol.com/product-p-1';
@@ -742,4 +777,72 @@ test('Quick Audit ranks objective-led evidence, separates assumptions and builds
   assert.equal(sparse.roadmap.firstWeek[0].channel,'hepsiburada');
   assert.match(sparse.roadmap.firstWeek[0].baseline,/doğrulanamadı/);
   assert.match(sparse.roadmap.firstMonth[0].decision,/önceden/);
+});
+
+test('Quick Audit calls out a gap for the selected objective and measures before secondary tests', () => {
+  const {buildAuditDecisionPlan} = require('../src/lib/audit-decisions.ts');
+  const own={name:'Karadut Özü',role:'own',url:'https://www.trendyol.com/karadut-p-100',collectedAt:'2027-01-02T10:00:00Z',
+    auditContent:{url:'https://www.trendyol.com/karadut-p-100',description:'Karadut Özü 670 g',observedAt:'2027-01-02T10:00:00Z',photos:2}};
+  const rival={name:'Rakip karadut özü',role:'rival',url:'https://www.trendyol.com/karadut-p-101',collectedAt:'2027-01-02T10:00:00Z',
+    auditContent:{url:'https://www.trendyol.com/karadut-p-101',ingredients:'Karadut',observedAt:'2027-01-02T10:00:00Z',photos:5}};
+  const selection={market:'TR',channels:['trendyol','hepsiburada'],locations:[]};
+  const details={locale:'tr',focus:'competition',selection,distinctRivals:5,reservedUsd:.25,currency:'TRY',comparisons:[],
+    channels:[
+      {channel:'trendyol',label:'Trendyol',offers:[own,rival],places:[],issues:[]},
+      {channel:'hepsiburada',label:'Hepsiburada',offers:[],places:[],issues:['request-failed']},
+    ]};
+  const plan=buildAuditDecisionPlan(details,{objective:'reviews',priorityChannel:'hepsiburada'},'Karadut Özü');
+  assert.equal(plan.evidenceGap.channel,'hepsiburada');
+  assert.equal(plan.roadmap.firstWeek.length,1);
+  assert.match(plan.roadmap.firstWeek[0].metric,/yorum/);
+  assert.equal(plan.roadmap.firstWeek[0].channel,'hepsiburada');
+  assert.equal(plan.findings[0].title,'İçindekiler bilgisi');
+  assert.equal(plan.findings[0].confidence,'indicative');
+  assert.deepEqual(plan.findings[0].evidence.map(item=>item.url),[own.url,rival.url]);
+  assert.ok(plan.roadmap.firstMonth.some(step=>step.findingId===plan.findings[0].id && /tamamlanınca/.test(step.action)));
+});
+
+test('Quick Audit separates same-named leaderboards and uses rank for visibility and sales for entry', () => {
+  const {buildAuditDecisionPlan} = require('../src/lib/audit-decisions.ts');
+  const category=(id)=>'https://www.amazon.com.tr/gp/bestsellers/grocery/'+id;
+  const listing=(id,board,role='rival',date='2027-01-02T10:00:00Z')=>{
+    const url='https://www.amazon.com.tr/dp/'+id;
+    return {role,name:'Karadut özü '+id,url,collectedAt:date,verifiedDemand:[
+      {kind:'rank',metric:'bestselling',scope:'Meyve Özleri',position:10,url:category(board)},
+      {kind:'sales',units:22,period:'Son 30 gün',atLeast:true,url},
+    ]};
+  };
+  const offers=[
+    listing('B000000000','1','own'),listing('B000000001','1'),listing('B000000002','2'),
+    listing('B000000003','2'),listing('B000000004','1','rival','2027-01-01T10:00:00Z'),
+  ];
+  const selection={market:'TR',channels:['amazon.com.tr'],locations:[]};
+  const details={locale:'tr',focus:'competition',selection,distinctRivals:5,reservedUsd:.25,currency:'TRY',comparisons:[],
+    channels:[{channel:'amazon.com.tr',label:'Amazon Türkiye',offers,places:[],issues:[]}]};
+  const visibility=buildAuditDecisionPlan(details,{objective:'visibility'},'Karadut özü');
+  const rank=visibility.findings[0];
+  assert.equal(rank.title,'Yayımlanan kategori sırası');
+  assert.equal(rank.evidence.length,2);
+  assert.equal(new Set(rank.evidence.map(item=>item.url)).size,1);
+  assert.equal(new Set(rank.evidence.map(item=>item.observedAt)).size,1);
+  assert.equal(visibility.evidenceGap,undefined);
+  const entry=buildAuditDecisionPlan(details,{objective:'market-entry'},'Karadut özü');
+  assert.equal(entry.findings[0].title,'Yayımlanan satış kanıtı');
+  assert.equal(entry.findings[0].evidence.length,4);
+  assert.doesNotMatch(entry.roadmap.firstWeek[0].metric,/kategori sırası/);
+});
+
+test('Quick Audit keeps public branch reviews separate from the product hypothesis', () => {
+  const {buildAuditDecisionPlan} = require('../src/lib/audit-decisions.ts');
+  const selection={market:'TR',channels:['physical-store'],locations:['İstanbul']};
+  const details={locale:'tr',focus:'reviews',selection,distinctRivals:0,reservedUsd:.03,currency:'TRY',comparisons:[],
+    channels:[{channel:'physical-store',label:'Brand store',offers:[],issues:[],places:[
+      {name:'Resmî şube',url:'https://merchant.example/stores/besiktas',observedAt:'2027-01-02T10:00:00Z',relationshipVerified:true,
+        feedback:{sampled:12,positive:6,negative:3,topics:[{topic:'Packaging',negative:2,positive:0}]}},
+    ]}]};
+  const plan=buildAuditDecisionPlan(details,{objective:'reviews'},'Karadut özü');
+  assert.equal(plan.findings[0].product,'Doğrulanmış şubeler');
+  assert.match(plan.findings[0].interpretation,/ürün özelinde bir sorun olduğunu doğrulamıyor/);
+  assert.match(plan.roadmap.firstWeek[0].action,/şube/);
+  assert.match(plan.roadmap.firstMonth[0].metric,/şube yorumlarında/);
 });

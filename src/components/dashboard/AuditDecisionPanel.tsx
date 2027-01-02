@@ -1,4 +1,7 @@
 import { ChartNoAxesCombined, ListChecks } from 'lucide-react';
+import { auditFieldLabel, auditFieldLine } from './SourceFieldCoverage';
+import type { AuditObjective } from '@/src/lib/audit-objectives';
+import type { SourceField } from '@/src/lib/channel-report-evidence';
 import { AUDIT_OBJECTIVES } from '@/src/lib/audit-objectives';
 import type { AuditDecisionEvidence, AuditRoadmapStep } from '@/src/lib/audit-decisions';
 import type { QuickAuditDetails } from '@/src/types/audit';
@@ -16,6 +19,7 @@ function copy(details: QuickAuditDetails) {
     hypothesis:t('Hypothesis to test','Test edilecek varsayım'),sources:t('Sources','Kaynaklar'),
     metric:t('Metric','Başarı metriği'),baseline:t('Baseline','Başlangıç ölçümü'),decision:t('Decision rule','Karar kuralı'),
     supported:t('Supported observation','Desteklenen gözlem'),indicative:t('Indicative evidence','Sınırlı kanıt'),
+    coverageGap:t('Evidence needed for this objective','Bu amaç için gereken kanıt'),
     noFinding:t('The available evidence supports gathering a baseline for this objective.',
       'Mevcut kanıt, bu amaç için önce başlangıç ölçümü alınmasını destekliyor.'),
   };
@@ -26,10 +30,29 @@ function sourceLine(item: AuditDecisionEvidence, labels: ReturnType<typeof copy>
   return [item.value,date].filter(Boolean).join(' · ');
 }
 
+const objectiveFields: Record<AuditObjective,SourceField[]> = {
+  revenue:['price','promotions'],margin:['price','promotions'],reviews:['positive-reviews','critical-reviews'],
+  visibility:['rank'],'market-entry':['sales','rank','price'],
+};
+
+function objectiveCoverageGap(details: QuickAuditDetails, labels: ReturnType<typeof copy>) {
+  const plan = details.decisionPlan;
+  const gap = plan?.evidenceGap;
+  if (!plan || !gap) return [];
+  const channel = details.channels.find(item => item.channel === gap.channel);
+  const fields = (channel?.fields ?? []).filter(item =>
+    objectiveFields[plan.objective].includes(item.field) && item.status !== 'verified');
+  return [
+    [labels.channel(gap.channel),gap.detail].filter(Boolean).join(' · '),
+    ...fields.map(item => `${auditFieldLabel(item.field,labels.tr)} · ${auditFieldLine(item,labels.tr)}`),
+  ];
+}
+
 export function auditDecisionWordSections(details: QuickAuditDetails) {
   const plan = details.decisionPlan;
   if (!plan) return [];
   const labels = copy(details);
+  const gap = objectiveCoverageGap(details,labels);
   const steps = (items: AuditRoadmapStep[]) => items.flatMap(item => [
     ...(item.findingId ? [plan.findings.find(finding => finding.id === item.findingId)?.title ?? ''].filter(Boolean) : []),
     [labels.channel(item.channel),item.action].filter(Boolean).join(' · '),
@@ -38,6 +61,7 @@ export function auditDecisionWordSections(details: QuickAuditDetails) {
   return [
     {title:labels.objective,lines:[AUDIT_OBJECTIVES[plan.objective][labels.tr ? 'tr' : 'en'],
       ...(plan.priorityChannel ? [`${labels.priority} · ${labels.channel(plan.priorityChannel)}`] : [])]},
+    ...(gap.length ? [{title:labels.coverageGap,lines:gap}] : []),
     {title:labels.findings,lines:plan.findings.length ? plan.findings.flatMap(item => [
       item.title,`${labels.channel(item.channel)} · ${item.product} · ${labels.tr ? 'Pazar' : 'Market'} ${details.selection.market}`,
       item.confidence === 'supported' ? labels.supported : labels.indicative,
@@ -52,12 +76,17 @@ export default function AuditDecisionPanel({details}: {details: QuickAuditDetail
   const plan = details.decisionPlan;
   if (!plan) return null;
   const labels = copy(details);
+  const gap = objectiveCoverageGap(details,labels);
   const phases = [{title:labels.firstWeek, steps:plan.roadmap.firstWeek},{title:labels.firstMonth,steps:plan.roadmap.firstMonth}];
-  return <div className="space-y-5">
+  return <div className="space-y-5" lang={labels.tr ? 'tr' : 'en'}>
     <section className={panel} aria-labelledby="audit-objective-heading">
       <p className="text-sm text-orange-200">{labels.objective}</p>
       <h3 id="audit-objective-heading" className="mt-1 text-2xl font-bold">{AUDIT_OBJECTIVES[plan.objective][labels.tr ? 'tr' : 'en']}</h3>
       {plan.priorityChannel && <p className="mt-2 text-sm text-zinc-300">{labels.priority} · {labels.channel(plan.priorityChannel)}</p>}
+      {!!gap.length && <div className="mt-3 rounded-lg border border-amber-900/70 bg-amber-950/20 p-3 text-sm text-amber-100">
+        <h4 className="font-semibold">{labels.coverageGap}</h4>
+        {gap.map(line => <p className="mt-1" key={line}>{line}</p>)}
+      </div>}
       <h4 className="mb-3 mt-5 flex items-center gap-2 font-semibold"><ChartNoAxesCombined aria-hidden size={18} />{labels.findings}</h4>
       {plan.findings.length ? <div className="grid gap-3 lg:grid-cols-3">{plan.findings.map(item =>
         <article className="min-w-0 space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/50 p-4" key={item.id} id={`audit-finding-${item.id}`}>

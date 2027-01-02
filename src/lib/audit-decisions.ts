@@ -1,3 +1,4 @@
+import { canonicalUrl } from './arena-data';
 import type { AuditChannelOffer, AuditChannelSection, QuickAuditDetails } from '../types/audit';
 import type { AuditObjective, AuditObjectiveSelection } from './audit-objectives';
 import { auditTopicLabels, standalonePriceBands, unitBenchmarks } from './audit-findings';
@@ -34,12 +35,14 @@ export type AuditRoadmapStep = {
 
 export type AuditDecisionPlan = AuditObjectiveSelection & {
   findings: AuditDecisionFinding[];
+  evidenceGap?: { channel: string; detail: string };
   roadmap: { firstWeek: AuditRoadmapStep[]; firstMonth: AuditRoadmapStep[] };
 };
 
 type FindingKind = 'price' | 'reviews' | 'content' | 'demand' | 'profit';
 type Candidate = AuditDecisionFinding & {
   kind: FindingKind;
+  demandBasis?: 'rank' | 'sales';
   test: Omit<AuditRoadmapStep,'action' | 'channel' | 'findingId'> & { start: string; followUp: string };
 };
 type AuditScope = { tr: boolean; t: Translate; product: string; details: QuickAuditDetails; objective: AuditObjective };
@@ -152,17 +155,20 @@ function reviewFinding(channel: AuditChannelSection, {tr,t,product}: AuditScope)
   const total = sample.reduce((sum,offer) => sum+offer.feedback!.sampled,0);
   const ownSample = sample === own;
   const branchSample = sample === branches;
-  const scope = ownSample ? t('your listing','kendi ilanınızdan') : branchSample ?
+  const languageScope = ownSample ? t('your listing','kendi ilanınızdan') : branchSample ?
     t('verified locations','doğrulanmış şubelerden') : t('comparable listings','karşılaştırılabilir ilanlardan');
   const packaging = /packaging|leakage|seals/i.test(key);
   return {
     kind:'reviews',id:`reviews-${channel.channel}`,title:t(`Repeated review theme: ${title}`,`Tekrarlayan yorum konusu: ${title}`),
-    channel:channel.channel,product:ownSample ? own[0].name : product,confidence:'indicative',
-    observation:t(`${count} low-rated reviews mention this theme in a sample of ${total} written reviews from ${scope}.`,
-      `${scope} alınan ${total} yazılı yorum örneğinin ${count} düşük puanlı yorumunda bu konu geçiyor.`),
-    interpretation:t('A recurring issue worth checking. The sample may include deliberately selected low-rated reviews.',
-      'Tekrar eden bu konu kontrol edilmeye değer. Örneklem özellikle düşük puanlı yorumları içerebilir.'),
-    hypothesis:packaging ? t('Improving seals or shipment protection may reduce packaging complaints.',
+    channel:channel.channel,product:branchSample ? t('Verified locations','Doğrulanmış şubeler') : ownSample ? own[0].name : product,confidence:'indicative',
+    observation:t(`${count} low-rated reviews mention this theme in a sample of ${total} written reviews from ${languageScope}.`,
+      `${languageScope} alınan ${total} yazılı yorum örneğinin ${count} düşük puanlı yorumunda bu konu geçiyor.`),
+    interpretation:branchSample ? t('These reviews describe the branch experience. The sample does not establish a product-specific issue.',
+      'Bu yorumlar şube deneyimini anlatıyor. Örneklem, ürün özelinde bir sorun olduğunu doğrulamıyor.') :
+      t('A recurring issue worth checking. The sample may include deliberately selected low-rated reviews.',
+        'Tekrar eden bu konu kontrol edilmeye değer. Örneklem özellikle düşük puanlı yorumları içerebilir.'),
+    hypothesis:branchSample ? t('Addressing the repeated issue at the affected branch may reduce related complaints.',
+      'Tekrarlayan konunun ilgili şubede giderilmesi, bu konudaki şikâyetleri azaltabilir.') : packaging ? t('Improving seals or shipment protection may reduce packaging complaints.',
       'Kapak, mühür veya gönderim korumasını iyileştirmek ambalaj şikâyetlerini azaltabilir.') :
       t('Addressing the cause of this theme in your product or listing may reduce related complaints.',
         'Bu konunun nedenini ürününüzde veya ilanınızda gidermek ilgili şikâyetleri azaltabilir.'),
@@ -170,7 +176,17 @@ function reviewFinding(channel: AuditChannelSection, {tr,t,product}: AuditScope)
       `${offer.feedback!.topics.find(item => item.topic === key)!.negative} low-rated mentions across ${offer.feedback!.sampled} sampled reviews`,
       `${offer.feedback!.sampled} yorum örneğinde ${offer.feedback!.topics.find(item => item.topic === key)!.negative} düşük puanlı değinme`
     ))),
-    test:{
+    test:branchSample ? {
+      start:t('Check recent branch reviews and complaints to confirm one recurring service issue, then test one change at the affected branch.',
+        'Son şube yorumlarını ve şikâyetlerini inceleyerek tekrar eden bir hizmet sorununu doğrulayın. İlgili şubede tek bir değişikliği test edin.'),
+      followUp:t('Compare equivalent periods using new written reviews for the same branch.',
+        'Aynı şubenin yeni yazılı yorumlarıyla eşdeğer dönemleri karşılaştırın.'),
+      metric:t(`Share of new branch reviews mentioning ${title.toLowerCase()}`,`Yeni şube yorumlarında “${title}” konusunun oranı`),
+      baseline:t('Record consecutive written reviews for this branch before changing its service.',
+        'Hizmeti değiştirmeden önce bu şubenin ardışık yazılı yorumlarını kaydedin.'),
+      decision:t('Keep the change if the share of related complaints falls in comparable review samples.',
+        'Karşılaştırılabilir yorum örneklerinde ilgili şikâyetlerin payı düşerse değişikliği sürdürün.'),
+    } : {
       start:packaging ? t('Review your own orders for the same complaint, then trial one seal or packing change on a small batch.',
         'Kendi siparişlerinizde aynı şikâyeti kontrol edin ve küçük bir partide tek bir kapak veya ambalaj değişikliğini deneyin.') :
         t('Read recent reviews and returns on your own listing, then fix one repeated cause in a small batch or listing change.',
@@ -186,21 +202,27 @@ function reviewFinding(channel: AuditChannelSection, {tr,t,product}: AuditScope)
   };
 }
 
-function demandFinding(channel: AuditChannelSection, {t,product}: AuditScope): Candidate | undefined {
+function demandFinding(channel: AuditChannelSection, {t,product,objective}: AuditScope): Candidate | undefined {
   type Signal = NonNullable<AuditChannelOffer['verifiedDemand']>[number];
   const byScope = new Map<string,{offer:AuditChannelOffer; signal:Signal}[]>();
   for (const offer of channel.offers) {
     if (offer.role !== 'own' && offer.role !== 'rival') continue;
     for (const signal of offer.verifiedDemand ?? []) {
       if (signal.kind === 'rank' && signal.metric !== 'bestselling') continue;
-      const scope = signal.kind === 'rank' ? `rank:${signal.scope}` : `sales:${signal.period}`;
-      const group = byScope.get(scope) ?? [];
+      const sourceKey = canonicalUrl(signal.url);
+      const listingKey = canonicalUrl(offer.url);
+      const scope = signal.kind === 'rank' ? `rank:${signal.scope}:${sourceKey === listingKey ? 'listing' : sourceKey}` : `sales:${signal.period}`;
+      const day = offer.collectedAt?.slice(0,10) ?? '';
+      const key = `${scope}|${day}`;
+      const group = byScope.get(key) ?? [];
       if (!group.some(item => item.offer.url === offer.url)) group.push({offer,signal});
-      byScope.set(scope,group);
+      byScope.set(key,group);
     }
   }
+  const desired = objective === 'visibility' ? 'rank' : objective === 'market-entry' ? 'sales' : undefined;
   const [group] = [...byScope.values()].filter(items => items.some(item => item.offer.role === 'rival'))
-    .sort((a,b) => b.length-a.length || Number(b.some(item => item.offer.role === 'own'))-Number(a.some(item => item.offer.role === 'own')));
+    .sort((a,b) => Number(b[0].signal.kind === desired)-Number(a[0].signal.kind === desired) ||
+      b.length-a.length || Number(b.some(item => item.offer.role === 'own'))-Number(a.some(item => item.offer.role === 'own')));
   if (!group?.length) return undefined;
   const first = group[0].signal;
   const rank = first.kind === 'rank';
@@ -209,7 +231,7 @@ function demandFinding(channel: AuditChannelSection, {t,product}: AuditScope): C
     `${signal.units}${signal.atLeast ? '+' : ''} ${t('units','adet')} · ${signal.period}`;
   const own = group.find(item => item.offer.role === 'own');
   return {
-    kind:'demand',id:`demand-${channel.channel}`,title:rank ? t('Published category rank','Yayımlanan kategori sırası') : t('Published sales evidence','Yayımlanan satış kanıtı'),
+    kind:'demand',demandBasis:first.kind,id:`demand-${channel.channel}`,title:rank ? t('Published category rank','Yayımlanan kategori sırası') : t('Published sales evidence','Yayımlanan satış kanıtı'),
     channel:channel.channel,product:own?.offer.name ?? product,confidence:group.length >= 3 ? 'supported' : 'indicative',
     observation:t(
       `${group.length} comparable listings have publisher evidence for ${scope}.${own ? ` Your listing: ${label(own.signal)}.` : ''}`,
@@ -223,11 +245,14 @@ function demandFinding(channel: AuditChannelSection, {t,product}: AuditScope): C
       'Kategoriyle daha uyumlu bir ilan veya hedefli bir pilot, bu kanalda görünürlüğü artırabilir ya da talebi sınayabilir.'),
     evidence:group.map(({offer,signal}) => evidence(offer,label(signal),signal.url)),
     test:{
-      start:t('Inspect the cited listings in the same category. Record your listing impressions and published position, then choose one listing change or a small launch test.',
-        'Aynı kategorideki kaynak ilanları inceleyin. İlan gösterimlerinizi ve yayımlanan sırayı kaydedip tek bir ilan değişikliği veya küçük bir lansman testi seçin.'),
+      start:rank ? t('Inspect the cited listings in the same category. Record your listing impressions and published position, then choose one listing change or a small launch test.',
+        'Aynı kategorideki kaynak ilanları inceleyin. İlan gösterimlerinizi ve yayımlanan sırayı kaydedip tek bir ilan değişikliği veya küçük bir lansman testi seçin.') :
+        t('Record your own orders and listing visits over a fixed period, then choose one offer change or a small launch test.',
+          'Sabit bir dönemde kendi siparişlerinizi ve ilan ziyaretlerinizi kaydedip tek bir teklif değişikliği veya küçük bir lansman testi seçin.'),
       followUp:t('Review the same category and listing at a comparable time and compare your impressions and orders across equivalent periods.',
         'Aynı kategori ve ilanı karşılaştırılabilir zamanda yeniden kontrol edin. Eşdeğer dönemlerde gösterim ve siparişleri karşılaştırın.'),
-      metric:t('Listing impressions and orders, with published category rank as context','İlan gösterimleri ve siparişler, bağlam için yayımlanan kategori sırası'),
+      metric:rank ? t('Listing impressions and orders, with published category rank as context','İlan gösterimleri ve siparişler, bağlam için yayımlanan kategori sırası') :
+        t('Orders and listing visits in equivalent periods','Eşdeğer dönemlerde sipariş ve ilan ziyaretleri'),
       baseline:own ? label(own.signal) : t('Record the listing baseline before the test. Competitor evidence is shown above.',
         'Testten önce ilanınıza ait başlangıç ölçümünü kaydedin. Rakip kanıtları yukarıda.'),
       decision:t('Continue if impressions and orders improve together within the pilot budget. If only rank changes, collect another comparable observation.',
@@ -237,6 +262,34 @@ function demandFinding(channel: AuditChannelSection, {t,product}: AuditScope): C
 }
 
 function contentFinding(channel: AuditChannelSection, {t,product}: AuditScope): Candidate | undefined {
+  const ownCopy = channel.offers.find(offer => offer.role === 'own' && offer.auditContent?.description);
+  const rivalCopy = channel.offers.find(offer => offer.role === 'rival' && offer.auditContent?.ingredients);
+  if (ownCopy?.auditContent && rivalCopy?.auditContent && !ownCopy.auditContent.ingredients) return {
+    kind:'content',id:`content-${channel.channel}`,title:t('Ingredients information','İçindekiler bilgisi'),
+    channel:channel.channel,product:ownCopy.name || product,confidence:'indicative',
+    observation:t(`${rivalCopy.name} lists ingredients. The collected listing copy for ${ownCopy.name} did not expose that field.`,
+      `${rivalCopy.name} içindekiler bilgisini yayımlıyor. ${ownCopy.name} için okunan ilan metninde bu alan doğrulanamadı.`),
+    interpretation:t('Check the live listing to confirm how easy it is for buyers to find this information.',
+      'Alıcıların bu bilgiyi ne kadar kolay bulabildiğini canlı ilanda kontrol edin.'),
+    hypothesis:t('Making the verified ingredients easier to find may answer recurring buyer questions.',
+      'Doğrulanmış içindekiler bilgisini daha görünür sunmak tekrarlanan müşteri sorularını azaltabilir.'),
+    evidence:[
+      evidence(ownCopy,t('Ingredients field not verified in the sampled copy','Örneklenen metinde içindekiler alanı doğrulanamadı'),
+        ownCopy.auditContent.url,ownCopy.auditContent.observedAt),
+      evidence(rivalCopy,rivalCopy.auditContent.ingredients!,rivalCopy.auditContent.url,rivalCopy.auditContent.observedAt),
+    ],
+    test:{
+      start:t('Check the live product page and confirm the ingredient list against your product information. Record conversion before testing one placement change.',
+        'Canlı ürün sayfasını kontrol edip içindekileri ürün bilgilerinizle doğrulayın. Tek bir yerleşim değişikliğini test etmeden önce dönüşümü kaydedin.'),
+      followUp:t('Compare conversion and ingredient questions across equivalent periods.',
+        'Eşdeğer dönemlerde dönüşümü ve içindekilerle ilgili soru sayısını karşılaştırın.'),
+      metric:t('Listing conversion and ingredient questions','İlan dönüşümü ve içindekilerle ilgili sorular'),
+      baseline:t('Record current conversion and relevant questions on your listing before the change.',
+        'Değişiklikten önce ilanınızdaki mevcut dönüşümü ve ilgili soruları kaydedin.'),
+      decision:t('Keep the placement if buyers ask fewer related questions and conversion holds or improves.',
+        'İlgili sorular azalır ve dönüşüm korunur veya iyileşirse yerleşimi sürdürün.'),
+    },
+  };
   const own = channel.offers.find(offer => offer.role === 'own' && (offer.auditContent?.photos ?? 0) > 0);
   const ownPhotos = own?.auditContent?.photos ?? 0;
   const rival = channel.offers.find(offer => offer.role === 'rival' && (offer.auditContent?.photos ?? 0) >= ownPhotos+2);
@@ -336,11 +389,34 @@ export function buildAuditDecisionPlan(details: QuickAuditDetails, choice: Audit
   const selected = [...distinct.values()].slice(0,3);
   const findings = selected.map(({id,title,channel,product,observation,interpretation,hypothesis,confidence,evidence}) =>
     ({id,title,channel,product,observation,interpretation,hypothesis,confidence,evidence}));
-  const steps = (phase: 'start' | 'followUp') => selected.map(item => ({
-    findingId:item.id,channel:item.channel,action:item.test[phase],metric:item.test.metric,
-    baseline:item.test.baseline,decision:item.test.decision,
-  }));
-  const roadmap = selected.length ? {firstWeek:steps('start'),firstMonth:steps('followUp')} :
-    baselineRoadmap(choice,choice.priorityChannel ?? details.channels[0]?.channel ?? '',t);
-  return {...choice,findings,roadmap};
+  const supportsObjective = (item: Candidate) => {
+    switch (choice.objective) {
+      case 'revenue': return item.kind === 'price' || item.kind === 'content';
+      case 'margin': return item.kind === 'profit' || item.kind === 'price';
+      case 'reviews': return item.kind === 'reviews';
+      case 'visibility': return item.demandBasis === 'rank';
+      case 'market-entry': return item.kind === 'demand' || item.kind === 'price';
+    }
+  };
+  const hasObjectiveEvidence = selected.some(item => supportsObjective(item) &&
+    (!choice.priorityChannel || choice.priorityChannel === item.channel));
+  const channel = choice.priorityChannel ?? selected[0]?.channel ?? details.channels[0]?.channel ?? '';
+  const baseline = baselineRoadmap(choice,channel,t);
+  const firstWeek = hasObjectiveEvidence ? [] : [...baseline.firstWeek];
+  const firstMonth = hasObjectiveEvidence ? [] : [...baseline.firstMonth];
+  const testedChannels = new Set<string>();
+  for (const item of selected) {
+    const step = {findingId:item.id,channel:item.channel,metric:item.test.metric,baseline:item.test.baseline,decision:item.test.decision};
+    if (!hasObjectiveEvidence || testedChannels.has(item.channel)) {
+      firstMonth.push({...step,action:t('After the preceding measurement or test, consider this separate next test. ',
+        'Önceki ölçüm veya deneme tamamlanınca bu ayrı denemeyi değerlendirin. ')+item.test.start});
+    } else {
+      firstWeek.push({...step,action:item.test.start});
+      firstMonth.push({...step,action:item.test.followUp});
+      testedChannels.add(item.channel);
+    }
+  }
+  const evidenceGap = !hasObjectiveEvidence ? {channel,detail:t('The report has no verified finding that directly supports this objective in the selected scope. Start by recording a baseline.',
+    'Seçilen kapsamda bu amacı doğrudan destekleyen bir bulgu doğrulanamadı. Önce başlangıç ölçümünü kaydedin.')} : undefined;
+  return {...choice,findings,...(evidenceGap ? {evidenceGap} : {}),roadmap:{firstWeek,firstMonth}};
 }

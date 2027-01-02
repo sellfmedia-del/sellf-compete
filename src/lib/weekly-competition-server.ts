@@ -403,14 +403,16 @@ export async function collectSelectedIdea(target: string, selection: ChannelSele
   const observedAt = new Date();
   const hasTrendyol = selection.channels.includes('trendyol') && market.code === 'TR' && budget.reserve(0.11);
   const query = terms.join(' ');
-  const additional = collectChannelSources({ selection, market, query, terms, links:[], weekly:false, budget, signal, observedAt, publisher, auditFocus, objectiveSelection });
   const web = selection.channels.includes('website') || selection.channels.includes('boyner');
   const generalSearch: SourceAttempt[] = [];
   const boynerSearch: SourceAttempt[] = [];
   const webFetch: WebDiagnostics = {};
   const webChannels = selection.channels.includes('website') ? channelMarketplaces(selection) : ['Boyner'];
-  const discovery = web && budget.reserve(TAVILY_BASIC_USD)
+  const discoverWeb = () => web && budget.reserve(TAVILY_BASIC_USD)
     ? discoverCompetitors(query, market, webChannels, signal, false, undefined, generalSearch) : [];
+  const priorityDiscovery = objectiveSelection?.priorityChannel === 'website' ? discoverWeb() : undefined;
+  const additional = collectChannelSources({ selection, market, query, terms, links:[], weekly:false, budget, signal, observedAt, publisher, auditFocus, objectiveSelection });
+  const discovery = priorityDiscovery ?? discoverWeb();
   const publisherBoyner = selection.channels.includes('boyner') ? discoverBoynerBestsellerLinks(terms,budget,signal) : undefined;
   if (web && Array.isArray(discovery)) generalSearch.push({ source:'Tavily',status:'budget',rows:0,offers:0 });
   const trendyolAttempts: SourceAttempt[] = hasTrendyol || !selection.channels.includes('trendyol') ? [] :
