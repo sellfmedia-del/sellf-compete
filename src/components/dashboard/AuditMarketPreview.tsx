@@ -57,15 +57,15 @@ const sampleAudit: AuditFormData = {
   productRef:{source:'catalog',id:'["sku","PILOT-670"]'},
 };
 
-export default function AuditMarketPreview({showReport = false}: {showReport?: boolean}) {
+export default function AuditMarketPreview({showReport = false, locale = 'en'}: {showReport?: boolean; locale?: 'en' | 'tr'}) {
   const workspace = useBrandWorkspace()?.state;
   const brand = workspace?.brands.find(item => item.id === workspace.selectedId);
   if (showReport) {
     const report = previewReport(sampleAudit);
     return report && <section className="space-y-5">
-      <h2 className="text-3xl font-bold">Quick Audit report</h2>
+      <h2 className="text-3xl font-bold">{locale === 'tr' ? 'Quick Audit raporu' : 'Quick Audit report'}</h2>
       <p className="text-sm text-zinc-400">Preview with sample market data and no credit charge.</p>
-      <QuickAuditResults details={report} />
+      <QuickAuditResults details={{...report,locale}} />
     </section>;
   }
   return <PreviewForm key={`${brand?.id ?? ''}:${brand?.details.market ?? ''}`} brand={brand} />;

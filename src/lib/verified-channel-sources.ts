@@ -576,7 +576,7 @@ export async function identifyMarketplaceProduct(url: string, market: AuditMarke
   return marketplaceSourceOffers(channel, market, rows, observedAt).find(item => canonicalUrl(item.url) === canonicalUrl(url));
 }
 
-function mapsLocations(rows: unknown[], market: AuditMarket, area: string, sourceChannel: string, observedAt: Date): LocalCompetitor[] {
+function mapsLocations(rows: unknown[], market: AuditMarket, area: string, sourceChannel: string, observedAt: Date, audit = false): LocalCompetitor[] {
   return records(rows).flatMap(row => {
     const url = https(row.googleMapsUri ?? row.url);
     const location = value(row.formattedAddress ?? row.address);
@@ -589,7 +589,7 @@ function mapsLocations(rows: unknown[], market: AuditMarket, area: string, sourc
     return [{
       name, url, location, area, sourceChannel, observedAt:observedAt.toISOString(),
       reviews:count(row.reviewCount ?? row.reviewsCount), rating:ratingValue(row.rating ?? row.totalScore), relationshipVerified:false,
-      feedback:classifyReviews(records(row.featuredReviews)),
+      feedback:classifyReviews(records(row.featuredReviews),audit),
     }];
   });
 }
@@ -868,7 +868,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
         query:localQuery, location, country:market.code, maxResults:6, includeRichFields:true,
         includeContacts:false, language,
       }, mapsCap, budget, signal, weekly ? 11 : 19);
-      const places = mapsLocations(primary.rows, market, area, channel, observedAt);
+      const places = mapsLocations(primary.rows, market, area, channel, observedAt, !!auditFocus);
       const attempted = [{ ...attemptStatus(actor, primary, [], [], ['address','rating','review-count','positive-reviews','critical-reviews']), offers:places.length }];
       if (places.length) return { places, attempted };
       if (primary.status === 'budget' || primary.status === 'unconfigured' || signal.aborted) return { places, attempted };
@@ -878,7 +878,7 @@ export async function collectChannelSources(input: ChannelRequest): Promise<Chan
         maxCrawledPlacesPerSearch:10, keepUnverifiedLocations:false, skipClosedPlaces:true,
         extractPlaceDetails:false, extractContactsFromWebsite:false, maxReviewsPerPlace:0,
       }, 0.012, budget, signal, weekly ? 12 : 19);
-      const other = mapsLocations(read.rows, market, area, channel, observedAt);
+      const other = mapsLocations(read.rows, market, area, channel, observedAt, !!auditFocus);
       attempted.push({ ...attemptStatus(alternate, read, [], [], ['address','rating','review-count']), offers:other.length });
       return { places:other, attempted };
     }));

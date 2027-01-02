@@ -3,7 +3,7 @@
 import { useState } from 'react';
 // YENİ: ArrowLeft ikonu listeye eklendi
 import { TrendingUp, Target, DollarSign, BarChart3, FileDown, Save, ThumbsUp, ThumbsDown, Loader2, CheckCircle2, ArrowLeft, Lock } from 'lucide-react';
-import { Document, Packer, Paragraph, TextRun, HeadingLevel } from 'docx';
+import { Document, ExternalHyperlink, Packer, Paragraph, TextRun, HeadingLevel } from 'docx';
 import { saveAs } from 'file-saver';
 import Link from 'next/link';
 
@@ -16,6 +16,12 @@ import { channelOptions } from '@/src/lib/channel-selection';
 import SourceFieldCoverage from './SourceFieldCoverage';
 import QuickAuditResults, { quickAuditWordSections } from './QuickAuditResults';
 
+export function quickAuditWordParagraph(text: string) {
+  const link = /^https:\/\/[^\s]+$/.test(text) ? publicUrl(text) : null;
+  return link ? new Paragraph({children:[new ExternalHyperlink({link,children:[new TextRun({text,style:'Hyperlink'})]})]}) :
+    new Paragraph({text});
+}
+
 interface Props {
   data: AuditReportData;
   auditType: string | null;
@@ -27,6 +33,7 @@ interface Props {
 
 export default function AuditReport({ data, auditType, platform, onReset, isTrial = false, archived = false }: Props) {
   const market = findAuditMarket(data.market_code);
+  const tr = data.quickAudit?.locale === 'tr';
   const notes = [data.strategicGaps?.pricing_opportunity,data.strategicGaps?.product_improvement,data.strategicGaps?.marketing_angle]
     .filter((line): line is string => !!line);
   const [isDownloading, setIsDownloading] = useState(false);
@@ -47,14 +54,14 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
           properties: {},
           children: [
             new Paragraph({
-              text: "SellfCompete - Market Intelligence Report",
+              text: tr ? 'SellfCompete - Quick Audit raporu' : 'SellfCompete - Market Intelligence Report',
               heading: HeadingLevel.TITLE,
               spacing: { after: 400 },
             }),
             ...(data.product_name ? [new Paragraph({text:data.product_name,heading:HeadingLevel.HEADING_2})] : []),
-            ...(market ? [new Paragraph({ text: `Target market: ${market.label}`, spacing: { after: 160 } })] : []),
-            ...(data.quickAudit ? [...quickAuditWordSections(data.quickAudit),...(notes.length ? [{title:'Analysis notes',lines:notes}] : [])].flatMap(section => [
-              new Paragraph({text:section.title,heading:HeadingLevel.HEADING_1}),...section.lines.map(text => new Paragraph({text})),
+            ...(market ? [new Paragraph({ text: tr ? `Hedef pazar ${market.label}` : `Target market: ${market.label}`, spacing: { after: 160 } })] : []),
+            ...(data.quickAudit ? [...quickAuditWordSections(data.quickAudit),...(notes.length ? [{title:tr ? 'Analiz notları' : 'Analysis notes',lines:notes}] : [])].flatMap(section => [
+              new Paragraph({text:section.title,heading:HeadingLevel.HEADING_1}),...section.lines.map(quickAuditWordParagraph),
             ]) : [
 
             new Paragraph({ text: "1. Category Top Sellers", heading: HeadingLevel.HEADING_1, spacing: { before: 200, after: 100 } }),
@@ -97,7 +104,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
       saveAs(blob, `SellfCompete_Audit_${Math.floor(Math.random() * 9000) + 1000}.docx`);
     } catch (error) {
       console.error("Word Document Generation Error:", error);
-      setActionError('The Word file could not be downloaded. Please try again.');
+      setActionError(tr ? 'Word dosyası indirilemedi. Tekrar deneyin.' : 'The Word file could not be downloaded. Please try again.');
     } finally {
       setIsDownloading(false);
     }
@@ -128,7 +135,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
       setIsSaved(true);
     } catch (error) {
       console.error("Save to History Error:", error);
-      setActionError('The report was not saved. Please try again before leaving this page.');
+      setActionError(tr ? 'Rapor kaydedilemedi. Sayfadan ayrılmadan önce tekrar deneyin.' : 'The report was not saved. Please try again before leaving this page.');
     } finally {
       setIsSaving(false);
     }
@@ -144,7 +151,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
         onClick={onReset} 
         className="text-zinc-600 hover:text-white transition-colors flex items-center gap-2 text-[10px] font-black uppercase tracking-widest mb-4"
       >
-        <ArrowLeft size={14} /> {archived ? 'Back to History' : 'New Audit'}
+        <ArrowLeft size={14} /> {archived ? (tr ? 'Geçmişe dön' : 'Back to History') : (tr ? 'Yeni Audit' : 'New Audit')}
       </button>
 
       <div className="flex flex-col md:flex-row justify-between items-end gap-4 mb-10">
@@ -153,8 +160,8 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
           <p className="text-orange-400 text-xs font-semibold mb-2">
             {data.product_name ? data.product_name : 'Audit Analysis Complete'}
           </p>
-          <h2 className="text-3xl font-bold tracking-tight">{data.quickAudit ? 'Quick Audit report' : 'Market Intelligence Report'}</h2>
-          {market && <p className="mt-2 text-sm text-zinc-300">Target market: {market.label}</p>}
+          <h2 className="text-3xl font-bold tracking-tight">{data.quickAudit ? (tr ? 'Quick Audit raporu' : 'Quick Audit report') : 'Market Intelligence Report'}</h2>
+          {market && <p className="mt-2 text-sm text-zinc-300">{tr ? 'Hedef pazar' : 'Target market:'} {market.label}</p>}
         </div>
         <div className="text-right text-[10px] font-bold uppercase tracking-widest text-zinc-600">
           ID: {data.report_id?.slice(0, 8) || 'Archived report'} / {data.created_at ? new Date(data.created_at).toLocaleDateString() : 'Date not recorded'}
@@ -164,7 +171,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
       {data.quickAudit ? <>
         <QuickAuditResults details={data.quickAudit} />
         {notes.length > 0 && <section className="space-y-2 rounded-2xl border border-zinc-800 p-5">
-          <h3 className="font-semibold">Analysis notes</h3>
+          <h3 className="font-semibold">{tr ? 'Analiz notları' : 'Analysis notes'}</h3>
           <ul className="list-inside list-disc space-y-1 text-sm text-zinc-300">{notes.map((line,index) => <li key={index}>{line}</li>)}</ul>
         </section>}
       </> : <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
@@ -327,7 +334,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
             className="flex-1 bg-orange-500 text-black py-6 rounded-full font-black uppercase italic tracking-tight hover:bg-orange-400 transition-all flex items-center justify-center gap-3 shadow-xl shadow-orange-500/10"
           >
             <Lock size={20} />
-            Subscribe to Unlock Word Export & Save
+            {tr ? 'Word indirmek ve raporu kaydetmek için abone olun' : 'Subscribe to Unlock Word Export & Save'}
           </Link>
         ) : (
           <>
@@ -337,7 +344,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
               className="flex-1 bg-white text-black py-6 rounded-full font-black uppercase italic tracking-tight hover:bg-zinc-200 transition-all flex items-center justify-center gap-3 shadow-xl shadow-white/5 disabled:opacity-50"
             >
               {isDownloading ? <Loader2 size={20} className="animate-spin" /> : <FileDown size={20} />} 
-              {isDownloading ? 'Generating Word...' : 'Download Word Audit'}
+              {isDownloading ? (tr ? 'Word hazırlanıyor…' : 'Generating Word...') : (tr ? 'Word raporunu indir' : 'Download Word Audit')}
             </button>
             
             {!archived && <button
@@ -346,7 +353,7 @@ export default function AuditReport({ data, auditType, platform, onReset, isTria
               className={`flex-1 border border-zinc-800 py-6 rounded-full font-black uppercase italic tracking-tight transition-all flex items-center justify-center gap-3 ${isSaved ? 'bg-green-500/10 text-green-500 border-green-500/30' : 'bg-zinc-900 text-white hover:bg-zinc-800'}`}
             >
               {isSaving ? <Loader2 size={20} className="animate-spin text-orange-500" /> : isSaved ? <CheckCircle2 size={20} className="text-green-500" /> : <Save size={20} className="text-orange-500" />}
-              {isSaving ? 'Saving...' : isSaved ? 'Saved to History' : 'Save to History'}
+              {isSaving ? (tr ? 'Kaydediliyor…' : 'Saving...') : isSaved ? (tr ? 'Geçmişe kaydedildi' : 'Saved to History') : (tr ? 'Geçmişe kaydet' : 'Save to History')}
             </button>}
           </>
         )}

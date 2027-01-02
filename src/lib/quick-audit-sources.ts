@@ -1,14 +1,15 @@
 import { canonicalUrl } from './arena-data';
 import { auditRecord } from './audit-product-content';
 import type { TrafficCheck } from './audit-insights';
-import { normalizedText } from './competition-evidence';
+import type { ChannelSelection } from './channel-selection';
+import { normalizedText, productChannel } from './competition-evidence';
 import { readTrendyolListings, trendyolCompetitionProductId } from './marketplace-competition-source';
 import { readCappedActor, type ReportBudget } from './report-budget';
 import { observeWeeklyProduct } from './weekly-product-source';
 import type { AuditMarketFocus } from './quick-audit';
 import { competitionDay, type WeeklyObservation } from './weekly-competition';
 
-export const MAX_AUDIT_TRAFFIC_DOMAINS = 6;
+const MAX_AUDIT_TRAFFIC_DOMAINS = 6;
 export const AUDIT_TRAFFIC_USD = 0.025;
 const AUDIT_TRENDYOL_CONTENT_USD = 0.009;
 
@@ -43,13 +44,24 @@ async function collectAuditTraffic(domains: string[], budget: ReportBudget, sign
   return domains.map(domain => ({domain,status:read.status === 'budget' ? 'budget' : 'request-failed'}));
 }
 
+function trafficDomains(items: WeeklyObservation[], selection: ChannelSelection) {
+  const byChannel = selection.channels.map(channel => {
+    const domains = items.filter(item => productChannel(item.url).toLowerCase().replaceAll(' ','-') === channel)
+      .map(item => auditDomain(item.url));
+    return [...new Set(domains)];
+  });
+  return [...new Set([...byChannel.flatMap(domains => domains.slice(0,1)),...byChannel.flatMap(domains => domains.slice(1))])];
+}
+
 export async function enrichQuickAudit(own: WeeklyObservation[], rivals: WeeklyObservation[], offers: WeeklyObservation[],
-  budget: ReportBudget, observedAt: Date, focus: AuditMarketFocus) {
+  budget: ReportBudget, observedAt: Date, focus: AuditMarketFocus, selection: ChannelSelection) {
   if (focus !== 'competition') return {own,rivals,offers,traffic:[],contentBudget:false,contentReadFailed:false};
-  const selected = [...new Map([...own,...rivals].map(offer => [canonicalUrl(offer.url),offer])).values()];
-  const domains = [...new Set([...own,...rivals,...offers].map(offer => auditDomain(offer.url)))].slice(0,MAX_AUDIT_TRAFFIC_DOMAINS);
+  const selected = [...new Map([...own,...rivals].map(offer => [canonicalUrl(offer.url),offer])).values()]
+    .filter(offer => selection.channels.includes(productChannel(offer.url).toLowerCase().replaceAll(' ','-')));
+  const domains = trafficDomains([...selected,...offers],selection);
+  const skippedTraffic = domains.slice(MAX_AUDIT_TRAFFIC_DOMAINS).map(domain => ({domain,status:'not-checked' as const}));
   const signal = AbortSignal.timeout(46_000);
-  const traffic = collectAuditTraffic(domains,budget,signal,observedAt);
+  const traffic = collectAuditTraffic(domains.slice(0,MAX_AUDIT_TRAFFIC_DOMAINS),budget,signal,observedAt);
   const trend = selected.filter(offer => !offer.auditContent?.description && trendyolCompetitionProductId(offer.url)).slice(0,12);
   const trendRead = trend.length ? readCappedActor('scrapersdelight~trendyol-scraper',{
     productIds:trend.flatMap(offer => trendyolCompetitionProductId(offer.url) ?? []),
@@ -71,7 +83,7 @@ export async function enrichQuickAudit(own: WeeklyObservation[], rivals: WeeklyO
       listingTraffic:page.listingTraffic ?? offer.listingTraffic,feedback:offer.feedback ?? page.feedback};
   };
   return {
-    own:own.map(apply),rivals:rivals.map(apply),offers:offers.map(apply),traffic:await traffic,
+    own:own.map(apply),rivals:rivals.map(apply),offers:offers.map(apply),traffic:[...await traffic,...skippedTraffic],
     contentBudget:read?.status === 'budget',
     contentReadFailed:!!read && ['request-failed','invalid-response','unconfigured','cancelled'].includes(read.status),
   };

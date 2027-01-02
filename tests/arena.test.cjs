@@ -441,7 +441,7 @@ test('a saved Quick Audit SKU resolves within its brand and calculates a two-cha
     '@/src/lib/audit-markets':auditMarketOptions,
     '@/src/lib/server-access':{...access,adminClient:()=>db,authenticatedClient:async()=>({user:{id:user}})},
   },'../src/app/api/audit/route.ts');
-  const body = {type:'product',market:'TR',focus:'profitability',brandId,productRef:{source:'catalog',id:'["sku","K-670"]'},
+  const body = {type:'product',market:'TR',focus:'profitability',language:'Turkish',brandId,productRef:{source:'catalog',id:'["sku","K-670"]'},
     selection:{market:'TR',channels:['website','trendyol'],locations:[]},
     profit:{productCost:100,channels:{website:{price:300,commission:10,shipping:20,packaging:10},trendyol:{price:350,commission:20,shipping:25,packaging:5}}}};
   const request = input => route.POST(new Request('http://localhost/api/audit',{method:'POST',body:JSON.stringify(input)}));
@@ -453,6 +453,7 @@ test('a saved Quick Audit SKU resolves within its brand and calculates a two-cha
   assert.equal(report.product_name,'Karadut Özü 670 g');
   assert.equal(report.quickAudit.sku,'K-670');
   assert.equal(report.quickAudit.targetBasis,'listing');
+  assert.equal(report.quickAudit.locale,'tr');
   assert.equal(report.quickAudit.reservedUsd,0);
   assert.deepEqual(report.quickAudit.channels.map(channel=>channel.profit.contribution),[140,150]);
   assert.equal(report.quickAudit.channels[0].profit.breakEven,144.45);
@@ -578,6 +579,9 @@ test('Quick Audit uses a relevant rank and counts marketplace duplicates only on
   const own = {...wrong,brand:'Owner',url:'https://www.amazon.com.tr/dp/B000000002',demand:[broadRank]};
   assert.equal(auditDemand(wrong,auditTarget(['karadut','ozu'],[own])).length,0);
   assert.equal(auditDemand(direct,auditTarget(['karadut','ozu'])).length,1);
+  const sales = {kind:'sales',units:300,period:'Past month',atLeast:true,url:'https://www.amazon.com.tr/dp/B000000003'};
+  assert.equal(auditDemand({...own,demand:[sales]},auditTarget(['karadut','ozu'])).length,0);
+  assert.equal(auditDemand({...own,demand:[{...sales,url:own.url}]},auditTarget(['karadut','ozu'])).length,1);
   const repeat = {...wrong,brand:'Another',url:'https://www.amazon.com.tr/dp/B000000003'};
   const selection={market:'TR',channels:['trendyol','amazon.com.tr'],locations:[]};
   const report=quickAuditDetails(selection,'competition','TRY',.05,{selection,locations:[],sources:[],auditOffers:[wrong,repeat]},
@@ -590,10 +594,13 @@ test('Quick Audit uses a relevant rank and counts marketplace duplicates only on
 test('Quick Audit calculates a standard unit price only from known comparable package quantities', () => {
   const { auditUnitPrice } = require('../src/lib/audit-insights.ts');
   assert.deepEqual(auditUnitPrice({name:'Karadut Özü 500 g',price:100,marketplacePricing:{standard:120,app:100}}),
-    {amount:240,unit:'kg',basis:'standard',packSize:500});
+    {amount:240,unit:'kg',basis:'standard',packSize:500,packCount:1});
   assert.equal(auditUnitPrice({name:'Karadut Özü 2 × 500 ml',price:100}).amount,100);
   assert.equal(auditUnitPrice({name:'Karadut Özü 500 g + 300 ml',price:100}),undefined);
   assert.equal(auditUnitPrice({name:'Karadut Özü 2 paket 500 g',price:100}),undefined);
+  assert.equal(auditUnitPrice({name:'Temizlik bezi 5 adet',price:100}).amount,20);
+  assert.equal(auditUnitPrice({name:'Karadut Özü 700 ml konsantre x 2',price:100}).packCount,2);
+  assert.equal(auditUnitPrice({name:'Karadut Özü 700 ml 2 adet',price:100}),undefined);
 });
 
 test('Quick Audit reports dated domain estimates separately from exact product-page traffic', () => {
@@ -619,4 +626,57 @@ test('Quick Audit review excerpts are sourced, deduplicated and omit account con
   assert.equal(feedback.examples.find(item=>item.rating===2).topic,'Leakage');
   assert.ok(feedback.examples.every(item=>!item.text.includes('@')));
   assert.equal(feedbackFromReviews([review]).examples,undefined);
+});
+
+test('pricing-focused Quick Audit benchmarks verified like-for-like pricing without requiring demand data', () => {
+  const { quickAuditDetails } = require('../src/lib/quick-audit-report.ts');
+  const { standalonePriceBands, unitBenchmarks } = require('../src/lib/audit-findings.ts');
+  const { enrichQuickAudit } = require('../src/lib/quick-audit-sources.ts');
+  const { ReportBudget } = require('../src/lib/report-budget.ts');
+  const selection={market:'TR',channels:['trendyol'],locations:[]};
+  const priceOffer=(id,name,price,brand)=>({name,url:`https://trendyol.com/brand/product-p-${id}`,brand,
+    price,currency:'TRY',availability:'in stock',rating:null,reviewCount:null,themes:[]});
+  const own=priceOffer(1,'Karadut Özü 500 ml',120,'Owner');
+  const rival=priceOffer(2,'Karadut Özü 500 ml',100,'Rival');
+  const multipack=priceOffer(3,'Karadut Özü 500 ml konsantre x 2',140,'Another');
+  const substitute=priceOffer(4,'Karadut Şurubu 500 ml',50,'Nearby');
+  const sources=[{channel:'trendyol',status:'observed',offers:3,verified:0}];
+  const evidence={selection,auditOffers:[rival,multipack,substitute],locations:[],sources};
+  const scope={terms:['karadut','ozu'],traffic:[],contentBudget:false,contentReadFailed:false};
+  const report=quickAuditDetails(selection,'pricing','TRY',.05,evidence,[],[own],undefined,undefined,scope);
+  const [result]=unitBenchmarks(report);
+  assert.equal(result.band.median,200);
+  assert.equal(result.band.offers.length,1);
+  assert.equal(report.distinctRivals,0);
+  assert.equal(report.channels[0].contentCoverage,undefined);
+  assert.equal(standalonePriceBands(report)[0].packCount,2);
+  assert.equal(standalonePriceBands(report)[0].min,140);
+
+  const withoutOwn=quickAuditDetails(selection,'pricing','TRY',.05,evidence,[],[],undefined,undefined,scope);
+  assert.equal(standalonePriceBands(withoutOwn).length,2);
+  const budget = new ReportBudget(.90);
+  return enrichQuickAudit([own],[],[rival],budget,new Date(),'pricing',selection).then(details => {
+    assert.deepEqual(details.traffic,[]);
+    assert.equal(budget.reserved,0);
+  });
+});
+
+test('an eligible Quick Audit rival counts only if it is shown with qualifying demand in a chosen channel', () => {
+  const { quickAuditDetails } = require('../src/lib/quick-audit-report.ts');
+  const ownUrl='https://trendyol.com/product-p-1';
+  const offer={name:'Karadut Özü 500 ml',url:ownUrl,brand:'Owner',price:120,currency:'TRY',
+    availability:'in stock',rating:4.7,reviewCount:4,promotions:[],themes:[]};
+  const selected=Array.from({length:13},(_,i)=>({...offer,url:`https://trendyol.com/product-p-${i+100}`}));
+  const rival={...offer,url:'https://trendyol.com/product-p-2',brand:'Rival',demand:[
+    {kind:'sales',units:20,period:'Past month',atLeast:false,url:'https://trendyol.com/product-p-2'},
+  ]};
+  const outside={...rival,url:'https://amazon.com.tr/dp/B000000001',demand:[
+    {kind:'sales',units:40,period:'Past month',atLeast:false,url:'https://amazon.com.tr/dp/B000000001'},
+  ]};
+  const unproved={...rival,url:'https://trendyol.com/product-p-8'};
+  const result=quickAuditDetails({market:'TR',channels:['trendyol'],locations:[]},'competition','TRY',.1,undefined,
+    [rival,outside,unproved],selected,undefined,undefined,{terms:['karadut','ozu'],traffic:[],contentBudget:false,contentReadFailed:false});
+  assert.equal(result.distinctRivals,1);
+  assert.equal(result.channels[0].offers[1].url,rival.url);
+  assert.equal(result.channels[0].offers[1].role,'rival');
 });

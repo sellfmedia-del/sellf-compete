@@ -41,7 +41,7 @@ export async function POST(request: Request) {
           (input.focus === 'competition' && details.distinctRivals < MIN_VERIFIED_RIVALS)) {
           throw new AuditSourceError('The requested audit could not be verified.');
         }
-        return {...data,quickAudit:{...details,targetBasis:input.targetBasis},product_name:input.name || data.product_name || input.url,market_code:market.code,
+        return {...data,quickAudit:{...details,targetBasis:input.targetBasis,locale:language === 'Turkish' ? 'tr' : 'en'},product_name:input.name || data.product_name || input.url,market_code:market.code,
           report_id:crypto.randomUUID(),created_at:new Date().toISOString()};
       });
       return NextResponse.json(report);

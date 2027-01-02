@@ -77,7 +77,7 @@ async function collectReportProduct(url: string, target: TrendyolCatalogTarget |
   }, true, budget);
   const offer = selection ? report.product : report.competition?.ownOffers.find(item => isTrendyolProduct(item.url));
   if (!offer || !report.competition) throw new CompetitionCoverageError('An offer could not be verified for this product and variant.');
-  return { ...report, offer, evidence: report.competition };
+  return { ...report, offer, evidence:report.competition, terms:productTerms(product.name,brand).slice(0,5) };
 }
 
 function demandText(signal: DemandEvidence, turkish = false) {
@@ -227,10 +227,10 @@ export async function runTrendyolAudit(url: string, type: AuditType, document: s
     };
   });
   const enriched = focus && selection ? await enrichQuickAudit(evidence.ownOffers,competitors,
-    result.channelEvidence?.auditOffers ?? [],budget,new Date(),focus) : undefined;
+    result.channelEvidence?.auditOffers ?? [],budget,new Date(),focus,selection) : undefined;
   const details = focus && selection && enriched ? quickAuditDetails(selection,focus,reportCurrency(selection.market),budget.reserved,
     result.channelEvidence ? {...result.channelEvidence,auditOffers:enriched.offers} : undefined,enriched.rivals,enriched.own,target?.product.sku,
-    undefined,{ ...enriched,terms:productTerms(target?.product.name ?? product?.offer.name ?? url,target?.brand ?? product?.offer.brand).slice(0,5) }) : undefined;
+    undefined,{ ...enriched,terms:product?.terms ?? productTerms(url,target?.brand).slice(0,5) }) : undefined;
   if (details && (focus === 'pricing' || focus === 'reviews')) {
     const applicable = focus === 'pricing' ? details.channels.some(channel => channel.offers.some(offer => offer.price !== null || !!offer.promotions?.length)) :
       details.channels.some(channel => channel.offers.some(offer => offer.feedback?.sampled) || channel.places.some(place => place.feedback?.sampled));

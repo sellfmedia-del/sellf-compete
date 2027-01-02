@@ -61,23 +61,26 @@ export function quickAuditDetails(selection: ChannelSelection, focus: QuickAudit
   }
   const scope = analysis ? auditTarget(analysis.terms,verifiedOwn) : undefined;
   const primary = new Set(rivals.map(item => canonicalUrl(item.url)));
+  const shownRivals = new Set<string>();
   const channels = selection.channels.map(channel => {
     const source = evidence?.sources.find(item => item.channel === channel);
     const channelOffers = [...observations.values()].filter(item => offerChannel(item) === channel && (!item.currency || item.currency === currency) &&
       (item.price !== null || item.rating !== null || !!item.availability || !!item.promotions?.length || !!item.feedback?.sampled || hasMarketEvidence(item)));
+    const featuredOwn = channelOffers.find(item => ownUrls.has(canonicalUrl(item.url)));
     const offers = channelOffers.map(item => {
       const key = canonicalUrl(item.url);
       const isOwn = ownUrls.has(key);
       const rival = rivalFor(item);
-      const verified = scope ? primary.has(key) : !!rival && hasMarketEvidence(item);
+      const assessment = scope && !isOwn ? auditFit(item,scope) : undefined;
+      const verified = scope ? primary.has(key) && assessment?.fit === 'direct' : !!rival && hasMarketEvidence(item);
       const offer = showOffer(item,isOwn ? 'own' : verified ? 'rival' : 'context');
       if (scope) {
         offer.unitPrice = auditUnitPrice(item);
         offer.verifiedDemand = auditDemand(item,scope);
-        if (!isOwn) {
-          const assessment = auditFit(item,scope);
-          const duplicate = !verified && !!rival;
+        if (assessment) {
+          const duplicate = !verified && !!rival && canonicalUrl(rival.url) !== key;
           const sameBrand = ownBrand && normalizedText(item.brand ?? '') === normalizedText(ownBrand);
+          offer.comparableProduct = !!item.brand && !sameBrand && hasComparableProductName(item.name,scope.terms);
           offer.fit = verified ? 'direct' : duplicate ? 'repeat' : sameBrand || assessment.fit === 'direct' ? 'related' : assessment.fit;
           offer.reason = verified ? assessment.reason : duplicate ? 'same-offer' : sameBrand ? 'identity-unverified' :
             assessment.fit === 'direct' ? (!item.feedback?.sampled || item.price === null || !item.availability ||
@@ -85,13 +88,14 @@ export function quickAuditDetails(selection: ChannelSelection, focus: QuickAudit
           if (duplicate) offer.relatedTo = rival.name;
         }
       }
-      return {offer,priority:isOwn ? 5 : verified ? 4 : rival ? 3 : offer.fit === 'near' ? 2 : 1};
+      return {offer,priority:item === featuredOwn ? 6 : verified ? 5 : isOwn ? 4 : rival ? 3 : offer.fit === 'near' ? 2 : 1};
     }).sort((left,right) => right.priority-left.priority).slice(0,12).map(item => item.offer);
+    for (const offer of offers) if (offer.role === 'rival') shownRivals.add(canonicalUrl(offer.url));
     const contentOffers = offers.filter(item => item.role !== 'context');
     const channelDomains = new Set(offers.map(item => new URL(item.url).hostname.toLowerCase().replace(/^www\./,'')));
     const traffic = analysis?.traffic.filter(item => channelDomains.has(item.domain));
     return {channel,label:labels.get(channel) ?? channel,status:source?.status ?? 'unavailable' as const,fields:source?.fields,
-      ...(analysis ? {traffic,contentCoverage:{checked:contentOffers.length,
+      ...(analysis && focus === 'competition' ? {traffic,contentCoverage:{checked:contentOffers.length,
         verified:contentOffers.filter(offer => !!offer.auditContent).length,
         ...(channel === 'trendyol' && analysis.contentBudget ? {budget:true} : {}),
         ...(channel === 'trendyol' && analysis.contentReadFailed ? {requestFailed:true} : {})}} : {}),
@@ -116,7 +120,14 @@ export function quickAuditDetails(selection: ChannelSelection, focus: QuickAudit
     return offer ? [{channel:channel.label,offer}] : [];
   });
   if (ownOnChannels.length > 1) comparisons.unshift({name:ownOnChannels[0].offer.name,offers:ownOnChannels});
-  const productReviews = [...verifiedOwn].filter(item => item.feedback?.sampled).sort((a,b) => (b.feedback?.sampled ?? 0)-(a.feedback?.sampled ?? 0)).slice(0,1);
+  const ownByChannel = new Map<string,WeeklyObservation>();
+  for (const item of verifiedOwn) {
+    if (!selection.channels.includes(offerChannel(item)) || !item.feedback?.sampled) continue;
+    const channel = offerChannel(item);
+    const existing = ownByChannel.get(channel);
+    if ((existing?.feedback?.sampled ?? 0) < item.feedback.sampled) ownByChannel.set(channel,item);
+  }
+  const productReviews = [...ownByChannel.values()];
   const categoryPool = new Map<string,WeeklyObservation>();
   if (scope) for (const item of [...rivals,...observations.values()]) {
     const key = canonicalUrl(item.url);
@@ -126,7 +137,8 @@ export function quickAuditDetails(selection: ChannelSelection, focus: QuickAudit
     if (!duplicate) categoryPool.set(key,item);
   }
   const category = [...categoryPool.values()];
+  const verifiedRivals = scope ? rivals.filter(item => shownRivals.has(canonicalUrl(item.url))) : rivals;
   const insights = analysis ? {terms:analysis.terms,reviews:{product:auditReviewGroup(productReviews,combineFeedback(productReviews)),
-    rivals:auditReviewGroup(rivals,combineFeedback(rivals)),category:auditReviewGroup(category,combineFeedback(category))}} : undefined;
-  return {selection,focus,currency,sku,insights,distinctRivals:rivals.length,channels,comparisons,reservedUsd,...(profit ? {productCost:profit.productCost} : {})};
+    rivals:auditReviewGroup(verifiedRivals,combineFeedback(verifiedRivals)),category:auditReviewGroup(category,combineFeedback(category))}} : undefined;
+  return {selection,focus,currency,sku,insights,distinctRivals:scope ? shownRivals.size : rivals.length,channels,comparisons,reservedUsd,...(profit ? {productCost:profit.productCost} : {})};
 }

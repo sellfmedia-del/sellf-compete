@@ -10,6 +10,7 @@ const issueLabels = {
   'no-match':'No matching data returned by the source', unverified:'Public evidence could not be verified',
 };
 const roles = { own:'Your product', rival:'Verified rival', context:'Supplementary offer' };
+const trProfitFields = {price:'Satış fiyatı',commission:'Komisyon (%)',shipping:'Gönderim',packaging:'Ambalaj',productCost:'Ürün maliyeti'};
 const missingLabels = { ...PROFIT_FIELDS, productCost:'Product cost' };
 
 function prices(offer: AuditChannelOffer) {
@@ -70,20 +71,24 @@ function profitRows(details: QuickAuditDetails, channel: AuditChannelSection) {
   const result = channel.profit;
   if (!result) return [];
   const {currency} = details;
+  const tr = details.locale === 'tr';
   const inputs = result.inputs;
   const rows = [
-    ['Sale price',money(inputs.price,currency)],['Product cost',money(details.productCost,currency)],
-    ['Commission',inputs.commission === null ? 'Unavailable' : `${inputs.commission}%`],
-    ['Shipping',money(inputs.shipping,currency)],['Packaging',money(inputs.packaging,currency)],
+    [tr ? 'Satış fiyatı' : 'Sale price',money(inputs.price,currency)],[tr ? 'Ürün maliyeti' : 'Product cost',money(details.productCost,currency)],
+    [tr ? 'Komisyon' : 'Commission',inputs.commission === null ? 'Unavailable' : `${inputs.commission}%`],
+    [tr ? 'Gönderim' : 'Shipping',money(inputs.shipping,currency)],[tr ? 'Ambalaj' : 'Packaging',money(inputs.packaging,currency)],
   ];
-  if (result.missing.length) return [...rows,['Missing inputs',result.missing.map(key => missingLabels[key]).join(', ')]];
-  return [...rows,['Contribution per unit',money(result.contribution,currency)],['Contribution margin',`${result.margin?.toFixed(2)}%`],
-    ['Break-even price',money(result.breakEven,currency)]];
+  if (result.missing.length) return [...rows,[tr ? 'Eksik girdiler' : 'Missing inputs',result.missing.map(key => (tr ? trProfitFields : missingLabels)[key]).join(', ')]];
+  return [...rows,[tr ? 'Birim başına katkı' : 'Contribution per unit',money(result.contribution,currency)],[tr ? 'Katkı marjı' : 'Contribution margin',`${result.margin?.toFixed(2)}%`],
+    [tr ? 'Başabaş fiyatı' : 'Break-even price',money(result.breakEven,currency)]];
 }
 
 function channelSummary(details: QuickAuditDetails, channel: AuditChannelSection) {
-  if (channel.profit) return channel.profit.missing.length ? 'Missing inputs' :
-    `${money(channel.profit.contribution,details.currency)} contribution / unit · ${channel.profit.margin?.toFixed(2)}% margin · ${money(channel.profit.breakEven,details.currency)} break-even`;
+  if (channel.profit) {
+    const tr = details.locale === 'tr';
+    if (channel.profit.missing.length) return tr ? 'Eksik girdiler' : 'Missing inputs';
+    return `${money(channel.profit.contribution,details.currency)} ${tr ? 'birim başına katkı' : 'contribution / unit'} · ${channel.profit.margin?.toFixed(2)}% ${tr ? 'marj' : 'margin'} · ${money(channel.profit.breakEven,details.currency)} ${tr ? 'başabaş' : 'break-even'}`;
+  }
   const amounts = channel.offers.flatMap(offer => offer.price !== null ? [offer.price] : []);
   const reviews = channel.offers.reduce((count,offer) => count + (offer.feedback?.sampled ?? 0),0) +
     channel.places.reduce((count,place) => count + (place.feedback?.sampled ?? 0),0);
@@ -97,16 +102,18 @@ function channelSummary(details: QuickAuditDetails, channel: AuditChannelSection
 }
 
 export const profitBasis = 'Per-unit calculation before tax, based on the entered costs and fees.';
+const trProfitBasis = 'Girilen maliyet ve ücretlere göre vergi öncesi birim başına hesaplama.';
 const savedNameBasis = 'The report used the saved product name. No saved listing was available for this market.';
 
 export function quickAuditWordSections(details: QuickAuditDetails) {
   if (details.insights) return competitiveAuditWordSections(details);
-  const summary = [QUICK_AUDIT_FOCUSES[details.focus],...(details.sku ? [`SKU ${details.sku}`] : []),
+  const tr = details.locale === 'tr' && details.focus === 'profitability';
+  const summary = [tr ? 'Kârlılık' : QUICK_AUDIT_FOCUSES[details.focus],...(details.sku ? [`SKU ${details.sku}`] : []),
     ...(details.focus === 'competition' ? [`${details.distinctRivals} distinct verified rivals`] : []),
-    ...(details.focus === 'profitability' ? [profitBasis] : []),
+    ...(details.focus === 'profitability' ? [tr ? trProfitBasis : profitBasis] : []),
     ...(details.focus !== 'profitability' && details.targetBasis === 'saved-name' ? [savedNameBasis] : []),
     ...details.channels.map(channel => `${channel.label} · ${channelSummary(details,channel)}`)];
-  return [{title:'Channel comparison',lines:summary},...details.channels.map(channel => ({title:channel.label,lines:[
+  return [{title:tr ? 'Kanal karşılaştırması' : 'Channel comparison',lines:summary},...details.channels.map(channel => ({title:channel.label,lines:[
     ...(channel.profit ? profitRows(details,channel).map(([label,value]) => `${label} · ${value}`) : [
       ...channel.issues.map(issue => issueLabels[issue]),
       ...(details.focus === 'reviews' ? samples({feedback:channelReviews(channel)}) : []),
@@ -122,16 +129,17 @@ export function quickAuditWordSections(details: QuickAuditDetails) {
 
 export default function QuickAuditResults({details}: {details:QuickAuditDetails}) {
   if (details.insights) return <QuickAuditInsights details={details} />;
+  const tr = details.locale === 'tr' && details.focus === 'profitability';
   return <div className="space-y-5">
     <section className={panel} aria-labelledby="audit-channel-comparison">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-        <h3 id="audit-channel-comparison" className="text-lg font-bold">{QUICK_AUDIT_FOCUSES[details.focus]}</h3>
+        <h3 id="audit-channel-comparison" className="text-lg font-bold">{tr ? 'Kârlılık' : QUICK_AUDIT_FOCUSES[details.focus]}</h3>
         {details.sku && <p className="text-xs text-zinc-400">SKU {details.sku}</p>}
       </div>
       {details.focus === 'competition' && <p className="mb-3 text-sm text-zinc-300">{details.distinctRivals} distinct verified rivals across selected channels.</p>}
-      {details.focus === 'profitability' && <p className="mb-3 text-sm text-zinc-300">{profitBasis}</p>}
+      {details.focus === 'profitability' && <p className="mb-3 text-sm text-zinc-300">{tr ? trProfitBasis : profitBasis}</p>}
       {details.focus !== 'profitability' && details.targetBasis === 'saved-name' && <p className="mb-3 text-sm text-zinc-300">{savedNameBasis}</p>}
-      <table className="w-full text-left text-sm"><thead className="text-zinc-400"><tr><th className="py-2 pr-3">Channel</th><th className="py-2">Key findings</th></tr></thead>
+      <table className="w-full text-left text-sm"><thead className="text-zinc-400"><tr><th className="py-2 pr-3">{tr ? 'Kanal' : 'Channel'}</th><th className="py-2">{tr ? 'Bulgular' : 'Key findings'}</th></tr></thead>
         <tbody className="divide-y divide-zinc-800">{details.channels.map(channel => <tr key={channel.channel}>
           <th scope="row" className="py-2 pr-3"><a className="text-orange-300 underline" href={`#audit-channel-${channel.channel}`}>{channel.label}</a></th>
           <td className="py-2 text-zinc-200">{channelSummary(details,channel)}</td>

@@ -11,6 +11,7 @@ export type AuditChannelOffer = Pick<WeeklyObservation,'name' | 'url' | 'price' 
     reason?: AuditReason;
     relatedTo?: string;
     unitPrice?: UnitPrice;
+    comparableProduct?: boolean;
     verifiedDemand?: NonNullable<WeeklyObservation['demand']>;
 
   };
@@ -24,6 +25,7 @@ export type AuditChannelSection = Pick<ChannelSourceResult,'channel' | 'fields' 
   contentCoverage?: { checked: number; verified: number; budget?: boolean; requestFailed?: boolean };
 };
 export type QuickAuditDetails = {
+  locale?: 'en' | 'tr';
   focus: QuickAuditFocus;
   targetBasis?: AuditTargetBasis;
   selection: ChannelSelection;
