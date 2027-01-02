@@ -7,7 +7,9 @@ export type AuditContent = {
   title: string;
   description?: string;
   photos?: number;
+  mainImage?: string;
   videos?: number;
+  videoUrl?: string;
   ingredients?: string;
   attributes?: { label: string; value: string }[];
 };

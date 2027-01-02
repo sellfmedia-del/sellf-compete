@@ -1,6 +1,7 @@
 'use client';
 
 import { Fragment, useState } from 'react';
+import Image from 'next/image';
 import { ChartNoAxesCombined, ChevronDown, ClipboardList, Globe, MessageSquareText, Store } from 'lucide-react';
 import { auditFindings, auditFitLabels, auditReasons, trafficLabels, unitBenchmarks } from '@/src/lib/audit-findings';
 import type { AuditReviewGroup } from '@/src/lib/audit-insights';
@@ -117,7 +118,9 @@ export function competitiveAuditWordSections(details: QuickAuditDetails) {
       ...channel.offers.flatMap(offer => [`${offer.name} · ${rivalLabel(offer)}`,offer.url,...positionText(offer,details.insights?.terms),
         ...auditPriceLines(offer),...(offer.promotions ?? []),...listingTrafficLines(offer),
         ...(offer.verifiedDemand ?? []).flatMap(signal => [demandText(signal),signal.url]),
-        ...contentLines(offer),...(offer.auditContent ? [`Observed ${date(offer.auditContent.observedAt)}`,offer.auditContent.url] : []),
+        ...contentLines(offer),...(offer.auditContent ? [`Observed ${date(offer.auditContent.observedAt)}`,offer.auditContent.url,
+          ...(offer.auditContent.mainImage ? ['Main listing image',offer.auditContent.mainImage] : []),
+          ...(offer.auditContent.videoUrl ? ['Listing video',offer.auditContent.videoUrl] : [])] : []),
         ...(offer.feedback?.examples ?? []).flatMap(example => [`“${example.text}” · ${example.rating}/5`,offer.url])]),
     ]})),
     ...details.comparisons.map(group => ({title:`${group.name} · Across channels`,
@@ -161,7 +164,12 @@ function OfferDetails({ offer, terms }: { offer: AuditChannelOffer; terms: strin
     </div>
     <div className="space-y-1">
       <h5 className="font-semibold">Listing content</h5>
+      {offer.auditContent?.mainImage && <ProductSource url={offer.auditContent.mainImage}>
+        <Image src={offer.auditContent.mainImage} alt={`Main listing image of ${offer.name}`} width={100} height={100}
+          unoptimized referrerPolicy="no-referrer" className="rounded-lg border border-zinc-700 bg-white object-contain" />
+      </ProductSource>}
       {contentLines(offer).map((line,index) => <p className={subdued} key={index}>{line}</p>)}
+      {offer.auditContent?.videoUrl && <p><ProductSource url={offer.auditContent.videoUrl}>Open published video</ProductSource></p>}
       {offer.auditContent && <ProductSource url={offer.auditContent.url}>Product page · {date(offer.auditContent.observedAt)}</ProductSource>}
     </div>
     <div className="space-y-1">

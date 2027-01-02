@@ -19,7 +19,7 @@ export function auditProductContent(data: Record<string,unknown>, title: string,
       const link = publicUrl(typeof item === 'string' ? item : row.contentUrl ?? row.url ?? row.embedUrl ?? row.src);
       return link?.startsWith('https:') ? [link] : [];
     });
-    return new Set(links).size || undefined;
+    return [...new Set(links)];
   };
   const attributes = (Array.isArray(data.additionalProperty) ? data.additionalProperty : Array.isArray(data.attributes)
     ? data.attributes : Object.entries(auditRecord(data.attributes)).map(([name,value]) => ({name,value}))).slice(0,60)
@@ -31,10 +31,13 @@ export function auditProductContent(data: Record<string,unknown>, title: string,
   const ingredients = auditText(data.ingredients ?? data.ingredient ?? attributes.find(row => /ingredient|icerik/i.test(normalizedText(row.label)))?.value ??
     description.match(/(?:içindekiler|ingredients)\s*:\s*([^.;]{3,150})/iu)?.[1],230);
   const photos = media(data.images ?? data.imageUrls ?? data.image ?? data.imageUrl);
+  const mainImage = media(data.imageUrl ?? data.image)[0] ?? photos[0];
   const videos = media(data.videos ?? data.videoUrls ?? data.video ?? data.videoUrl);
-  if (!description && !photos && !videos && !ingredients && !attributes.length) return undefined;
-  return {url,title,observedAt,...(description ? {description} : {}),...(photos ? {photos} : {}),
-    ...(videos ? {videos} : {}),...(ingredients ? {ingredients} : {}),...(attributes.length ? {attributes:attributes.slice(0,6)} : {})};
+  if (!description && !mainImage && !videos.length && !ingredients && !attributes.length) return undefined;
+  return {url,title,observedAt,...(description ? {description} : {}),
+    ...(mainImage ? {mainImage,photos:new Set([mainImage,...photos]).size} : {}),
+    ...(videos.length ? {videos:videos.length,videoUrl:videos[0]} : {}),
+    ...(ingredients ? {ingredients} : {}),...(attributes.length ? {attributes:attributes.slice(0,6)} : {})};
 }
 
 export function auditListingTraffic(data: Record<string,unknown>, url: string, observedAt: string): ListingTraffic | undefined {
